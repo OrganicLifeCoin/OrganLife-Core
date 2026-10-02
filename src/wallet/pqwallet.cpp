@@ -280,7 +280,7 @@ CWallet::Balance CWallet::GetPQBalance(int min_depth) const
     return balance;
 }
 
-std::vector<COutput> CWallet::GetPQUnspent(bool include_locked, const CCoinControl* coin_control) const
+std::vector<COutput> CWallet::GetPQUnspent(bool include_locked, const CCoinControl* coin_control, bool for_staking) const
 {
     LOCK2(cs_main, cs_wallet);
     std::vector<COutput> coins;
@@ -291,7 +291,7 @@ std::vector<COutput> CWallet::GetPQUnspent(bool include_locked, const CCoinContr
         const auto* block = LookupBlockIndex(wtx.m_confirm.hashBlock);
         if (!wtx.isConfirmed() || !block || !chainActive.Contains(block) || !CheckFinalTx(wtx.tx)) continue;
         const int depth = wtx.GetDepthInMainChain();
-        if (depth < 1 || wtx.GetBlocksToMaturity() > 0) continue;
+        if (depth < 1 || wtx.GetBlocksToMaturity() > (for_staking ? 1 : 0)) continue;
         for (size_t i = 0; i < wtx.tx->vout.size(); ++i) {
             const auto& output = wtx.tx->vout[i];
             const COutPoint outpoint(item.first, i);

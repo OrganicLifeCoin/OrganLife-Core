@@ -199,8 +199,14 @@ bool SolveProofOfStake(CBlock* pblock, CBlockIndex* pindexPrev, CWallet* pwallet
     CAmount governanceAmount{0};
     uint256 governanceProposal;
     if (g_budgetman.GetPQPayment(pindexPrev->nHeight + 1, governancePayee,
-                                 governanceAmount, governanceProposal))
+                                 governanceAmount, governanceProposal)) {
+        // Reserve the second PQ payment output for governance on superblocks.
+        if (txCoinStake.vout.size() == 3) {
+            txCoinStake.vout[1].nValue += txCoinStake.vout[2].nValue;
+            txCoinStake.vout.pop_back();
+        }
         txCoinStake.vout.emplace_back(governanceAmount, governancePayee);
+    }
 
     // Sign coinstake
     if (!pwallet->SignCoinStake(txCoinStake)) {

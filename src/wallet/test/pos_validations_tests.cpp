@@ -31,6 +31,73 @@ bool CheckForCoins(CWallet* pwallet, std::vector<CStakeableOutput>* availableCoi
 
 BOOST_AUTO_TEST_SUITE(pos_validations_tests)
 
+BOOST_FIXTURE_TEST_CASE(pq_staking_selects_coins_maturing_in_the_next_block, TestPoSChainSetup)
+{
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    const auto existing = pwalletMain->GetPQUnspent();
+    BOOST_REQUIRE(!existing.empty());
+    const CScript script = existing.front().tx->tx->vout[existing.front().i].scriptPubKey;
+    for (const auto& item : pwalletMain->mapWallet)
+        for (uint32_t i = 0; i < item.second.tx->vout.size(); ++i)
+            pwalletMain->LockCoin({item.first, i});
+
+    const auto addStake = [&](int depth) {
+        const auto* origin = chainActive[chainActive.Height() - depth + 1];
+        BOOST_REQUIRE(origin);
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint(uint256S("abcd"), depth));
+        tx.vout.emplace_back(0, CScript());
+        tx.vout.emplace_back(10 * COIN, script);
+        const auto ref = MakeTransactionRef(tx);
+        BOOST_REQUIRE(ref->IsCoinStake());
+        BOOST_REQUIRE(pwalletMain->AddToWalletIfInvolvingMe(ref,
+            {CWalletTx::Status::CONFIRMED, origin->nHeight, origin->GetBlockHash(), 1}, true));
+        pcoinsTip->AddCoin({ref->GetHash(), 1}, Coin(tx.vout[1], origin->nHeight, false, true), false);
+        return COutPoint(ref->GetHash(), 1);
+    };
+    const int maturity = Params().GetConsensus().nCoinbaseMaturity;
+    addStake(maturity - 1);
+    std::vector<CStakeableOutput> coins;
+    BOOST_CHECK(!pwalletMain->StakeableCoins(&coins));
+    const auto ready = addStake(maturity);
+    BOOST_CHECK_MESSAGE(pwalletMain->StakeableCoins(&coins),
+                        "a stake maturing in the candidate block must remain eligible");
+    BOOST_CHECK_EQUAL(coins.size(), 1U);
+    BOOST_CHECK_EQUAL(pwalletMain->GetStakingBalance(), 10 * COIN);
+    // Payment selection and the displayed immature balance remain conservative.
+    BOOST_CHECK(pwalletMain->GetPQUnspent().empty());
+    pwalletMain->LockCoin(ready);
+    BOOST_CHECK(!pwalletMain->StakeableCoins(&coins));
+    pwalletMain->UnlockCoin(ready);
+    addStake(maturity + 1);
+    BOOST_CHECK(pwalletMain->StakeableCoins(&coins));
+    BOOST_CHECK_EQUAL(coins.size(), 2U);
+    BOOST_CHECK_EQUAL(pwalletMain->GetPQUnspent().size(), 1U);
+}
+
+BOOST_FIXTURE_TEST_CASE(pq_coinstake_honors_split_threshold_with_two_output_limit, TestPoSChainSetup)
+{
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    const auto coins = pwalletMain->GetPQUnspent();
+    BOOST_REQUIRE(!coins.empty());
+    const auto& coin = coins.front();
+    const auto& previous = coin.tx->tx->vout[coin.i];
+    CPivStake input(previous, {coin.tx->GetHash(), uint32_t(coin.i)},
+                    LookupBlockIndex(coin.tx->m_confirm.hashBlock));
+    pwalletMain->nStakeSplitThreshold = 500 * COIN;
+    for (const auto total : {1000 * COIN, 1000 * COIN + 2, 10895 * COIN}) {
+        std::vector<CTxOut> outputs;
+        BOOST_REQUIRE(pwalletMain->CreateCoinstakeOuts(input, outputs, total));
+        BOOST_CHECK_EQUAL(outputs.size(), total > 1000 * COIN ? 2U : 1U);
+        for (const auto& output : outputs)
+            BOOST_CHECK(output.scriptPubKey == previous.scriptPubKey);
+    }
+    pwalletMain->nStakeSplitThreshold = 0;
+    std::vector<CTxOut> outputs;
+    BOOST_REQUIRE(pwalletMain->CreateCoinstakeOuts(input, outputs, 10895 * COIN));
+    BOOST_CHECK_EQUAL(outputs.size(), 1U);
+}
+
 BOOST_FIXTURE_TEST_CASE(coinstake_tests, TestPoSChainSetup)
 {
     // Verify that we are at block 251

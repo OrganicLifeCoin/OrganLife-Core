@@ -2328,7 +2328,7 @@ CAmount CWallet::GetStakingBalance(const bool fIncludeColdStaking) const
 {
     if (Params().SupportsPQ()) {
         CAmount total = 0;
-        for (const auto& coin : GetPQUnspent()) {
+        for (const auto& coin : GetPQUnspent(false, nullptr, true)) {
             if (coin.nDepth >= Params().GetConsensus().nStakeMinDepth) total += coin.Value();
         }
         return total;
@@ -2848,7 +2848,7 @@ static void ApproximateBestSubset(const std::vector<std::pair<CAmount, std::pair
 bool CWallet::StakeableCoins(std::vector<CStakeableOutput>* pCoins)
 {
     if (pCoins) pCoins->clear();
-    for (const auto& coin : GetPQUnspent()) {
+    for (const auto& coin : GetPQUnspent(false, nullptr, true)) {
         if (coin.nDepth < Params().GetConsensus().nStakeMinDepth) continue;
         if (!pCoins) return true;
         const CBlockIndex* pindex = LookupBlockIndex(coin.tx->m_confirm.hashBlock);
@@ -3420,7 +3420,7 @@ int CWallet::GetLastBlockHeightLockWallet() const
     return WITH_LOCK(cs_wallet, return m_last_block_processed_height;);
 }
 
-bool CWallet::CreateCoinstakeOuts(const CPivStake& stakeInput, std::vector<CTxOut>& vout, CAmount) const
+bool CWallet::CreateCoinstakeOuts(const CPivStake& stakeInput, std::vector<CTxOut>& vout, CAmount nTotal) const
 {
     CTxOut stakePrevout;
     if (!stakeInput.GetTxOutFrom(stakePrevout)) {
@@ -3430,6 +3430,10 @@ bool CWallet::CreateCoinstakeOuts(const CPivStake& stakeInput, std::vector<CTxOu
     if (!pq::ExtractID(stakePrevout.scriptPubKey, id) || !IsPQMine(stakePrevout))
         return error("%s: stake input is not an owned PQ output", __func__);
     vout.emplace_back(0, stakePrevout.scriptPubKey);
+    const CAmount threshold = GetStakeSplitThreshold();
+    // PQ consensus permits at most two non-empty coinstake outputs.
+    if (threshold > 0 && nTotal / 2 > threshold)
+        vout.emplace_back(0, stakePrevout.scriptPubKey);
     return true;
 }
 

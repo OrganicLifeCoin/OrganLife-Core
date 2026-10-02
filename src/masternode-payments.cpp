@@ -21,6 +21,8 @@
 /** Object for who's going to get paid on which blocks */
 CMasternodePayments masternodePayments;
 
+static void SubtractMnPaymentFromCoinstake(CMutableTransaction& txCoinstake, CAmount masternodePayment, int stakerOuts);
+
 bool GetPQMasternodePayment(const CBlockIndex* previous, std::vector<CTxOut>& outputs)
 {
     outputs.clear();
@@ -56,10 +58,14 @@ bool FillPQMasternodePayment(CMutableTransaction& coinbase, CMutableTransaction*
     CAmount total{0};
     for (const auto& output : outputs) total += output.nValue;
     if (coinstake) {
-        // The PQ wallet constructs exactly one stake-return output before governance.
-        if (coinstake->vout.size() != 2 || !coinstake->vout[0].IsEmpty() || coinstake->vout[1].nValue < total)
+        const size_t size = coinstake->vout.size();
+        if (size < 2 || size > 3 || !coinstake->vout[0].IsEmpty())
             return false;
-        coinstake->vout[1].nValue -= total;
+        const CAmount share = total / (size - 1);
+        const CAmount remainder = total % (size - 1);
+        for (size_t i = 1; i < size; ++i)
+            if (coinstake->vout[i].nValue <= share + (i == size - 1 ? remainder : 0)) return false;
+        SubtractMnPaymentFromCoinstake(*coinstake, total, size);
         coinbase.vout = std::move(outputs);
     } else {
         if (coinbase.vout.empty() || coinbase.vout[0].nValue < total) return false;

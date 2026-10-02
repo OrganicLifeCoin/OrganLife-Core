@@ -26,7 +26,7 @@ class PQGovernanceTest(PivxTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 1
         self.extra_args = [["-connect=0", "-dnsseed=0", "-discover=0", "-staking=0",
-                            "-createwalletbackups=0", "-acceptnonstdtxn=0",
+                            "-createwalletbackups=0", "-acceptnonstdtxn=0", "-minstakesplit=1",
                             "-nuparams=PoS:130", "-nuparams=PoS_v2:130"]]
         self.mocktime = int(time.time())
 
@@ -64,6 +64,7 @@ class PQGovernanceTest(PivxTestFramework):
         node = self.nodes[0]
         node.encryptwallet("pq-governance-passphrase")
         node.walletpassphrase("pq-governance-passphrase", 0)
+        node.setstakesplitthreshold(1)
         mining_address = self.pq_address(node, "mining")
         payment_address = self.pq_address(node, "proposal-payment")
 
@@ -110,6 +111,7 @@ class PQGovernanceTest(PivxTestFramework):
         assert_equal(node.getblockcount(), start)
         payout_txid = node.getblock(payout_block)["tx"][1]
         payout_tx = node.getrawtransaction(payout_txid, True)
+        assert_equal(len(payout_tx["vout"]), 3)
         matching = [out for out in payout_tx["vout"]
                     if out["value"] == 10 and
                     out["scriptPubKey"]["hex"] == self.pq_script(payment_address)]

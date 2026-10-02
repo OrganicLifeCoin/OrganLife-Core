@@ -743,7 +743,9 @@ public:
     bool IsPQCollateral(const COutPoint& outpoint) const;
     // Include protected collateral for display, or explicitly selected payment inputs.
     // Coin control never overrides manual locks; staking uses neither override.
-    std::vector<COutput> GetPQUnspent(bool include_locked = false, const CCoinControl* coin_control = nullptr) const;
+    // Staking builds the next block, where one remaining maturity block has elapsed.
+    std::vector<COutput> GetPQUnspent(bool include_locked = false, const CCoinControl* coin_control = nullptr,
+                                    bool for_staking = false) const;
     bool CreatePQTransaction(const std::string& address, CAmount amount,
                              CTransactionRef& tx, CAmount& fee, std::string& reason,
                              const CCoinControl* coin_control = nullptr, bool subtract_fee = false);

@@ -121,6 +121,16 @@ BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(pqwallet_tests, RegisteredWallet)
 
+BOOST_AUTO_TEST_CASE(pq_stake_split_settings_remain_available_over_rpc)
+{
+    BOOST_CHECK_NO_THROW(CallRPC("setstakesplitthreshold 500"));
+    BOOST_CHECK_EQUAL(m_wallet.GetStakeSplitThreshold(), 500 * COIN);
+    BOOST_CHECK_NO_THROW(CallRPC("getstakesplitthreshold"));
+    BOOST_CHECK_NO_THROW(CallRPC("setstakesplitthreshold 0"));
+    BOOST_CHECK_EQUAL(m_wallet.GetStakeSplitThreshold(), 0);
+    BOOST_CHECK_THROW(CallRPC("setstakesplitthreshold -1"), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(plaintext_pq_keys_persist_sign_and_migrate_on_encryption)
 {
     std::string address;

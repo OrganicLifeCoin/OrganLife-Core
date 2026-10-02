@@ -4,6 +4,7 @@
 """Mine and reconnect ML-DSA-authorized PoS blocks on disposable regtest nodes."""
 
 from pathlib import Path
+from decimal import Decimal
 import time
 
 from test_framework.authproxy import JSONRPCException
@@ -26,7 +27,7 @@ class PQPoSTest(PivxTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 2
         self.extra_args = [["-connect=0", "-dnsseed=0", "-discover=0", "-staking=0",
-                            "-createwalletbackups=0", "-acceptnonstdtxn=0",
+                            "-createwalletbackups=0", "-acceptnonstdtxn=0", "-minstakesplit=1",
                             "-nuparams=PoS:130", "-nuparams=PoS_v2:130"]
                            for _ in range(self.num_nodes)]
         self.mocktime = int(time.time())
@@ -78,6 +79,10 @@ class PQPoSTest(PivxTestFramework):
         assert_equal(stake["vin"][0]["scriptSig"]["hex"], "")
         assert_equal(stake["vout"][0]["scriptPubKey"]["hex"], "")
         assert stake["vout"][1]["scriptPubKey"]["hex"].startswith("ff5120")
+        # Exercise split-output signing, value conservation and peer validation.
+        assert_equal(len(stake["vout"]), 3)
+        assert_equal(stake["vout"][1]["scriptPubKey"], stake["vout"][2]["scriptPubKey"])
+        assert abs(stake["vout"][1]["value"] - stake["vout"][2]["value"]) <= Decimal("0.00000001")
         for node in self.nodes:
             assert_equal(node.getbestblockhash(), blockhash)
 
@@ -86,6 +91,7 @@ class PQPoSTest(PivxTestFramework):
         for node in self.nodes:
             node.encryptwallet("pq-pos-passphrase")
             node.walletpassphrase("pq-pos-passphrase", 0)
+            node.setstakesplitthreshold(1)
         mining_address = self.pq_address(miner, "mining")
         receive_address = self.pq_address(receiver, "receive")
         return_address = self.pq_address(miner, "return")

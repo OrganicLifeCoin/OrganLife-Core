@@ -28,7 +28,7 @@ class PQMasternodePaymentsTest(PivxTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 2
         args = ["-connect=0", "-dnsseed=0", "-discover=0", "-staking=0",
-                "-createwalletbackups=0", "-nuparams=pq_masternodes:1"]
+                "-createwalletbackups=0", "-nuparams=pq_masternodes:1", "-minstakesplit=1"]
         self.extra_args = [args, args + ["-disablewallet"]]
 
     def run_test(self):
@@ -36,6 +36,7 @@ class PQMasternodePaymentsTest(PivxTestFramework):
         root = Path(controller.datadir)
         controller.encryptwallet("pq-payments-test")
         controller.walletpassphrase("pq-payments-test", 600)
+        controller.setstakesplitthreshold(1)
 
         def address(label):
             return controller.getnewpqaddress(str(root / (label + ".dat")))["address"]
@@ -107,7 +108,9 @@ class PQMasternodePaymentsTest(PivxTestFramework):
         for start in range(4, len(rounds), 4):
             assert_equal(rounds[:4], rounds[start:start + 4])
         if self.options.pos:
-            assert "hashProofOfStake" in controller.getblock(controller.getbestblockhash())
+            block = controller.getblock(controller.getbestblockhash(), 2)
+            assert "hashProofOfStake" in block
+            assert_equal(len(block["tx"][1]["vout"]), 3)
         self.sync_all()
 
         # Disconnecting and reconnecting must restore the same queue position.
