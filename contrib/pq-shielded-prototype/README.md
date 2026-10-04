@@ -10,7 +10,17 @@ Run with Rust 1.89 or newer:
 ```sh
 cargo +1.89.0 run --locked --release
 cargo +1.89.0 test --locked --release
+cargo +1.89.0 run --locked --release -- prove sample.proof
+cargo +1.89.0 run --locked --release -- verify sample.proof
 ```
+
+`prove` refuses to overwrite an existing file. `verify` reads only the proof
+words and constructs the fixed program digest and public claim locally; files
+cannot choose their own claim or STARK parameters. The native proof encoding is
+little-endian 64-bit field words. Imports are capped at 1 MiB for this
+experiment, must have canonical field values and an exact BFieldCodec encoding,
+and must verify against the fixed sample. The bundled witness is public test
+data, so this cross-machine transfer fixture demonstrates no payment privacy.
 
 The benchmark reports wall-clock sample setup plus proving time, and a separate
 verification time. Setup includes construction of the program and inputs. The
