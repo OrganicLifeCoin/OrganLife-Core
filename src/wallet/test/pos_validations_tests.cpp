@@ -243,7 +243,8 @@ BOOST_FIXTURE_TEST_CASE(v6_pos_coinbase_without_masternode_payee_is_valid, TestP
     BOOST_CHECK_MESSAGE(CheckBlock(block, state, true, true, true), FormatStateMessage(state));
 }
 
-CTransaction CreateAndCommitTx(CWallet* wallet, const std::string& dest, CAmount destValue, CCoinControl* coinControl = nullptr)
+CTransaction CreateAndCommitTx(CWallet* wallet, const std::string& dest, CAmount destValue,
+                              CCoinControl* coinControl = nullptr, const CBlockIndex* spendParent = nullptr)
 {
     LOCK2(cs_main, wallet->cs_wallet);
     COutPoint input;
@@ -253,9 +254,11 @@ CTransaction CreateAndCommitTx(CWallet* wallet, const std::string& dest, CAmount
         BOOST_REQUIRE_EQUAL(selected.size(), 1U);
         input = COutPoint(selected[0].outPoint.hash, selected[0].outPoint.n);
     } else {
-        // Keep coinbase inputs safely mature on the shorter forks, too.
+        const int spendHeight = (spendParent ? spendParent : chainActive.Tip())->nHeight + 1;
+        // Maturity is measured on the spending branch, not the wallet's longer tip.
         for (const auto& coin : wallet->GetPQUnspent()) {
-            if (coin.nDepth > 120 && coin.Value() >= destValue + CENT) {
+            if (coin.nDepth > 120 && coin.Value() >= destValue + CENT &&
+                spendHeight - coin.tx->m_confirm.block_height >= Params().GetConsensus().nCoinbaseMaturity) {
                 input = COutPoint(coin.tx->GetHash(), coin.i);
                 break;
             }
@@ -407,7 +410,11 @@ BOOST_FIXTURE_TEST_CASE(stake_created_on_side_branch_rejoins_without_invalidatio
 
     std::string address;
     BOOST_REQUIRE(pwalletMain->GeneratePQAddress(address));
-    const auto funding = CreateAndCommitTx(pwalletMain.get(), address, 9 * COIN);
+    const auto funding = CreateAndCommitTx(pwalletMain.get(), address, 9 * COIN, nullptr, split);
+    const auto* fundingInput = pwalletMain->GetWalletTx(funding.vin[0].prevout.hash);
+    BOOST_REQUIRE(fundingInput);
+    BOOST_REQUIRE_GE(split->nHeight + 1 - fundingInput->m_confirm.block_height,
+                     Params().GetConsensus().nCoinbaseMaturity);
     const COutPoint outpoint = GetOutpointWithAmount(funding, 9 * COIN);
     std::vector<std::shared_ptr<CBlock>> fork;
     CBlockIndex* parent = split;
