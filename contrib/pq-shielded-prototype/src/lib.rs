@@ -5,6 +5,7 @@ use std::path::Path;
 
 use triton_vm::prelude::*;
 
+pub mod ffi;
 pub mod payment;
 pub mod recovery;
 

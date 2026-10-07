@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[lib]
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 triton-vm = { version = "=9.0.0", default-features = false }
 ml-kem = { version = "=0.3.2", features = ["getrandom", "zeroize"] }

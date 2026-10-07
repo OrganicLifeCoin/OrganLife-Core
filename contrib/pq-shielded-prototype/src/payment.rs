@@ -316,10 +316,11 @@ pub fn note_claim(tree: &NoteTree, spend: &Spend) -> Claim {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Action {
-    Deposit,
-    Transfer,
-    Withdraw,
+    Deposit = 0,
+    Transfer = 1,
+    Withdraw = 2,
 }
 
 #[derive(Clone)]
@@ -336,6 +337,20 @@ pub struct Payment {
 }
 
 impl Payment {
+    pub(crate) fn check_shape(&self) -> Result<(), &'static str> {
+        let inputs = self.nullifiers.len();
+        let outputs = self.commitments.len();
+        let shape = match self.action {
+            Action::Deposit => inputs == 0 && (1..=2).contains(&outputs),
+            Action::Transfer => (1..=2).contains(&inputs) && (1..=2).contains(&outputs),
+            Action::Withdraw => (1..=2).contains(&inputs) && outputs <= 2,
+        };
+        if !shape || self.effects.len() > 4096 {
+            return Err("invalid payment shape or effects size");
+        }
+        Ok(())
+    }
+
     fn words(&self) -> Vec<BFieldElement> {
         let mut words: Vec<_> = EXPERIMENT_ID
             .as_chunks::<4>()
@@ -386,16 +401,9 @@ impl Payment {
 }
 
 pub fn payment_program(payment: &Payment) -> Result<Program, &'static str> {
+    payment.check_shape()?;
     let inputs = payment.nullifiers.len();
     let outputs = payment.commitments.len();
-    let shape = match payment.action {
-        Action::Deposit => inputs == 0 && (1..=2).contains(&outputs),
-        Action::Transfer => (1..=2).contains(&inputs) && (1..=2).contains(&outputs),
-        Action::Withdraw => (1..=2).contains(&inputs) && outputs <= 2,
-    };
-    if !shape || payment.effects.len() > 4096 {
-        return Err("invalid payment shape or effects size");
-    }
     let mut code = String::new();
     for address in 0..29 + 5 * (inputs + outputs) {
         code.push_str("read_io 1 ");

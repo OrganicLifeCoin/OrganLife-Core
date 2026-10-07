@@ -68,6 +68,49 @@ That benchmark proves three secret squares with the public sum 227.
 Its public test witness does not represent a private payment.
 Its metrics do not represent the payment relation.
 
+## Experimental C++ verifier boundary
+
+The crate also builds a Rust static library with the C interface in
+`include/olc_pqsh_experiment.h`. This interface verifies the offline payment
+relation only. It does not accept a node transaction, authenticate transparent
+funding, check pool state, credit fees or validate required recovery envelopes.
+The node build does not yet link this library, and consensus guards are unchanged.
+
+Export the public statement for the same fixed fixture:
+
+```sh
+cargo +1.89.0 build --locked --release
+target/release/pq-shielded-stark-benchmark export-payment-statement payment.statement
+target/release/pq-shielded-stark-benchmark prove-payment payment.proof
+```
+
+Both exports refuse to overwrite existing files. The statement contains a fixed
+experimental marker, identity and version, action, counts, canonical field
+digests, occupied count, integer amounts and length-prefixed effects. It is capped
+at 4,375 bytes; the native proof is capped at 1 MiB. Unknown contexts/versions,
+invalid shapes/amounts, noncanonical fields and truncated/trailing encodings are
+rejected. A proof cannot supply a verifier program or security parameters.
+
+Compile the small C++ check against the actual static library. On Linux:
+
+```sh
+c++ -std=c++17 -Wall -Wextra -Werror -Iinclude tests/verify_ffi.cpp \
+  target/release/libpq_shielded_stark_benchmark.a -ldl -lpthread -lm -o /tmp/olc-verify-ffi
+/tmp/olc-verify-ffi payment.statement payment.proof
+```
+
+On macOS, use `-liconv -lm` instead of `-ldl -lpthread -lm`.
+The check verifies a real proof and rejects altered effects/context, truncation,
+null buffers and oversized lengths. The caller must provide readable, immutable
+buffers and eventually construct statements from trusted transaction effects.
+The interface rejects invalid sizes before reading and contains Rust unwinding.
+It cannot make arbitrary invalid foreign pointers safe or catch allocation aborts.
+
+This is local experimental integration preparation, not a reviewed cryptographic
+protocol, a node deployment or a wallet release. Mainnet and live testnet remain
+unchanged. The familiar shielded UI, state persistence, restart/reorg behavior,
+wallet recovery and block-height activation still require implementation and tests.
+
 ## Candidate note recovery
 
 Recovery uses final ML-KEM-768, HKDF-SHA256 and AES-256-GCM.

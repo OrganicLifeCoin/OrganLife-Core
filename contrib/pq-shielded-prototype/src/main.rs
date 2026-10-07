@@ -1,8 +1,10 @@
+use std::io::Write;
 use std::time::Instant;
 use std::{env, io, process};
 
 use pq_shielded_stark_benchmark::{
     decode_proof_bytes,
+    ffi::encode_statement,
     payment::{payment_demo, prove_payment, public_payment_fixture},
     read_proof_file, sample_proof, verify_fixture_proof_bytes, write_proof_file,
 };
@@ -34,6 +36,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(usage_error().into());
         }
         match command.to_str() {
+            Some("export-payment-statement") => {
+                let statement = encode_statement(&public_payment_fixture().0)?;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)?;
+                file.write_all(&statement)?;
+                println!(
+                    "public experimental statement written ({} bytes)",
+                    statement.len()
+                );
+                return Ok(());
+            }
             Some("prove") => {
                 let (_, _, proof) = sample_proof();
                 write_proof_file(path.as_ref(), &proof)?;
@@ -97,7 +112,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn usage_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: pq-shielded-stark-benchmark [payment-demo | prove <new-file> | verify <file> | prove-payment <new-file> | verify-payment <file>]",
+        "usage: pq-shielded-stark-benchmark [payment-demo | prove <new-file> | verify <file> | prove-payment <new-file> | verify-payment <file> | export-payment-statement <new-file>]",
     )
 }
 
