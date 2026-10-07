@@ -5,6 +5,9 @@ use std::path::Path;
 
 use triton_vm::prelude::*;
 
+pub mod payment;
+pub mod recovery;
+
 pub const MAX_PROOF_FILE_BYTES: usize = 1024 * 1024;
 
 fn sample_program() -> Program {
@@ -49,8 +52,8 @@ pub fn decode_proof_bytes(bytes: &[u8]) -> io::Result<Proof> {
         return Err(invalid_data("proof byte length is not divisible by 8"));
     }
     let mut words = Vec::with_capacity(bytes.len() / 8);
-    for chunk in bytes.chunks_exact(8) {
-        let value = u64::from_le_bytes(chunk.try_into().expect("exactly 8 bytes"));
+    for chunk in bytes.as_chunks::<8>().0 {
+        let value = u64::from_le_bytes(*chunk);
         if value >= BFieldElement::P {
             return Err(invalid_data("proof contains a noncanonical field element"));
         }

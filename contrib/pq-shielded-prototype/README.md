@@ -1,41 +1,121 @@
-# Native STARK feasibility benchmark
+# Native shielded-payment experiment
 
-This standalone experiment uses Triton VM 9.0.0 to prove knowledge of three
-field elements whose squares sum to the public claim 227. The witness is used
-only during proof generation. This is a native STARK test, not a complete
-private-payment protocol, and it is not quantum certification.
+CAUTION: Use fake funds only. This standalone experiment does not modify OLC
+nodes, wallets, consensus rules or transaction limits. It is not a complete
+privacy protocol or a cryptographic certificate.
 
-Run with Rust 1.89 or newer:
+The experiment uses Triton VM 9.0.0 with native STARK proofs and Tip5 hashes.
+The VM constrains hidden ownership, note openings, Merkle membership, integer
+amounts and fee-inclusive conservation. Payments support at most two private
+inputs and two private outputs. The note tree has depth 32 and at most
+4,294,967,295 occupied leaves.
+
+The in-memory pool rejects unknown roots, duplicate commitments and spent
+nullifiers. Each payment updates its balance by `deposit - withdrawal - fee`.
+Failed proof acceptance leaves the pool unchanged. The experiment does not
+authenticate deposits against real UTXOs or award fees to real stakers.
+
+## Run the experiment
+
+Use Rust 1.89 or newer. Run these commands from this directory:
+
+```sh
+cargo +1.89.0 test --locked --release
+cargo +1.89.0 run --locked --release -- payment-demo
+cargo +1.89.0 fmt --check
+cargo +1.89.0 clippy --locked --release --all-targets -- -D warnings
+```
+
+The demo creates fresh receiver keys and canonical random note fields.
+It performs a fake deposit, an encrypted private transfer with change, and a
+withdrawal. It recovers notes from the final proof-bound effects before client
+acceptance. It prints public proof sizes and timing metrics, not keys or openings.
+The remaining fake pool balance is 9 base units, not 9 OLC.
+
+The tests exercise native proofs, invalid witnesses, replay rejection and
+unchanged state after failed acceptance. Recovery tests reject wrong receivers,
+altered envelopes, invalid fields and forged authenticated note openings.
+Published vectors cover HKDF-SHA256, AES-256-GCM and ML-KEM-768 decapsulation.
+These checks do not prove privacy, soundness, anonymity or a quantum security margin.
+
+## Exchange a payment proof
+
+Use these commands for the fixed public payment fixture:
+
+```sh
+cargo +1.89.0 run --locked --release -- prove-payment payment.proof
+cargo +1.89.0 run --locked --release -- verify-payment payment.proof
+```
+
+The fixture uses two inputs and two outputs. Its witnesses are public test data.
+This fixture demonstrates cross-machine verification, not payment privacy.
+The verifier constructs the program, claim and STARK parameters locally.
+A proof file cannot select a different program or claim.
+
+Proof files contain little-endian 64-bit field words. Imports require canonical
+field values, exact native encoding and at most 1 MiB. Exports refuse to
+overwrite an existing file. The encoding is not a network transaction format.
+
+The original arithmetic benchmark remains available:
 
 ```sh
 cargo +1.89.0 run --locked --release
-cargo +1.89.0 test --locked --release
 cargo +1.89.0 run --locked --release -- prove sample.proof
 cargo +1.89.0 run --locked --release -- verify sample.proof
 ```
 
-`prove` refuses to overwrite an existing file. `verify` reads only the proof
-words and constructs the fixed program digest and public claim locally; files
-cannot choose their own claim or STARK parameters. The native proof encoding is
-little-endian 64-bit field words. Imports are capped at 1 MiB for this
-experiment, must have canonical field values and an exact BFieldCodec encoding,
-and must verify against the fixed sample. The bundled witness is public test
-data, so this cross-machine transfer fixture demonstrates no payment privacy.
+That benchmark proves three secret squares with the public sum 227.
+Its public test witness does not represent a private payment.
+Its metrics do not represent the payment relation.
 
-The benchmark reports wall-clock sample setup plus proving time, and a separate
-verification time. Setup includes construction of the program and inputs. The
-reported proof and claim sizes are Triton BFieldCodec word counts represented
-as eight-byte little-endian field elements; they are not a transaction format.
-The sample predicate is deliberately tiny and does not measure a shielded
-payment circuit, network costs, wallet integration, or production throughput.
-The output includes the STARK security parameter, which Triton labels
-conjectured, and the FRI expansion factor. The experiment does not independently
-assess the security claim.
+## Candidate note recovery
 
-The sample currently produces roughly 570 kB of native encoded proof data.
-This already exceeds both OLC's ordinary PQ transaction limit (10,000 bytes)
-and its general post-Sapling transaction limit (400,000 bytes). Those limits
-are unchanged. A payment protocol needs its own reviewed security parameters,
-privacy relation and resource budget before any node integration; this benchmark
-does not authorize increasing those limits or replacing native proofs with an
-elliptic-curve wrapper.
+Recovery uses final ML-KEM-768, HKDF-SHA256 and AES-256-GCM.
+Each output has a fresh KEM encapsulation and a fresh 12-byte nonce.
+The fixed envelope contains 1,204 bytes, including an 88-byte note and a
+16-byte authentication tag. The transaction does not publish receiver keys or
+stable receiver tags.
+
+The authenticated context contains the experiment, suite, pre-encryption
+effects, output index, commitment and KEM ciphertext. The KDF also includes the
+locally known receiver tuple. The receiver requires a canonical, positive,
+bounded value, its own owner lock and the exact note commitment.
+
+The proof binds envelope bytes but does not prove correct note encryption.
+A malicious sender can create an unusable envelope and lose its funds.
+Client acceptance requires successful recovery. Recovery is not a consensus rule.
+
+The experiment pins RustCrypto `ml-kem` 0.3.2, `aes-gcm` 0.11.1, `hkdf` 0.13.0
+and `sha2` 0.11.0. The [ML-KEM publisher states that the implementation is
+unaudited](https://docs.rs/ml-kem/0.3.2/ml_kem/).
+The historical AES-GCM audit does not certify this version or this composition.
+Standard algorithms do not certify recipient anonymity or the complete payment system.
+
+## Integration limits
+
+Observed payment proofs contain approximately 0.77-0.88 MB of native data.
+Actual sizes vary with prover randomness. This exceeds current OLC transaction
+limits. The experiment does not change those limits or use an elliptic-curve wrapper.
+The default Triton security parameter is conjectured, not independent quantum certification.
+
+One measured two-input proof required about 5 seconds and 3.5-3.6 GiB of peak
+resident memory on Mac ARM64 and Linux x86-64. Cross-machine verification took
+about 22-33 ms. The three-payment Mac demo reached approximately 4.1 GiB of peak
+resident memory. These samples do not establish worst-case resource limits.
+
+All roots and spent nullifiers remain in memory. Acceptance uses tree snapshots
+and temporary pool snapshots. There is no disk persistence, root expiry, reorg
+handling or crash recovery. The VM also copies secret witnesses, so this is not
+hardened key storage.
+
+Node integration requires an independently reviewed protocol and resource budget.
+Wallet recovery, backups, address formats and an isolated network require separate work.
+Mac ARM64 and Linux x86-64 tests do not replace Linux ARM64 tests.
+There is no client-ready or value-bearing release from this experiment.
+
+## Primitive vector sources
+
+- [RFC 5869, Appendix A.1](https://www.rfc-editor.org/rfc/rfc5869)
+- [NIST CAVS AES-GCM vectors in the pinned RustCrypto source](https://docs.rs/crate/aes-gcm/0.11.1/source/tests/aes256gcm.rs)
+- [NIST ML-KEM prompt, group 6, test 96](https://github.com/usnistgov/ACVP-Server/blob/975de31eb83d87039ec88934fdc47d8c312b892d/gen-val/json-files/ML-KEM-encapDecap-FIPS203-tr1/prompt.json)
+- [NIST ML-KEM expected result](https://github.com/usnistgov/ACVP-Server/blob/975de31eb83d87039ec88934fdc47d8c312b892d/gen-val/json-files/ML-KEM-encapDecap-FIPS203-tr1/expectedResults.json)

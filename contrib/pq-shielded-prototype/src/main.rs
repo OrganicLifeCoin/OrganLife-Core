@@ -2,6 +2,8 @@ use std::time::Instant;
 use std::{env, io, process};
 
 use pq_shielded_stark_benchmark::{
+    decode_proof_bytes,
+    payment::{payment_demo, prove_payment, public_payment_fixture},
     read_proof_file, sample_proof, verify_fixture_proof_bytes, write_proof_file,
 };
 use triton_vm::prelude::BFieldCodec;
@@ -19,6 +21,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let command = args.next();
     let path = args.next();
     if let Some(command) = command {
+        if command == "payment-demo" {
+            if path.is_some() || args.next().is_some() {
+                return Err(usage_error().into());
+            }
+            println!("disposable fake funds; not a privacy certificate");
+            println!("final_fake_pool_balance: {}", payment_demo()?);
+            return Ok(());
+        }
         let path = path.ok_or_else(usage_error)?;
         if args.next().is_some() {
             return Err(usage_error().into());
@@ -39,6 +49,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("proof verified for the fixed sample claim");
                 return Ok(());
             }
+            Some("prove-payment") => {
+                let (payment, spends, outputs) = public_payment_fixture();
+                let start = Instant::now();
+                let proof = prove_payment(&payment, &spends, &outputs)?;
+                println!(
+                    "payment_setup_and_proving_ms: {:.3}",
+                    start.elapsed().as_secs_f64() * 1000.0
+                );
+                write_proof_file(path.as_ref(), &proof)?;
+                println!(
+                    "public fixture payment proof written ({} canonical bytes)",
+                    proof.encode().len() * 8
+                );
+                return Ok(());
+            }
+            Some("verify-payment") => {
+                let payment = public_payment_fixture().0;
+                let proof = decode_proof_bytes(&read_proof_file(path.as_ref())?)?;
+                let claim = payment.claim()?;
+                let start = Instant::now();
+                if !triton_vm::verify(triton_vm::prelude::Stark::default(), &claim, &proof) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid fixed payment proof",
+                    )
+                    .into());
+                }
+                println!(
+                    "payment_verification_ms: {:.3}",
+                    start.elapsed().as_secs_f64() * 1000.0
+                );
+                println!("proof verified for the fixed public payment fixture");
+                return Ok(());
+            }
             _ => return Err(usage_error().into()),
         }
     }
@@ -53,7 +97,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn usage_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: pq-shielded-stark-benchmark [prove <new-file> | verify <file>]",
+        "usage: pq-shielded-stark-benchmark [payment-demo | prove <new-file> | verify <file> | prove-payment <new-file> | verify-payment <file>]",
     )
 }
 
