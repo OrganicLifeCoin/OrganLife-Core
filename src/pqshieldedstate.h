@@ -7,6 +7,7 @@
 #include <set>
 
 class CCoinsViewCache;
+class CCoinsView;
 namespace pqshielded {
 using Digest = std::array<uint64_t, 5>;
 using Bytes = std::vector<unsigned char>;
@@ -87,5 +88,38 @@ struct RecordUndo {
 };
 bool ApplyChanges(CCoinsViewCache& view, const RecordChanges& changes, RecordUndo& undo);
 bool RestoreChanges(CCoinsViewCache& view, const RecordUndo& undo);
+
+constexpr size_t MAX_ANCHORS = 128;
+struct PoolState {
+    struct Anchor {
+        Digest root; uint32_t occupied;
+        template <typename Stream> void Serialize(Stream& s) const { s << root << occupied; }
+        template <typename Stream> void Unserialize(Stream& s) { s >> root >> occupied; }
+    };
+    int64_t balance{0};
+    Frontier frontier;
+    std::vector<Anchor> anchors{{frontier.Root(), 0}};
+    bool Valid() const;
+    template <typename Stream> void Serialize(Stream& s) const {
+        if (!Valid()) throw std::ios_base::failure("invalid shielded pool");
+        s << uint8_t{1} << balance << frontier << anchors;
+    }
+    template <typename Stream> void Unserialize(Stream& s) {
+        uint8_t version; s >> version;
+        if (version != 1) throw std::ios_base::failure("unknown shielded pool version");
+        PoolState decoded;
+        s >> decoded.balance >> decoded.frontier;
+        const auto count = ReadCompactSize(s);
+        if (!count || count > MAX_ANCHORS) throw std::ios_base::failure("invalid shielded anchor count");
+        decoded.anchors.resize(count);
+        for (auto& anchor : decoded.anchors) s >> anchor;
+        if (!decoded.Valid()) throw std::ios_base::failure("invalid shielded pool state");
+        *this = std::move(decoded);
+    }
+};
+PoolState LoadPool(const CCoinsView& view);
+// Pool checks ONLY. Apply the result only after funding and proof verification.
+bool PreparePoolTransition(const CCoinsView& view, const Bytes& statement,
+                           RecordChanges& changes, std::string& reason);
 } // namespace pqshielded
 #endif

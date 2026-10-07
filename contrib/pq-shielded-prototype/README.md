@@ -118,13 +118,15 @@ the normal node manifest, lockfile, archive name and compiler requirements are
 unchanged. Do not mix normal and experimental archives in one executable.
 
 The hidden `verifyshieldedexperiment "hexstring"` RPC exists only on regtest.
-It snapshots actual funding outputs from the node's UTXO view, checks ML-DSA
+It snapshots actual mature funding outputs from the node's UTXO view, checks ML-DSA
 funding signatures, reconstructs proof-bound transaction effects, validates one
 fixed-size recovery envelope per private output, and verifies the native proof.
-It never accepts or relays a transaction. Its response always reports
-`pool_state_checked: false` and `accepted: false`. It does not check maturity,
-pool balance, known roots or spent nullifiers. A successful result is not
-consensus approval, receiver recovery or a privacy certificate.
+It separately checks statement-vs-pool requirements: balance, retained root and
+occupied count, spent nullifiers and duplicate commitments. These diagnostic
+fields are independent: pool requirements can pass even when proof or funding
+fails. The response names the snapshot tip and always reports `accepted: false`.
+It never accepts or relays a transaction. A successful result is not consensus
+approval, receiver recovery or a privacy certificate.
 
 Transparent input/output sums are U/O, deposit is D, withdrawal W and fee F.
 Deposits require D=U-O; withdrawals require W=O and no transparent inputs;
@@ -157,7 +159,7 @@ accepts only the fixed public fixture fields with changed effects; it is not a
 wallet prover and refuses to overwrite proof files.
 
 This is local read-only integration, not a reviewed protocol, live deployment or
-wallet release. Pool validation, block connection/reorgs, wallet recovery,
+wallet release. Pool admission, block connection/reorgs, wallet recovery,
 familiar shielded UI and height-based activation still require implementation
 and tests. Mainnet and live testnet remain unchanged.
 
@@ -175,11 +177,24 @@ value of each changed record and require a matching post-state before rollback.
 Tests cover discarded child caches, disk reopen, record/coin/tip persistence,
 reverse undo, corruption and write rejection before arguments are consumed.
 
+A versioned pool record stores balance, frontier and up to 128 recent append
+roots, each paired with its occupied count. An initialization marker detects
+missing metadata in an initialized pool. Separate records store spent
+nullifiers and commitment positions. Preparation checks the shared bounded
+statement format, subtracts both withdrawals and fees, rejects stale roots and
+duplicates, and returns changes without applying them. Applying those changes
+requires separate successful funding and proof verification. Tests use synthetic
+public statements to check state mechanics, disk restart and guarded undo; they
+are not admitted payments.
+
+Consensus integration must also require initialized state at post-activation
+heights. These helpers do not yet know the activation or reindex context, so
+absence of both metadata and marker alone still means a pristine pool.
+
 These storage helpers are not yet connected to payment admission or block undo.
-They do not implement pool balances, root expiry, spent-nullifier validation or
-recovery from a partially committed coin batch. A failed database flush must not
-be blindly retried. The normal build and ordinary transaction rejection remain
-unchanged.
+They do not implement recovery from a partially committed coin batch. A failed
+database flush must not be blindly retried. The normal build and ordinary
+transaction rejection remain unchanged.
 
 ## Candidate note recovery
 
@@ -218,7 +233,7 @@ resident memory. These samples do not establish worst-case resource limits.
 
 The offline Rust pool keeps roots and spent nullifiers in memory. Its acceptance
 uses temporary tree and pool snapshots; it does not use the native storage
-helpers. Connected pool persistence, root expiry, block reorgs and crash recovery
+helpers. Connected payment persistence, block reorgs and crash recovery
 remain unfinished. The VM also copies secret witnesses, so this is not hardened
 key storage.
 

@@ -20,27 +20,28 @@ bool ReadBounded(CDataStream& s, std::vector<unsigned char>& bytes, size_t maxim
     return true;
 }
 struct PublicFields {
-    uint8_t action{}, inputs{}, outputs{};
-    CAmount deposit{}, withdrawal{}, fee{};
+    PublicStatement statement;
     size_t prefix_size{};
     std::vector<unsigned char> envelopes;
 };
-bool ReadStatement(const std::vector<unsigned char>& bytes, PublicFields& p)
+bool ReadStatement(const std::vector<unsigned char>& bytes, PublicFields& fields)
 {
     if (bytes.size() < 119 || bytes.size() > MAX_STATEMENT) return false;
+    auto& p = fields.statement;
     CDataStream s(bytes, SER_NETWORK, 0);
     std::array<unsigned char, 8> magic;
     std::array<char, 32> id;
-    uint32_t version, occupied;
+    uint32_t version;
+    uint8_t inputs, outputs;
     s >> magic;
     s.read(id.data(), id.size());
-    s >> version >> p.action >> p.inputs >> p.outputs;
+    s >> version >> p.action >> inputs >> outputs;
     const std::array<unsigned char, 8> expected{{'O','L','C','S','H','L','D','0'}};
     if (magic != expected || std::string(id.data(), id.size()) != "OLC-PQSH-offline-experiment-0000" ||
-        version != 0 || p.inputs > 2 || p.outputs > 2 ||
-        !((p.action == 0 && p.inputs == 0 && p.outputs >= 1) ||
-          (p.action == 1 && p.inputs >= 1 && p.outputs >= 1) ||
-          (p.action == 2 && p.inputs >= 1))) return false;
+        version != 0 || inputs > 2 || outputs > 2 ||
+        !((p.action == 0 && inputs == 0 && outputs >= 1) ||
+          (p.action == 1 && inputs >= 1 && outputs >= 1) ||
+          (p.action == 2 && inputs >= 1))) return false;
     auto digest = [&s]() {
         std::array<uint64_t, 5> words;
         for (auto& word : words) {
@@ -49,19 +50,23 @@ bool ReadStatement(const std::vector<unsigned char>& bytes, PublicFields& p)
         }
         return words;
     };
-    digest();
-    s >> occupied;
+    p.root = digest();
+    s >> p.occupied;
     uint64_t deposit, withdrawal, fee;
     s >> deposit >> withdrawal >> fee;
     if (deposit > uint64_t(MAX_AMOUNT) || withdrawal > uint64_t(MAX_AMOUNT) || fee > uint64_t(MAX_AMOUNT) ||
         (p.action == 0) != (deposit > 0) || (p.action == 2) != (withdrawal > 0) ||
         fee > uint64_t(MAX_AMOUNT) - withdrawal) return false;
     p.deposit = deposit; p.withdrawal = withdrawal; p.fee = fee;
-    for (uint8_t count : {p.inputs, p.outputs}) {
-        std::set<std::array<uint64_t, 5>> seen;
-        for (uint8_t i = 0; i < count; ++i) if (!seen.insert(digest()).second) return false;
+    p.nullifiers.resize(inputs); p.commitments.resize(outputs);
+    for (auto* digests : {&p.nullifiers, &p.commitments}) {
+        std::set<Digest> seen;
+        for (auto& value : *digests) {
+            value = digest();
+            if (!seen.insert(value).second) return false;
+        }
     }
-    p.prefix_size = bytes.size() - s.size();
+    fields.prefix_size = bytes.size() - s.size();
     uint32_t effects_size, base_size, records;
     s >> effects_size;
     if (effects_size > 4096 || effects_size != s.size() || effects_size < 8) return false;
@@ -69,8 +74,8 @@ bool ReadStatement(const std::vector<unsigned char>& bytes, PublicFields& p)
     if (base_size > s.size() - 4) return false;
     s.ignore(base_size);
     s >> records;
-    if (records != p.outputs || s.size() != records * ENVELOPE_SIZE) return false;
-    p.envelopes.assign(s.begin(), s.end());
+    if (records != outputs || s.size() != records * ENVELOPE_SIZE) return false;
+    fields.envelopes.assign(s.begin(), s.end());
     return true;
 }
 bool Sum(const std::vector<CTxOut>& outputs, CAmount& total)
@@ -85,6 +90,16 @@ bool Sum(const std::vector<CTxOut>& outputs, CAmount& total)
 }
 } // namespace
 
+bool DecodePublicStatement(const Bytes& bytes, PublicStatement& statement)
+{
+    statement = {};
+    try {
+        PublicFields fields;
+        if (!ReadStatement(bytes, fields)) return false;
+        statement = std::move(fields.statement);
+        return true;
+    } catch (const std::exception&) { return false; }
+}
 std::vector<unsigned char> EncodePayload(const Payload& payload)
 {
     if (payload.authorizations.size() > 2 || payload.statement.empty() || payload.statement.size() > MAX_STATEMENT ||
@@ -123,8 +138,9 @@ bool BindStatement(const CTransaction& tx, const std::vector<CTxOut>& prevouts, 
         tx.vin.size() > 2 || tx.vout.size() > 2 || prevouts.size() != tx.vin.size() ||
         tx.GetTotalSize() > MAX_CARRIER + 1024) return Fail(reason, "bad-shielded-experiment-transaction");
     try {
-        PublicFields p;
-        if (!ReadStatement(statement, p)) return Fail(reason, "bad-shielded-experiment-statement");
+        PublicFields fields;
+        if (!ReadStatement(statement, fields)) return Fail(reason, "bad-shielded-experiment-statement");
+        const auto& p = fields.statement;
         CAmount input_value, output_value;
         if (!Sum(prevouts, input_value) || !Sum(tx.vout, output_value)) return Fail(reason, "bad-shielded-experiment-amount");
         if ((p.action == 0 && (tx.vin.empty() || input_value <= output_value || p.deposit != input_value - output_value)) ||
@@ -144,11 +160,11 @@ bool BindStatement(const CTransaction& tx, const std::vector<CTxOut>& prevouts, 
         CDataStream effects(SER_NETWORK, 0);
         effects << uint32_t(base.size());
         effects.write(base.data(), base.size());
-        effects << uint32_t(p.outputs);
-        if (!p.envelopes.empty()) effects.write(reinterpret_cast<const char*>(p.envelopes.data()), p.envelopes.size());
+        effects << uint32_t(p.commitments.size());
+        if (!fields.envelopes.empty()) effects.write(reinterpret_cast<const char*>(fields.envelopes.data()), fields.envelopes.size());
         if (effects.size() > 4096) return Fail(reason, "bad-shielded-experiment-effects-size");
         CDataStream result(SER_NETWORK, 0);
-        result.write(reinterpret_cast<const char*>(statement.data()), p.prefix_size);
+        result.write(reinterpret_cast<const char*>(statement.data()), fields.prefix_size);
         result << uint32_t(effects.size());
         result.write(effects.data(), effects.size());
         bound.assign(result.begin(), result.end());

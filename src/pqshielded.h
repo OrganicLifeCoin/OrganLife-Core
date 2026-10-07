@@ -4,6 +4,7 @@
 #define ORGANICLIFE_PQSHIELDED_H
 
 #include <pqtransaction.h>
+#include <pqshieldedstate.h>
 
 // Disposable regtest only. This boundary does not accept or relay transactions.
 namespace pqshielded {
@@ -18,6 +19,18 @@ struct Payload {
     std::vector<unsigned char> statement;
     std::vector<unsigned char> proof;
 };
+struct PublicStatement {
+    uint8_t action{};
+    Digest root{};
+    uint32_t occupied{};
+    CAmount deposit{}, withdrawal{}, fee{};
+    std::vector<Digest> nullifiers, commitments;
+};
+bool DecodePublicStatement(const Bytes& bytes, PublicStatement& statement);
+// Trusted chainstate inputs only. No signature/proof check or mutation here.
+bool FundingCoins(const CCoinsViewCache& view, const CTransaction& tx,
+                  const CChainParams& params, int spend_height,
+                  std::vector<CTxOut>& prevouts, std::string& reason);
 
 std::vector<unsigned char> EncodePayload(const Payload& payload);
 bool DecodePayload(const CTransaction& tx, Payload& payload);

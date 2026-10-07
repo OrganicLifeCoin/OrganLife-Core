@@ -1,7 +1,10 @@
 // Copyright (c) 2026 The OrganicLife Coin developers
 // Distributed under the MIT software license, see the accompanying file COPYING.
 #include <pqshieldedstate.h>
+#include <pqshielded.h>
 #include <coins.h>
+#include <chainparams.h>
+#include <streams.h>
 
 extern "C" int32_t librustzcash_pqsh_tree_hash(uint8_t, const uint64_t*, const uint64_t*, uint64_t*);
 
@@ -25,6 +28,13 @@ Optional<Bytes> Read(const CCoinsView& view, const Bytes& key)
     Bytes value;
     if (!view.GetPQShieldedRecord(key, value)) return nullopt;
     return value;
+}
+const Bytes POOL_KEY{'s'};
+const Bytes POOL_INIT_KEY{'i'};
+Bytes DigestKey(unsigned char kind, const Digest& digest)
+{
+    CDataStream s(SER_DISK, 0); s << kind << digest;
+    return {s.begin(), s.end()};
 }
 bool Matches(const CCoinsView& view, const RecordUndo& undo)
 {
@@ -87,5 +97,99 @@ bool RestoreChanges(CCoinsViewCache& view, const RecordUndo& undo)
     child.GetBestAnchor();
     for (const auto& entry : undo.entries) child.SetPQShieldedRecord(entry.key, entry.before);
     return child.Flush();
+}
+bool PoolState::Valid() const
+{
+    if (balance < 0 || balance > MAX_AMOUNT || anchors.empty() || anchors.size() > MAX_ANCHORS ||
+        anchors.back().occupied != frontier.Count() || anchors.back().root != frontier.Root()) return false;
+    std::set<Digest> roots;
+    for (size_t i = 0; i < anchors.size(); ++i) {
+        const auto& anchor = anchors[i];
+        if (!Canonical(anchor.root) || anchor.occupied > frontier.Count() ||
+            (i && anchor.occupied <= anchors[i - 1].occupied) || !roots.insert(anchor.root).second ||
+            (!anchor.occupied && anchor.root != Frontier{}.Root())) return false;
+    }
+    return true;
+}
+PoolState LoadPool(const CCoinsView& view)
+{
+    const auto record = Read(view, POOL_KEY);
+    const auto initialized = Read(view, POOL_INIT_KEY);
+    if (!record && !initialized) return {};
+    if (!record || initialized != Optional<Bytes>(Bytes{1}))
+        throw std::ios_base::failure("missing or invalid initialized shielded pool");
+    CDataStream s(*record, SER_DISK, 0);
+    PoolState pool; s >> pool;
+    if (!s.empty()) throw std::ios_base::failure("trailing shielded pool data");
+    return pool;
+}
+bool PreparePoolTransition(const CCoinsView& view, const Bytes& statement,
+                           RecordChanges& changes, std::string& reason)
+{
+    changes.clear(); reason.clear();
+    auto fail = [&reason](const char* error) { reason = error; return false; };
+    PublicStatement p;
+    if (!DecodePublicStatement(statement, p)) return fail("bad-shielded-experiment-statement");
+    auto pool = LoadPool(view);
+    if (std::none_of(pool.anchors.begin(), pool.anchors.end(), [&](const PoolState::Anchor& anchor) {
+        return anchor.root == p.root && anchor.occupied == p.occupied;
+    })) return fail("bad-shielded-anchor");
+    if (p.deposit > MAX_AMOUNT - pool.balance || p.withdrawal > pool.balance + p.deposit ||
+        p.fee > pool.balance + p.deposit - p.withdrawal) return fail("bad-shielded-pool-balance");
+    pool.balance += p.deposit - p.withdrawal - p.fee;
+    const auto original_count = pool.frontier.Count();
+    if (p.commitments.size() > UINT32_MAX - pool.frontier.Count()) return fail("bad-shielded-tree-full");
+    RecordChanges prepared;
+    for (const auto& nf : p.nullifiers) {
+        const auto key = DigestKey('n', nf);
+        const auto marker = Read(view, key);
+        if (marker) {
+            if (*marker != Bytes{1}) throw std::ios_base::failure("invalid shielded nullifier marker");
+            return fail("bad-shielded-spent-nullifier");
+        }
+        prepared[key] = Bytes{1};
+    }
+    for (const auto& cm : p.commitments) {
+        const auto key = DigestKey('c', cm);
+        const auto position = Read(view, key);
+        if (position) {
+            CDataStream s(*position, SER_DISK, 0); uint32_t occupied; s >> occupied;
+            if (!s.empty() || occupied >= original_count) throw std::ios_base::failure("invalid shielded commitment position");
+            return fail("bad-shielded-duplicate-commitment");
+        }
+        CDataStream s(SER_DISK, 0); s << pool.frontier.Count();
+        prepared[key] = Bytes(s.begin(), s.end());
+        if (!pool.frontier.Append(cm)) return fail("bad-shielded-tree-full");
+    }
+    if (!p.commitments.empty()) {
+        pool.anchors.push_back({pool.frontier.Root(), pool.frontier.Count()});
+        if (pool.anchors.size() > MAX_ANCHORS) pool.anchors.erase(pool.anchors.begin());
+    }
+    CDataStream s(SER_DISK, 0); s << pool;
+    prepared[POOL_KEY] = Bytes(s.begin(), s.end());
+    if (!Read(view, POOL_INIT_KEY)) prepared[POOL_INIT_KEY] = Bytes{1};
+    changes = std::move(prepared);
+    return true;
+}
+bool FundingCoins(const CCoinsViewCache& view, const CTransaction& tx,
+                  const CChainParams& params, int spend_height,
+                  std::vector<CTxOut>& prevouts, std::string& reason)
+{
+    prevouts.clear(); reason.clear();
+    auto fail = [&reason](const char* error) { reason = error; return false; };
+    if (params.NetworkIDString() != "regtest") return fail("shielded-experiment-regtest-only");
+    if (spend_height < 0 || tx.vin.size() > 2) return fail("bad-shielded-funding-height-or-count");
+    std::vector<CTxOut> outputs;
+    for (const auto& input : tx.vin) {
+        const auto& coin = view.AccessCoin(input.prevout);
+        if (coin.IsSpent()) return fail("missing-funding-input");
+        if (uint64_t(coin.nHeight) > uint64_t(spend_height) ||
+            ((coin.IsCoinBase() || coin.IsCoinStake()) &&
+             int64_t(spend_height) - coin.nHeight < int64_t(params.GetConsensus().nCoinbaseMaturity)))
+            return fail("bad-txns-premature-spend-of-coinbase-coinstake");
+        outputs.push_back(coin.out);
+    }
+    prevouts = std::move(outputs);
+    return true;
 }
 } // namespace pqshielded

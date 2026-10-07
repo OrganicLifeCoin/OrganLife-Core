@@ -42,6 +42,22 @@ CMutableTransaction Transaction(uint8_t action, const pq::KeyID& id)
     if (action != 1) tx.vout.emplace_back(action == 0 ? 20 : 89, pq::GetScript(id));
     return tx;
 }
+pqshielded::Bytes PoolStatement(const pqshielded::PoolState& pool, uint8_t action,
+                               CAmount deposit, CAmount withdrawal, CAmount fee,
+                               uint8_t inputs, uint8_t outputs, uint64_t first_digest = 2)
+{
+    auto bytes = Statement(action, deposit, withdrawal, fee, inputs, outputs);
+    CDataStream fields(SER_NETWORK, 0);
+    fields << pool.frontier.Root() << pool.frontier.Count();
+    std::copy(fields.begin(), fields.end(), bytes.begin() + 47);
+    CDataStream digests(SER_NETWORK, 0);
+    for (size_t i = 0; i < inputs + outputs; ++i) {
+        pqshielded::Digest digest; digest.fill(first_digest + i);
+        digests << digest;
+    }
+    std::copy(digests.begin(), digests.end(), bytes.begin() + 115);
+    return bytes;
+}
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqshielded_tests, ShieldedSetup)
@@ -282,6 +298,196 @@ BOOST_AUTO_TEST_CASE(record_flush_retains_unconsumed_changes_on_failure)
     BOOST_CHECK(database.GetPQShieldedRecord({1}, read));
     BOOST_CHECK(read == pqshielded::Bytes{2});
     BOOST_CHECK(database.HaveCoin(outpoint));
+}
+BOOST_AUTO_TEST_CASE(typed_pool_fee_accounting_disk_restart_and_undo)
+{
+    SetDataDir("pqshielded-typed-pool"); ClearDatadirCache();
+    pqshielded::RecordUndo deposit_undo, transfer_undo, withdrawal_undo;
+    pqshielded::Digest deposited_root;
+    {
+        CCoinsViewDB database(1 << 20);
+        CCoinsViewCache view(&database);
+        view.SetBestBlock(uint256S("01"));
+        auto initial = pqshielded::LoadPool(view);
+        BOOST_CHECK_EQUAL(initial.balance, 0);
+        BOOST_CHECK_EQUAL(initial.frontier.Count(), 0);
+        pqshielded::RecordChanges changes;
+        std::string reason;
+        const auto deposit = PoolStatement(initial, 0, 101, 0, 1, 0, 1);
+        pqshielded::PublicStatement decoded;
+        BOOST_REQUIRE(pqshielded::DecodePublicStatement(deposit, decoded));
+        BOOST_CHECK(decoded.root == initial.frontier.Root());
+        BOOST_CHECK_EQUAL(decoded.occupied, 0);
+        BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, deposit, changes, reason));
+        BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).balance, 0);
+        BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, deposit_undo));
+        auto funded = pqshielded::LoadPool(view);
+        BOOST_CHECK_EQUAL(funded.balance, 100);
+        BOOST_CHECK_EQUAL(funded.frontier.Count(), 1);
+        deposited_root = funded.frontier.Root();
+        BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(funded, 1, 0, 0, 2, 1, 1, 10), changes, reason));
+        BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, transfer_undo));
+        auto transferred = pqshielded::LoadPool(view);
+        BOOST_CHECK_EQUAL(transferred.balance, 98);
+        BOOST_CHECK_EQUAL(transferred.frontier.Count(), 2);
+        BOOST_CHECK(!pqshielded::PreparePoolTransition(view, PoolStatement(transferred, 1, 0, 0, 1, 1, 1, 10), changes, reason));
+        BOOST_CHECK_EQUAL(reason, "bad-shielded-spent-nullifier");
+        BOOST_CHECK(changes.empty());
+        BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(transferred, 2, 0, 97, 1, 1, 0, 20), changes, reason));
+        BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, withdrawal_undo));
+        BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).balance, 0);
+        BOOST_REQUIRE(view.Flush());
+        BOOST_REQUIRE(database.Sync());
+    }
+    {
+        CCoinsViewDB database(1 << 20);
+        CCoinsViewCache view(&database);
+        BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).balance, 0);
+        BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).frontier.Count(), 2);
+        BOOST_CHECK(!pqshielded::RestoreChanges(view, deposit_undo));
+        BOOST_REQUIRE(pqshielded::RestoreChanges(view, withdrawal_undo));
+        BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).balance, 98);
+        BOOST_REQUIRE(pqshielded::RestoreChanges(view, transfer_undo));
+        BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).balance, 100);
+        BOOST_CHECK(pqshielded::LoadPool(view).frontier.Root() == deposited_root);
+        BOOST_REQUIRE(pqshielded::RestoreChanges(view, deposit_undo));
+        BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).balance, 0);
+        BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).frontier.Count(), 0);
+        BOOST_REQUIRE(view.Flush());
+    }
+    CCoinsViewDB database(1 << 20);
+    BOOST_CHECK_EQUAL(pqshielded::LoadPool(database).frontier.Count(), 0);
+}
+BOOST_AUTO_TEST_CASE(typed_pool_bounds_roots_and_duplicate_commitments)
+{
+    SetDataDir("pqshielded-pool-bounds"); ClearDatadirCache();
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    const auto initial = pqshielded::LoadPool(view);
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    std::string reason;
+    BOOST_CHECK(!pqshielded::PreparePoolTransition(view, PoolStatement(initial, 0, 1, 0, 2, 0, 1), changes, reason));
+    BOOST_CHECK_EQUAL(reason, "bad-shielded-pool-balance");
+    auto wrong_count = PoolStatement(initial, 0, 100, 0, 0, 0, 1);
+    wrong_count[87] = 1;
+    BOOST_CHECK(!pqshielded::PreparePoolTransition(view, wrong_count, changes, reason));
+    BOOST_CHECK_EQUAL(reason, "bad-shielded-anchor");
+    for (size_t i = 0; i <= pqshielded::MAX_ANCHORS; ++i) {
+        const auto current = pqshielded::LoadPool(view);
+        BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(current, 0, 1, 0, 0, 0, 1, 100 + i), changes, reason));
+        pqshielded::RecordUndo step;
+        BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, step));
+    }
+    const auto current = pqshielded::LoadPool(view);
+    BOOST_CHECK_EQUAL(current.anchors.size(), pqshielded::MAX_ANCHORS);
+    BOOST_CHECK_EQUAL(current.anchors.front().occupied, 2);
+    BOOST_CHECK(!pqshielded::PreparePoolTransition(view, PoolStatement(initial, 0, 1, 0, 0, 0, 1, 900), changes, reason));
+    BOOST_CHECK_EQUAL(reason, "bad-shielded-anchor");
+    auto recent = PoolStatement(current, 0, 1, 0, 0, 0, 1, 900);
+    CDataStream anchor(SER_NETWORK, 0); anchor << current.anchors.front();
+    std::copy(anchor.begin(), anchor.end(), recent.begin() + 47);
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, recent, changes, reason));
+    BOOST_CHECK(!pqshielded::PreparePoolTransition(view, PoolStatement(current, 0, 1, 0, 0, 0, 1, 100), changes, reason));
+    BOOST_CHECK_EQUAL(reason, "bad-shielded-duplicate-commitment");
+    BOOST_CHECK(!pqshielded::PreparePoolTransition(view, PoolStatement(current, 2, 0, current.balance, 1, 1, 0, 900), changes, reason));
+    BOOST_CHECK_EQUAL(reason, "bad-shielded-pool-balance");
+    BOOST_CHECK(!pqshielded::PreparePoolTransition(view, PoolStatement(current, 0, pqshielded::MAX_AMOUNT, 0, 0, 0, 1, 900), changes, reason));
+    BOOST_CHECK_EQUAL(reason, "bad-shielded-pool-balance");
+    BOOST_CHECK(changes.empty());
+    BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).balance, pqshielded::MAX_ANCHORS + 1);
+}
+BOOST_AUTO_TEST_CASE(typed_pool_decoding_rejects_inconsistent_or_corrupt_state)
+{
+    SetDataDir("pqshielded-pool-corrupt"); ClearDatadirCache();
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    const auto initial = pqshielded::LoadPool(view);
+    CDataStream encoded(SER_DISK, 0); encoded << initial;
+    const pqshielded::Bytes original(encoded.begin(), encoded.end());
+    pqshielded::PoolState reopened; encoded >> reopened;
+    BOOST_CHECK(encoded.empty());
+    auto malformed = initial;
+    malformed.balance = -1; BOOST_CHECK(!malformed.Valid());
+    malformed.balance = pqshielded::MAX_AMOUNT + 1; BOOST_CHECK(!malformed.Valid());
+    malformed = initial; malformed.anchors.clear(); BOOST_CHECK(!malformed.Valid());
+    malformed = initial; malformed.anchors[0].occupied = 1; BOOST_CHECK(!malformed.Valid());
+    malformed = initial; malformed.anchors[0].root[0] ^= 1; BOOST_CHECK(!malformed.Valid());
+    malformed = initial; malformed.anchors.push_back(malformed.anchors[0]); BOOST_CHECK(!malformed.Valid());
+    for (size_t size = 0; size < original.size(); ++size) {
+        CDataStream truncated(pqshielded::Bytes(original.begin(), original.begin() + size), SER_DISK, 0);
+        BOOST_CHECK_THROW(truncated >> reopened, std::ios_base::failure);
+    }
+    const size_t count_offset = 1 + 8 + 4 + 32 * 40;
+    auto oversize = original; oversize[count_offset] = pqshielded::MAX_ANCHORS + 1;
+    CDataStream too_many(oversize, SER_DISK, 0);
+    BOOST_CHECK_THROW(too_many >> reopened, std::ios_base::failure);
+    pqshielded::RecordChanges changes;
+    std::string reason;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(initial, 0, 100, 0, 1, 0, 1), changes, reason));
+    const auto pool_record = changes.find(pqshielded::Bytes{'s'});
+    BOOST_REQUIRE(pool_record != changes.end());
+    auto trailing = original; trailing.push_back(0);
+    view.SetPQShieldedRecord(pool_record->first, trailing);
+    BOOST_CHECK_THROW(pqshielded::LoadPool(view), std::ios_base::failure);
+    view.SetPQShieldedRecord(pool_record->first, pqshielded::Bytes{});
+    BOOST_CHECK_THROW(pqshielded::LoadPool(view), std::ios_base::failure);
+    view.SetPQShieldedRecord(pool_record->first, nullopt);
+    pqshielded::RecordUndo undo;
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    view.SetPQShieldedRecord({'i'}, nullopt);
+    BOOST_CHECK_THROW(pqshielded::LoadPool(view), std::ios_base::failure);
+    view.SetPQShieldedRecord({'i'}, pqshielded::Bytes{0});
+    BOOST_CHECK_THROW(pqshielded::LoadPool(view), std::ios_base::failure);
+    view.SetPQShieldedRecord({'i'}, pqshielded::Bytes{1});
+    view.SetPQShieldedRecord(pool_record->first, nullopt);
+    BOOST_CHECK_THROW(pqshielded::LoadPool(view), std::ios_base::failure);
+    view.SetPQShieldedRecord(pool_record->first, pool_record->second);
+    // A prior commitment's position is bounded by the original tree, not by
+    // the temporary tree after earlier outputs have already been appended.
+    pqshielded::Digest existing; existing.fill(101);
+    CDataStream key(SER_DISK, 0); key << uint8_t{'c'} << existing;
+    CDataStream position(SER_DISK, 0); position << uint32_t{1};
+    view.SetPQShieldedRecord(pqshielded::Bytes(key.begin(), key.end()), pqshielded::Bytes(position.begin(), position.end()));
+    const auto funded = pqshielded::LoadPool(view);
+    BOOST_CHECK_THROW(pqshielded::PreparePoolTransition(view, PoolStatement(funded, 0, 100, 0, 1, 0, 2, 100), changes, reason), std::ios_base::failure);
+}
+BOOST_AUTO_TEST_CASE(funding_coin_maturity_and_missing_inputs)
+{
+    SetDataDir("pqshielded-funding-coins"); ClearDatadirCache();
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    const auto tx = Transaction(0, pq::KeyID{});
+    std::vector<CTxOut> prevouts{CTxOut(1, CScript())};
+    std::string reason;
+    BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(tx), Params(), 500, prevouts, reason));
+    BOOST_CHECK(prevouts.empty());
+    BOOST_CHECK_EQUAL(reason, "missing-funding-input");
+    const int height = 10, maturity = Params().GetConsensus().nCoinbaseMaturity;
+    for (bool stake : {false, true}) {
+        view.AddCoin(tx.vin[0].prevout, Coin(CTxOut(121, pq::GetScript(pq::KeyID{})), height, !stake, stake), true);
+        BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(tx), Params(), height + maturity - 1, prevouts, reason));
+        BOOST_CHECK(prevouts.empty());
+        BOOST_CHECK_EQUAL(reason, "bad-txns-premature-spend-of-coinbase-coinstake");
+        BOOST_REQUIRE(pqshielded::FundingCoins(view, CTransaction(tx), Params(), height + maturity, prevouts, reason));
+        BOOST_REQUIRE_EQUAL(prevouts.size(), 1);
+        BOOST_CHECK_EQUAL(prevouts[0].nValue, 121);
+    }
+    BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(tx), Params(), height - 1, prevouts, reason));
+    BOOST_CHECK(prevouts.empty());
+    view.AddCoin(tx.vin[0].prevout, Coin(CTxOut(121, pq::GetScript(pq::KeyID{})), height, false, false), true);
+    BOOST_REQUIRE(pqshielded::FundingCoins(view, CTransaction(tx), Params(), height, prevouts, reason));
+    BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(tx), Params(), -1, prevouts, reason));
+    BOOST_CHECK(prevouts.empty());
+    auto missing_second = tx;
+    missing_second.vin.emplace_back(COutPoint(uint256S("02"), 0));
+    BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(missing_second), Params(), height, prevouts, reason));
+    BOOST_CHECK(prevouts.empty());
+    BOOST_CHECK_EQUAL(reason, "missing-funding-input");
+    auto other = CreateChainParams(CBaseChainParams::TESTNET);
+    BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(tx), *other, height, prevouts, reason));
+    BOOST_CHECK(prevouts.empty());
 }
 BOOST_AUTO_TEST_CASE(funding_contract_and_fail_closed_carrier)
 {

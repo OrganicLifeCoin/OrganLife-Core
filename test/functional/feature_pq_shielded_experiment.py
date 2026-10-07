@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 The OrganicLife Coin developers
 # Distributed under the MIT software license, see the accompanying file COPYING.
-"""Read-only proof/funding integration; no pool acceptance or live network use."""
+"""Read-only proof/funding/pool checks; no admission or live network use."""
 from pathlib import Path
 import struct
 import subprocess
@@ -53,7 +53,12 @@ class ShieldedExperimentTest(PivxTestFramework):
         raw = self.transaction(statement, proof)
         result = node.verifyshieldedexperiment(raw)
         assert_equal(result["relation_and_funding_valid"], True)
-        assert_equal(result["pool_state_checked"], False)
+        assert_equal(result["pool_state_checked"], True)
+        # A real valid transfer proof cannot spend a fresh, empty chain's pool.
+        assert_equal(result["pool_requirements_valid"], False)
+        assert_equal(result["pool_reason"], "bad-shielded-anchor")
+        assert_equal(result["funding_maturity_valid"], True)
+        assert_equal(result["snapshot_tip"], node.getbestblockhash())
         assert_equal(result["accepted"], False)
         assert_equal(result["value_balance_base_units"], 1)
         assert_equal(result["fee_base_units"], 1)
@@ -66,6 +71,7 @@ class ShieldedExperimentTest(PivxTestFramework):
         result = node.verifyshieldedexperiment(self.transaction(tampered, proof))
         assert_equal(result["relation_and_funding_valid"], False)
         assert_equal(result["reason"], "bad-shielded-experiment-proof")
+        assert_equal(result["pool_requirements_valid"], False)
         altered_fee = bytearray(statement)
         altered_fee[107] = 2
         result = node.verifyshieldedexperiment(self.transaction(altered_fee, proof))

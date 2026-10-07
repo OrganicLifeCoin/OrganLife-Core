@@ -603,7 +603,8 @@ static UniValue verifyshieldedexperiment(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Shielded experiment is regtest-only");
     if (request.fHelp || request.params.size() != 1)
         throw std::runtime_error("verifyshieldedexperiment \"hexstring\"\n"
-            "Read-only unaudited proof and funding-UTXO snapshot check. Does not check pool state, maturity, accept or relay a transaction.\n");
+            "Read-only unaudited proof, funding maturity and pool snapshot checks.\n"
+            "Pool requirements are checked independently of proof/funding validity. Does not accept or relay a transaction.\n");
     RPCTypeCheck(request.params, {UniValue::VSTR});
     const std::string& hex = request.params[0].get_str();
     CMutableTransaction mtx;
@@ -612,27 +613,34 @@ static UniValue verifyshieldedexperiment(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
     const CTransaction tx(std::move(mtx));
     std::vector<CTxOut> prevouts;
-    std::string reason;
+    std::string reason, pool_reason;
+    pqshielded::Payload payload;
+    pqshielded::PublicStatement statement;
+    const bool decoded = pqshielded::DecodePayload(tx, payload) &&
+                         pqshielded::DecodePublicStatement(payload.statement, statement);
+    bool pool_valid = false, funding_valid;
+    uint256 snapshot_tip;
     {
         LOCK(cs_main);
-        for (const auto& input : tx.vin) {
-            const auto& coin = pcoinsTip->AccessCoin(input.prevout);
-            if (coin.IsSpent()) { reason = "missing-funding-input"; break; }
-            prevouts.push_back(coin.out);
+        snapshot_tip = pcoinsTip->GetBestBlock();
+        funding_valid = pqshielded::FundingCoins(*pcoinsTip, tx, Params(), chainActive.Height() + 1, prevouts, reason);
+        if (decoded) {
+            pqshielded::RecordChanges changes;
+            pool_valid = pqshielded::PreparePoolTransition(*pcoinsTip, payload.statement, changes, pool_reason);
         }
     }
     CAmount balance = 0;
-    const bool valid = reason.empty() && pqshielded::VerifyExperiment(tx, prevouts, Params(), balance, reason);
+    const bool valid = funding_valid && pqshielded::VerifyExperiment(tx, prevouts, Params(), balance, reason);
     UniValue result(UniValue::VOBJ);
     result.pushKV("relation_and_funding_valid", valid);
-    result.pushKV("pool_state_checked", false);
+    result.pushKV("pool_state_checked", decoded);
+    result.pushKV("pool_requirements_valid", pool_valid);
+    result.pushKV("funding_maturity_valid", funding_valid);
+    result.pushKV("snapshot_tip", snapshot_tip.GetHex());
+    if (decoded && !pool_valid) result.pushKV("pool_reason", pool_reason);
     result.pushKV("accepted", false);
     if (valid) {
-        pqshielded::Payload payload;
-        pqshielded::DecodePayload(tx, payload);
-        uint64_t fee = 0;
-        for (size_t i = 0; i < 8; ++i) fee |= uint64_t(payload.statement[107 + i]) << (8 * i);
-        result.pushKV("fee_base_units", fee);
+        result.pushKV("fee_base_units", statement.fee);
         result.pushKV("value_balance_base_units", balance);
     } else {
         result.pushKV("reason", reason);
