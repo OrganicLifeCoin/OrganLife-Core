@@ -1,0 +1,91 @@
+// Copyright (c) 2026 The OrganicLife Coin developers
+// Distributed under the MIT software license, see the accompanying file COPYING.
+#ifndef ORGANICLIFE_PQSHIELDEDSTATE_H
+#define ORGANICLIFE_PQSHIELDEDSTATE_H
+
+#include <serialize.h>
+#include <set>
+
+class CCoinsViewCache;
+namespace pqshielded {
+using Digest = std::array<uint64_t, 5>;
+using Bytes = std::vector<unsigned char>;
+using RecordChanges = std::map<Bytes, Optional<Bytes>>;
+constexpr size_t MAX_RECORD_KEY = 64;
+constexpr size_t MAX_RECORD_VALUE = 16384;
+constexpr size_t MAX_UNDO_RECORDS = 256;
+
+bool Canonical(const Digest& digest);
+bool ValidRecord(const Bytes& key, const Optional<Bytes>& value);
+
+class Frontier {
+    uint32_t count{0};
+    std::array<Digest, 32> branches{};
+public:
+    uint32_t Count() const { return count; }
+    Digest Root() const;
+    bool Append(const Digest& commitment);
+
+    template <typename Stream> void Serialize(Stream& s) const { s << count << branches; }
+    template <typename Stream> void Unserialize(Stream& s) {
+        Frontier decoded;
+        s >> decoded.count >> decoded.branches;
+        for (const auto& branch : decoded.branches)
+            if (!Canonical(branch)) throw std::ios_base::failure("noncanonical shielded frontier");
+        *this = decoded;
+    }
+};
+
+// Changes contain public consensus data only, never wallet secrets.
+struct RecordUndo {
+    struct Entry { Bytes key; Optional<Bytes> before, after; };
+    std::vector<Entry> entries;
+    bool Valid() const {
+        if (entries.size() > MAX_UNDO_RECORDS) return false;
+        std::set<Bytes> keys;
+        for (const auto& entry : entries)
+            if (!ValidRecord(entry.key, entry.before) || !ValidRecord(entry.key, entry.after) || !keys.insert(entry.key).second) return false;
+        return true;
+    }
+    template <typename Stream> void Serialize(Stream& s) const {
+        if (!Valid()) throw std::ios_base::failure("invalid shielded undo");
+        s << uint8_t{1};
+        WriteCompactSize(s, entries.size());
+        for (const auto& entry : entries) {
+            s << entry.key;
+            for (const auto* value : {&entry.before, &entry.after}) {
+                s << uint8_t(bool(*value));
+                if (*value) s << **value;
+            }
+        }
+    }
+    template <typename Stream> void Unserialize(Stream& s) {
+        uint8_t version; s >> version;
+        if (version != 1) throw std::ios_base::failure("unknown shielded undo version");
+        const auto count = ReadCompactSize(s);
+        if (count > MAX_UNDO_RECORDS) throw std::ios_base::failure("oversize shielded undo");
+        auto bytes = [&s](size_t maximum) {
+            const auto size = ReadCompactSize(s);
+            if (size > maximum) throw std::ios_base::failure("oversize shielded undo field");
+            Bytes result(size);
+            if (size) s.read(reinterpret_cast<char*>(result.data()), size);
+            return result;
+        };
+        RecordUndo decoded;
+        for (size_t i = 0; i < count; ++i) {
+            Entry entry; entry.key = bytes(MAX_RECORD_KEY);
+            for (auto* value : {&entry.before, &entry.after}) {
+                uint8_t present; s >> present;
+                if (present > 1) throw std::ios_base::failure("invalid shielded undo flag");
+                if (present) *value = bytes(MAX_RECORD_VALUE);
+            }
+            decoded.entries.push_back(std::move(entry));
+        }
+        if (!decoded.Valid()) throw std::ios_base::failure("invalid shielded undo records");
+        *this = std::move(decoded);
+    }
+};
+bool ApplyChanges(CCoinsViewCache& view, const RecordChanges& changes, RecordUndo& undo);
+bool RestoreChanges(CCoinsViewCache& view, const RecordUndo& undo);
+} // namespace pqshielded
+#endif

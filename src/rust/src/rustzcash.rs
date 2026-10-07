@@ -23,6 +23,21 @@ pub unsafe extern "C" fn librustzcash_pqsh_verify_experiment(
     }
 }
 
+/// Fixed-width experimental tree hashing, excluded from normal node builds.
+///
+/// # Safety
+/// Required inputs reference five readable u64 words; output references five writable words.
+#[cfg(feature = "pq-shielded-experiment")]
+#[no_mangle]
+pub unsafe extern "C" fn librustzcash_pqsh_tree_hash(
+    kind: u8,
+    left: *const u64,
+    right: *const u64,
+    output: *mut u64,
+) -> i32 {
+    unsafe { pq_shielded_stark_benchmark::ffi::olc_pqsh_tree_hash(kind, left, right, output) }
+}
+
 use bellman::{
     gadgets::multipack,
     groth16::{create_random_proof, verify_proof, Parameters, PreparedVerifyingKey, Proof},

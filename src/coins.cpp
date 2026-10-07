@@ -25,6 +25,16 @@ bool CCoinsView::BatchWrite(CCoinsMap& mapCoins,
                             CAnchorsSaplingMap& mapSaplingAnchors,
                             CNullifiersMap& mapSaplingNullifiers) { return false; }
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+bool CCoinsView::GetPQShieldedRecord(const pqshielded::Bytes&, pqshielded::Bytes& value) const { value.clear(); return false; }
+bool CCoinsView::BatchWritePQ(CCoinsMap& coins, const uint256& block, const uint256& anchor,
+                             CAnchorsSaplingMap& anchors, CNullifiersMap& nullifiers,
+                             pqshielded::RecordChanges& records)
+{
+    return records.empty() && BatchWrite(coins, block, anchor, anchors, nullifiers);
+}
+#endif
+
 // Sapling
 bool CCoinsView::GetSaplingAnchorAt(const uint256 &rt, SaplingMerkleTree &tree) const { return false; }
 bool CCoinsView::GetNullifier(const uint256 &nullifier) const { return false; }
@@ -46,6 +56,41 @@ bool CCoinsViewBacked::BatchWrite(CCoinsMap& mapCoins,
                                   CNullifiersMap& mapSaplingNullifiers)
 { return base->BatchWrite(mapCoins, hashBlock, hashSaplingAnchor, mapSaplingAnchors, mapSaplingNullifiers); }
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+bool CCoinsViewBacked::GetPQShieldedRecord(const pqshielded::Bytes& key, pqshielded::Bytes& value) const { return base->GetPQShieldedRecord(key, value); }
+bool CCoinsViewBacked::BatchWritePQ(CCoinsMap& coins, const uint256& block, const uint256& anchor,
+                                   CAnchorsSaplingMap& anchors, CNullifiersMap& nullifiers,
+                                   pqshielded::RecordChanges& records)
+{
+    return base->BatchWritePQ(coins, block, anchor, anchors, nullifiers, records);
+}
+bool CCoinsViewCache::GetPQShieldedRecord(const pqshielded::Bytes& key, pqshielded::Bytes& value) const
+{
+    if (!pqshielded::ValidRecord(key, nullopt)) throw std::logic_error("invalid shielded record key");
+    value.clear();
+    const auto it = cachePQShielded.find(key);
+    if (it == cachePQShielded.end()) return base->GetPQShieldedRecord(key, value);
+    if (!it->second) return false;
+    value = *it->second;
+    return true;
+}
+void CCoinsViewCache::SetPQShieldedRecord(const pqshielded::Bytes& key, const Optional<pqshielded::Bytes>& value)
+{
+    if (!pqshielded::ValidRecord(key, value)) throw std::logic_error("invalid shielded record");
+    cachePQShielded[key] = value;
+}
+bool CCoinsViewCache::BatchWritePQ(CCoinsMap& coins, const uint256& block, const uint256& anchor,
+                                  CAnchorsSaplingMap& anchors, CNullifiersMap& nullifiers,
+                                  pqshielded::RecordChanges& records)
+{
+    for (const auto& entry : records) if (!pqshielded::ValidRecord(entry.first, entry.second)) return false;
+    if (!BatchWrite(coins, block, anchor, anchors, nullifiers)) return false;
+    for (const auto& entry : records) SetPQShieldedRecord(entry.first, entry.second);
+    records.clear();
+    return true;
+}
+#endif
+
 // Sapling
 bool CCoinsViewBacked::GetSaplingAnchorAt(const uint256 &rt, SaplingMerkleTree &tree) const { return base->GetSaplingAnchorAt(rt, tree); }
 bool CCoinsViewBacked::GetNullifier(const uint256 &nullifier) const { return base->GetNullifier(nullifier); }
@@ -57,10 +102,21 @@ SaltedIdHasher::SaltedIdHasher() : k0(GetRand(std::numeric_limits<uint64_t>::max
 CCoinsViewCache::CCoinsViewCache(CCoinsView *baseIn) : CCoinsViewBacked(baseIn), cachedCoinsUsage(0) {}
 
 size_t CCoinsViewCache::DynamicMemoryUsage() const {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    size_t shielded_usage = memusage::DynamicUsage(cachePQShielded);
+    for (const auto& record : cachePQShielded) {
+        shielded_usage += memusage::DynamicUsage(record.first);
+        if (record.second) shielded_usage += memusage::DynamicUsage(*record.second);
+    }
+#endif
     return memusage::DynamicUsage(cacheCoins) +
            memusage::DynamicUsage(cacheSaplingAnchors) +
            memusage::DynamicUsage(cacheSaplingNullifiers) +
-           cachedCoinsUsage;
+           cachedCoinsUsage
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+           + shielded_usage
+#endif
+           ;
 }
 
 CCoinsMap::iterator CCoinsViewCache::FetchCoin(const COutPoint& outpoint) const
@@ -307,11 +363,18 @@ bool CCoinsViewCache::BatchWrite(CCoinsMap& mapCoins,
 
 bool CCoinsViewCache::Flush()
 {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    bool fOk = base->BatchWritePQ(cacheCoins, hashBlock, hashSaplingAnchor,
+                                 cacheSaplingAnchors, cacheSaplingNullifiers, cachePQShielded);
+    if (!fOk) return false;
+    cachePQShielded.clear();
+#else
     bool fOk = base->BatchWrite(cacheCoins,
             hashBlock,
             hashSaplingAnchor,
             cacheSaplingAnchors,
             cacheSaplingNullifiers);
+#endif
     cacheCoins.clear();
     cacheSaplingAnchors.clear();
     cacheSaplingNullifiers.clear();

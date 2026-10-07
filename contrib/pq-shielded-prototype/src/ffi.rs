@@ -171,11 +171,138 @@ pub unsafe extern "C" fn olc_pqsh_verify_experiment(
     )
 }
 
+/// Fixed-width tree hashing for the experimental node: 0 empty leaf, 1 commitment
+/// leaf, 2 internal node. Inputs are canonical field words; failure preserves output.
+///
+/// # Safety
+/// Required input pointers reference five readable u64 words; output references
+/// five writable u64 words. Buffers remain valid for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_tree_hash(
+    kind: u8,
+    left: *const u64,
+    right: *const u64,
+    output: *mut u64,
+) -> i32 {
+    if output.is_null()
+        || kind > 2
+        || (kind >= 1 && left.is_null())
+        || (kind == 2 && right.is_null())
+    {
+        return 0;
+    }
+    let result = std::panic::catch_unwind(|| {
+        let read = |pointer| {
+            // Caller guarantees a readable fixed-width input; copy before writing output.
+            let words = unsafe { std::slice::from_raw_parts(pointer, 5) };
+            if words.iter().any(|&word| word >= BFieldElement::P) {
+                return None;
+            }
+            Some(Digest::new(std::array::from_fn(|i| {
+                BFieldElement::new(words[i])
+            })))
+        };
+        Some(match kind {
+            0 => crate::payment::empty_leaf(),
+            1 => crate::payment::commitment_leaf(read(left)?),
+            2 => crate::payment::node(read(left)?, read(right)?),
+            _ => return None,
+        })
+    });
+    let Ok(Some(digest)) = result else {
+        return 0;
+    };
+    // Caller guarantees a writable fixed-width output; failures leave it untouched.
+    unsafe {
+        std::ptr::copy_nonoverlapping(digest.values().map(|word| word.value()).as_ptr(), output, 5)
+    };
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::payment::{public_payment_fixture, MAX_MONEY};
     use triton_vm::prelude::BFieldElement;
+
+    #[test]
+    fn tree_hash_bridge_matches_note_tree_and_rejects_noncanonical_words() {
+        let hash = |kind, left: [u64; 5], right: [u64; 5]| {
+            let mut output = [0; 5];
+            assert_eq!(
+                unsafe {
+                    olc_pqsh_tree_hash(kind, left.as_ptr(), right.as_ptr(), output.as_mut_ptr())
+                },
+                1
+            );
+            output
+        };
+        let mut empty = [[0; 5]; 33];
+        empty[0] = hash(0, [0; 5], [0; 5]);
+        for level in 0..32 {
+            empty[level + 1] = hash(2, empty[level], empty[level]);
+        }
+        let mut tree = crate::payment::NoteTree::default();
+        let words = |digest: Digest| digest.values().map(|word| word.value());
+        assert_eq!(empty[32], words(tree.root()));
+        let mut branches = [[0; 5]; 32];
+        for count in 0..9_u32 {
+            let commitment = [u64::from(count + 1); 5];
+            let mut current = hash(1, commitment, [0; 5]);
+            for (level, branch) in branches.iter_mut().enumerate() {
+                if count & (1 << level) == 0 {
+                    *branch = current;
+                    break;
+                }
+                current = hash(2, *branch, current);
+            }
+            tree.append(Digest::new(commitment.map(BFieldElement::new)))
+                .unwrap();
+            current = empty[0];
+            for level in 0..32 {
+                current = if (count + 1) & (1 << level) == 0 {
+                    hash(2, current, empty[level])
+                } else {
+                    hash(2, branches[level], current)
+                };
+            }
+            assert_eq!(current, words(tree.root()));
+        }
+        let mut output = [7; 5];
+        let invalid = [BFieldElement::P; 5];
+        for kind in [1, 2, 255] {
+            assert_eq!(
+                unsafe {
+                    olc_pqsh_tree_hash(
+                        kind,
+                        invalid.as_ptr(),
+                        invalid.as_ptr(),
+                        output.as_mut_ptr(),
+                    )
+                },
+                0
+            );
+            assert_eq!(output, [7; 5]);
+        }
+        assert_eq!(
+            unsafe {
+                olc_pqsh_tree_hash(1, std::ptr::null(), std::ptr::null(), output.as_mut_ptr())
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_tree_hash(0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut())
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_tree_hash(2, invalid.as_ptr(), std::ptr::null(), output.as_mut_ptr())
+            },
+            0
+        );
+    }
 
     #[test]
     fn bound_public_fixture_prover_restricts_witness_fields() {

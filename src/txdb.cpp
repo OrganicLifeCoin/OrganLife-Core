@@ -75,12 +75,40 @@ std::vector<uint256> CCoinsViewDB::GetHeadBlocks() const {
     return vhashHeadBlocks;
 }
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+bool CCoinsViewDB::GetPQShieldedRecord(const pqshielded::Bytes& key, pqshielded::Bytes& value) const
+{
+    if (!pqshielded::ValidRecord(key, nullopt)) throw std::logic_error("invalid shielded record key");
+    value.clear();
+    CDataStream stream(SER_DISK, db.GetSerializationVersion());
+    if (!db.ReadDataStream(std::make_pair('P', key), stream)) return false;
+    try {
+        const auto size = ReadCompactSize(stream);
+        if (size > pqshielded::MAX_RECORD_VALUE || size != stream.size()) throw std::ios_base::failure("invalid record length");
+        value.assign(stream.begin(), stream.end());
+    } catch (const std::exception&) {
+        throw dbwrapper_error("Corrupt experimental shielded chainstate record");
+    }
+    return true;
+}
+#endif
+
 bool CCoinsViewDB::BatchWrite(CCoinsMap& mapCoins,
                               const uint256& hashBlock,
                               const uint256& hashSaplingAnchor,
                               CAnchorsSaplingMap& mapSaplingAnchors,
                               CNullifiersMap& mapSaplingNullifiers)
 {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    pqshielded::RecordChanges records;
+    return BatchWritePQ(mapCoins, hashBlock, hashSaplingAnchor, mapSaplingAnchors, mapSaplingNullifiers, records);
+}
+bool CCoinsViewDB::BatchWritePQ(CCoinsMap& mapCoins, const uint256& hashBlock, const uint256& hashSaplingAnchor,
+                               CAnchorsSaplingMap& mapSaplingAnchors, CNullifiersMap& mapSaplingNullifiers,
+                               pqshielded::RecordChanges& records)
+{
+    for (const auto& entry : records) if (!pqshielded::ValidRecord(entry.first, entry.second)) return false;
+#endif
     CDBBatch batch(db.GetSerializationVersion());
     size_t count = 0;
     size_t changed = 0;
@@ -134,12 +162,24 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap& mapCoins,
     // Write Sapling
     BatchWriteSapling(hashSaplingAnchor, mapSaplingAnchors, mapSaplingNullifiers, batch);
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    // Pool records and the consistent best-block marker share the final LevelDB batch.
+    for (const auto& entry : records) {
+        const auto key = std::make_pair('P', entry.first);
+        if (entry.second) batch.Write(key, *entry.second);
+        else batch.Erase(key);
+    }
+#endif
+
     // In the last batch, mark the database as consistent with hashBlock again.
     batch.Erase(DB_HEAD_BLOCKS);
     batch.Write(DB_BEST_BLOCK, hashBlock);
 
     LogPrint(BCLog::COINDB, "Writing final batch of %.2f MiB\n", batch.SizeEstimate() * (1.0 / 1048576.0));
     bool ret = db.WriteBatch(batch);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (ret) records.clear();
+#endif
     LogPrint(BCLog::COINDB, "Committed %u changed transaction outputs (out of %u) to coin database...\n", (unsigned int)changed, (unsigned int)count);
     return ret;
 }

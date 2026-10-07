@@ -2,12 +2,17 @@
 // Distributed under the MIT software license, see the accompanying file COPYING.
 #include <test/test_organiclife.h>
 #include <pqshielded.h>
+#include <pqshieldedstate.h>
 #include <chainparams.h>
 #include <streams.h>
 #include <boost/test/unit_test.hpp>
 
 namespace {
 struct ShieldedSetup : BasicTestingSetup { ShieldedSetup() : BasicTestingSetup(CBaseChainParams::REGTEST) {} };
+struct ShieldedRecordDB : CCoinsViewDB {
+    ShieldedRecordDB() : CCoinsViewDB(1 << 20, true) {}
+    template <typename T> void Damage(const pqshielded::Bytes& key, const T& value) { BOOST_REQUIRE(db.Write(std::make_pair('P', key), value)); }
+};
 
 // Public test fields only; cryptographic witnesses are in the Rust fixture.
 std::vector<unsigned char> Statement(uint8_t action, CAmount deposit, CAmount withdrawal,
@@ -40,6 +45,244 @@ CMutableTransaction Transaction(uint8_t action, const pq::KeyID& id)
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqshielded_tests, ShieldedSetup)
+BOOST_AUTO_TEST_CASE(frontier_matches_rust_tree_and_bounds)
+{
+    using pqshielded::Digest;
+    const std::array<Digest, 5> roots{{
+        {{12180223035489165720ULL, 9011227930571491896ULL, 18301291577598823491ULL, 5091150908970000913ULL, 7613680242825004172ULL}},
+        {{14959988785511493378ULL, 10996261884932988232ULL, 12604563184551634623ULL, 2557561036641073846ULL, 15068152981230195471ULL}},
+        {{9202434782239211461ULL, 5403106212478327873ULL, 2035523999132048670ULL, 5706154152326779672ULL, 2859761207122423594ULL}},
+        {{3852029514205700344ULL, 1461313067161333509ULL, 6813186892866287650ULL, 8162534928699866082ULL, 14223372433710587585ULL}},
+        {{11894805486860569919ULL, 1209265780674176052ULL, 7174382491097231292ULL, 3391441328858513622ULL, 5383713136567842615ULL}}
+    }};
+    pqshielded::Frontier tree;
+    BOOST_CHECK(tree.Root() == roots[0]);
+    for (uint64_t i = 1; i < roots.size(); ++i) {
+        Digest commitment; commitment.fill(i);
+        BOOST_REQUIRE(tree.Append(commitment));
+        BOOST_CHECK_EQUAL(tree.Count(), i);
+        BOOST_CHECK(tree.Root() == roots[i]);
+    }
+    CDataStream encoded(SER_DISK, 0); encoded << tree;
+    BOOST_CHECK_EQUAL(encoded.size(), 4 + 32 * 40);
+    const pqshielded::Bytes original(encoded.begin(), encoded.end());
+    pqshielded::Frontier reopened;
+    encoded >> reopened;
+    BOOST_CHECK(reopened.Root() == tree.Root());
+    Digest invalid{}; invalid[4] = UINT64_C(0xffffffff00000001);
+    BOOST_CHECK(!tree.Append(invalid));
+    BOOST_CHECK(tree.Root() == roots.back());
+    auto full = original; std::fill_n(full.begin(), 4, 255);
+    CDataStream full_stream(full, SER_DISK, 0); full_stream >> reopened;
+    BOOST_CHECK_EQUAL(reopened.Count(), UINT32_MAX);
+    BOOST_CHECK(!reopened.Append(Digest{}));
+    auto malformed = original; std::fill_n(malformed.begin() + 4, 8, 255);
+    CDataStream malformed_stream(malformed, SER_DISK, 0);
+    BOOST_CHECK_THROW(malformed_stream >> reopened, std::ios_base::failure);
+}
+BOOST_AUTO_TEST_CASE(record_changes_reject_invalid_or_unsupported_storage)
+{
+    CCoinsView unsupported;
+    CCoinsViewCache view(&unsupported);
+    pqshielded::RecordUndo undo;
+    BOOST_CHECK(!pqshielded::ApplyChanges(view, {{pqshielded::Bytes(65), pqshielded::Bytes{2}}}, undo));
+    BOOST_CHECK(!pqshielded::ApplyChanges(view, {{{1}, pqshielded::Bytes(16385)}}, undo));
+    BOOST_CHECK(undo.entries.empty());
+    view.SetPQShieldedRecord({1}, pqshielded::Bytes{2});
+    BOOST_CHECK(!view.Flush());
+}
+BOOST_AUTO_TEST_CASE(record_changes_apply_and_restore)
+{
+    SetDataDir("pqshielded-records");
+    ClearDatadirCache();
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    SaplingMerkleTree sapling;
+    sapling.append(uint256S("03"));
+    view.PushAnchor(sapling);
+    const auto original_anchor = sapling.root();
+    pqshielded::RecordUndo undo;
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, {{{1}, pqshielded::Bytes{2}}}, undo));
+    BOOST_REQUIRE_EQUAL(undo.entries.size(), 1);
+    BOOST_CHECK(view.GetBestAnchor() == original_anchor);
+    BOOST_REQUIRE(view.Flush());
+    BOOST_CHECK(database.GetBestAnchor() == original_anchor);
+    BOOST_REQUIRE(pqshielded::RestoreChanges(view, undo));
+    BOOST_CHECK(view.GetBestAnchor() == original_anchor);
+}
+BOOST_AUTO_TEST_CASE(record_storage_restart_atomic_marker_and_discarded_child)
+{
+    SetDataDir("pqshielded-disk-records");
+    ClearDatadirCache();
+    const COutPoint outpoint(uint256S("02"), 0);
+    const auto tip = uint256S("01");
+    const pqshielded::Bytes key{1}, value{2};
+    pqshielded::RecordUndo undo;
+    {
+        CCoinsViewDB database(1 << 20);
+        CCoinsViewCache view(&database);
+        view.SetBestBlock(tip);
+        view.AddCoin(outpoint, Coin(CTxOut(100, CScript() << OP_TRUE), 1, false, false), false);
+        const auto before = view.DynamicMemoryUsage();
+        {
+            CCoinsViewCache discarded(&view);
+            discarded.SetPQShieldedRecord({9}, value);
+            BOOST_CHECK(discarded.DynamicMemoryUsage() > 0);
+        }
+        pqshielded::Bytes read{255};
+        BOOST_CHECK(!view.GetPQShieldedRecord({9}, read));
+        BOOST_CHECK(read.empty());
+        BOOST_REQUIRE(pqshielded::ApplyChanges(view, {{key, value}}, undo));
+        BOOST_CHECK(view.DynamicMemoryUsage() > before);
+        BOOST_REQUIRE(view.GetPQShieldedRecord(key, read));
+        BOOST_CHECK(read == value);
+        BOOST_CHECK(!database.GetPQShieldedRecord(key, read));
+        BOOST_CHECK(database.GetBestBlock().IsNull());
+        BOOST_REQUIRE(view.Flush());
+        BOOST_CHECK(database.GetBestBlock() == tip);
+        BOOST_CHECK(database.GetHeadBlocks().empty());
+        BOOST_REQUIRE(database.GetPQShieldedRecord(key, read));
+        BOOST_CHECK(read == value);
+        Coin coin;
+        BOOST_REQUIRE(database.GetCoin(outpoint, coin));
+        BOOST_CHECK_EQUAL(coin.out.nValue, 100);
+        BOOST_REQUIRE(database.Sync());
+    }
+    {
+        CCoinsViewDB database(1 << 20);
+        BOOST_CHECK(database.GetBestBlock() == tip);
+        BOOST_CHECK(database.GetHeadBlocks().empty());
+        Coin coin;
+        BOOST_REQUIRE(database.GetCoin(outpoint, coin));
+        pqshielded::Bytes read;
+        BOOST_REQUIRE(database.GetPQShieldedRecord(key, read));
+        BOOST_CHECK(read == value);
+        CCoinsViewCache view(&database);
+        BOOST_REQUIRE(pqshielded::RestoreChanges(view, undo));
+        view.SpendCoin(outpoint);
+        view.SetBestBlock(uint256S("03"));
+        BOOST_REQUIRE(view.Flush());
+        BOOST_CHECK(!database.GetPQShieldedRecord(key, read));
+        BOOST_CHECK(read.empty());
+        BOOST_CHECK(!database.HaveCoin(outpoint));
+        BOOST_CHECK(database.GetBestBlock() == uint256S("03"));
+    }
+    {
+        CCoinsViewDB database(1 << 20);
+        pqshielded::Bytes read;
+        BOOST_CHECK(!database.GetPQShieldedRecord(key, read));
+        BOOST_CHECK(!database.HaveCoin(outpoint));
+        BOOST_CHECK(database.GetBestBlock() == uint256S("03"));
+    }
+}
+BOOST_AUTO_TEST_CASE(record_undo_preserves_first_value_and_requires_matching_poststate)
+{
+    using pqshielded::Bytes;
+    SetDataDir("pqshielded-undo"); ClearDatadirCache();
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    pqshielded::RecordUndo first, second;
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, {{{1}, Bytes{2}}}, first));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, {{{1}, Bytes{3}}, {{2}, Bytes{}}, {{3}, Bytes{5}}}, second));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, {{{1}, Bytes{4}}, {{3}, nullopt}}, second));
+    BOOST_REQUIRE_EQUAL(second.entries.size(), 3);
+    BOOST_CHECK(second.entries[0].before == Optional<Bytes>(Bytes{2}));
+    BOOST_CHECK(second.entries[0].after == Optional<Bytes>(Bytes{4}));
+    BOOST_CHECK(!second.entries[2].before);
+    BOOST_CHECK(!second.entries[2].after);
+    CDataStream encoded(SER_DISK, 0); encoded << second;
+    const Bytes serialized(encoded.begin(), encoded.end());
+    pqshielded::RecordUndo restored; encoded >> restored;
+    BOOST_CHECK(encoded.empty());
+    CDataStream roundtrip(SER_DISK, 0); roundtrip << restored;
+    BOOST_CHECK(Bytes(roundtrip.begin(), roundtrip.end()) == serialized);
+    BOOST_CHECK(!pqshielded::RestoreChanges(view, first));
+    Bytes read;
+    BOOST_REQUIRE(view.GetPQShieldedRecord({1}, read)); BOOST_CHECK(read == Bytes{4});
+    view.SetPQShieldedRecord({2}, Bytes{255});
+    BOOST_CHECK(!pqshielded::RestoreChanges(view, restored));
+    BOOST_REQUIRE(view.GetPQShieldedRecord({1}, read)); BOOST_CHECK(read == Bytes{4});
+    BOOST_CHECK(!pqshielded::ApplyChanges(view, {{{1}, Bytes{6}}}, second));
+    view.SetPQShieldedRecord({2}, Bytes{});
+    BOOST_REQUIRE(pqshielded::RestoreChanges(view, restored));
+    BOOST_REQUIRE(view.GetPQShieldedRecord({1}, read)); BOOST_CHECK(read == Bytes{2});
+    BOOST_CHECK(!view.GetPQShieldedRecord({2}, read));
+    BOOST_REQUIRE(pqshielded::RestoreChanges(view, first));
+    BOOST_CHECK(!view.GetPQShieldedRecord({1}, read));
+    BOOST_CHECK(!pqshielded::RestoreChanges(view, first));
+    for (size_t size = 0; size < serialized.size(); ++size) {
+        CDataStream truncated(Bytes(serialized.begin(), serialized.begin() + size), SER_DISK, 0);
+        BOOST_CHECK_THROW(truncated >> restored, std::ios_base::failure);
+    }
+    auto duplicate = second; duplicate.entries.push_back(duplicate.entries.front());
+    BOOST_CHECK(!pqshielded::RestoreChanges(view, duplicate));
+    BOOST_CHECK_THROW(roundtrip << duplicate, std::ios_base::failure);
+    CDataStream oversize(SER_DISK, 0); oversize << uint8_t{1}; WriteCompactSize(oversize, pqshielded::MAX_UNDO_RECORDS + 1);
+    BOOST_CHECK_THROW(oversize >> restored, std::ios_base::failure);
+    pqshielded::RecordChanges too_many;
+    for (size_t i = 0; i <= pqshielded::MAX_UNDO_RECORDS; ++i) too_many[{4, uint8_t(i), uint8_t(i >> 8)}] = Bytes{1};
+    pqshielded::RecordUndo empty;
+    BOOST_CHECK(!pqshielded::ApplyChanges(view, too_many, empty));
+    BOOST_CHECK(empty.entries.empty());
+    BOOST_CHECK(!view.GetPQShieldedRecord({4, 0, 0}, read));
+}
+BOOST_AUTO_TEST_CASE(record_storage_corruption_is_not_an_empty_pool)
+{
+    using pqshielded::Bytes;
+    SetDataDir("pqshielded-corrupt"); ClearDatadirCache();
+    ShieldedRecordDB database;
+    Bytes value{255};
+    BOOST_CHECK(!database.GetPQShieldedRecord({1}, value));
+    BOOST_CHECK(value.empty());
+    database.Damage({1}, std::array<unsigned char, 2>{{2, 6}});
+    BOOST_CHECK_THROW(database.GetPQShieldedRecord({1}, value), dbwrapper_error);
+    database.Damage({1}, std::array<unsigned char, 3>{{1, 6, 7}});
+    BOOST_CHECK_THROW(database.GetPQShieldedRecord({1}, value), dbwrapper_error);
+    database.Damage({1}, Bytes(pqshielded::MAX_RECORD_VALUE + 1));
+    BOOST_CHECK_THROW(database.GetPQShieldedRecord({1}, value), dbwrapper_error);
+    CCoinsMap coins;
+    CAnchorsSaplingMap anchors;
+    CNullifiersMap nullifiers;
+    pqshielded::RecordChanges invalid{{Bytes(65), Bytes{1}}};
+    BOOST_CHECK(!database.BatchWritePQ(coins, uint256S("01"), {}, anchors, nullifiers, invalid));
+    BOOST_CHECK(database.GetBestBlock().IsNull());
+    BOOST_CHECK_EQUAL(invalid.size(), 1);
+    BOOST_CHECK_THROW(database.GetPQShieldedRecord({}, value), std::logic_error);
+}
+BOOST_AUTO_TEST_CASE(record_flush_retains_unconsumed_changes_on_failure)
+{
+    struct FailOnce : CCoinsViewBacked {
+        bool fail{true};
+        explicit FailOnce(CCoinsView* view) : CCoinsViewBacked(view) {}
+        bool BatchWritePQ(CCoinsMap& coins, const uint256& block, const uint256& anchor,
+                          CAnchorsSaplingMap& anchors, CNullifiersMap& nullifiers,
+                          pqshielded::RecordChanges& records) override {
+            if (fail) { fail = false; return false; }
+            return base->BatchWritePQ(coins, block, anchor, anchors, nullifiers, records);
+        }
+    };
+    SetDataDir("pqshielded-write-failure"); ClearDatadirCache();
+    CCoinsViewDB database(1 << 20, true);
+    FailOnce backed(&database);
+    CCoinsViewCache view(&backed);
+    view.SetBestBlock(uint256S("01"));
+    const COutPoint outpoint(uint256S("02"), 0);
+    view.AddCoin(outpoint, Coin(CTxOut(100, CScript() << OP_TRUE), 1, false, false), false);
+    view.SetPQShieldedRecord({1}, pqshielded::Bytes{2});
+    BOOST_CHECK(!view.Flush());
+    BOOST_CHECK(database.GetBestBlock().IsNull());
+    pqshielded::Bytes read;
+    BOOST_CHECK(view.GetPQShieldedRecord({1}, read));
+    BOOST_CHECK(read == pqshielded::Bytes{2});
+    BOOST_CHECK(view.HaveCoin(outpoint));
+    BOOST_REQUIRE(view.Flush());
+    BOOST_CHECK(database.GetBestBlock() == uint256S("01"));
+    BOOST_CHECK(database.GetPQShieldedRecord({1}, read));
+    BOOST_CHECK(read == pqshielded::Bytes{2});
+    BOOST_CHECK(database.HaveCoin(outpoint));
+}
 BOOST_AUTO_TEST_CASE(funding_contract_and_fail_closed_carrier)
 {
     const pq::KeyID id{};

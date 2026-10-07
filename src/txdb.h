@@ -90,6 +90,13 @@ public:
                     CAnchorsSaplingMap& mapSaplingAnchors,
                     CNullifiersMap& mapSaplingNullifiers) override;
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    bool GetPQShieldedRecord(const pqshielded::Bytes& key, pqshielded::Bytes& value) const override;
+    bool BatchWritePQ(CCoinsMap& coins, const uint256& block, const uint256& anchor,
+                      CAnchorsSaplingMap& anchors, CNullifiersMap& nullifiers,
+                      pqshielded::RecordChanges& records) override;
+#endif
+
     // Sapling, the implementation of the following functions can be found in sapling_txdb.cpp.
     bool GetSaplingAnchorAt(const uint256 &rt, SaplingMerkleTree &tree) const override;
     bool GetNullifier(const uint256 &nf) const override;

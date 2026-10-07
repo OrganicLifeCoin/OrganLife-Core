@@ -157,9 +157,29 @@ accepts only the fixed public fixture fields with changed effects; it is not a
 wallet prover and refuses to overwrite proof files.
 
 This is local read-only integration, not a reviewed protocol, live deployment or
-wallet release. State persistence, restart/reorg behavior, wallet recovery,
+wallet release. Pool validation, block connection/reorgs, wallet recovery,
 familiar shielded UI and height-based activation still require implementation
 and tests. Mainnet and live testnet remain unchanged.
+
+## Native state foundation
+
+The optional node build has a fixed-size depth-32 commitment frontier. Its hash
+bridge uses the same Tip5 tree functions as the Rust prototype and rejects
+noncanonical field words. Native tests compare roots with Rust fixtures.
+
+Bounded public shielded records use the existing coin-view cache and chainstate
+database, not a separate database or all-history snapshot store. Records and the
+consistent best-block marker share the final LevelDB batch. Damaged records raise
+an error instead of appearing missing. Bounded undo journals preserve the first
+value of each changed record and require a matching post-state before rollback.
+Tests cover discarded child caches, disk reopen, record/coin/tip persistence,
+reverse undo, corruption and write rejection before arguments are consumed.
+
+These storage helpers are not yet connected to payment admission or block undo.
+They do not implement pool balances, root expiry, spent-nullifier validation or
+recovery from a partially committed coin batch. A failed database flush must not
+be blindly retried. The normal build and ordinary transaction rejection remain
+unchanged.
 
 ## Candidate note recovery
 
@@ -196,10 +216,11 @@ resident memory on Mac ARM64 and Linux x86-64. Cross-machine verification took
 about 22-33 ms. The three-payment Mac demo reached approximately 4.1 GiB of peak
 resident memory. These samples do not establish worst-case resource limits.
 
-All roots and spent nullifiers remain in memory. Acceptance uses tree snapshots
-and temporary pool snapshots. There is no disk persistence, root expiry, reorg
-handling or crash recovery. The VM also copies secret witnesses, so this is not
-hardened key storage.
+The offline Rust pool keeps roots and spent nullifiers in memory. Its acceptance
+uses temporary tree and pool snapshots; it does not use the native storage
+helpers. Connected pool persistence, root expiry, block reorgs and crash recovery
+remain unfinished. The VM also copies secret witnesses, so this is not hardened
+key storage.
 
 Node integration requires an independently reviewed protocol and resource budget.
 Wallet recovery, backups, address formats and an isolated network require separate work.

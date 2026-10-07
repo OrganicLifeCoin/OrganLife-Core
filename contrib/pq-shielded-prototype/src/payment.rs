@@ -110,7 +110,15 @@ pub fn owner_lock(secret: Digest) -> Digest {
     hash(1, &secret.values())
 }
 
-fn node(left: Digest, right: Digest) -> Digest {
+pub fn empty_leaf() -> Digest {
+    hash(4, &[])
+}
+
+pub fn commitment_leaf(commitment: Digest) -> Digest {
+    hash(5, &commitment.values())
+}
+
+pub fn node(left: Digest, right: Digest) -> Digest {
     hash(6, &[left.values(), right.values()].concat())
 }
 
@@ -124,7 +132,7 @@ pub struct NoteTree {
 impl Default for NoteTree {
     fn default() -> Self {
         let mut empty = [Digest::default(); TREE_DEPTH + 1];
-        empty[0] = hash(4, &[]);
+        empty[0] = empty_leaf();
         for level in 0..TREE_DEPTH {
             empty[level + 1] = node(empty[level], empty[level]);
         }
@@ -157,7 +165,7 @@ impl NoteTree {
         }
         let index = self.count();
         self.commitments.insert(commitment);
-        self.nodes.insert((0, index), hash(5, &commitment.values()));
+        self.nodes.insert((0, index), commitment_leaf(commitment));
         let mut position = index;
         for level in 0..TREE_DEPTH {
             let left = position & !1;

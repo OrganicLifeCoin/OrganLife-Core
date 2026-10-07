@@ -7,6 +7,13 @@
 #ifndef PIVX_COINS_H
 #define PIVX_COINS_H
 
+#if defined(HAVE_CONFIG_H)
+#include <config/pivx-config.h>
+#endif
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshieldedstate.h>
+#endif
+
 #include "compressor.h"
 #include "consensus/consensus.h" // can be removed once policy/ established
 #include "crypto/siphash.h"
@@ -224,6 +231,13 @@ public:
                             CAnchorsSaplingMap& mapSaplingAnchors,
                             CNullifiersMap& mapSaplingNullifiers);
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    virtual bool GetPQShieldedRecord(const pqshielded::Bytes& key, pqshielded::Bytes& value) const;
+    virtual bool BatchWritePQ(CCoinsMap& coins, const uint256& block, const uint256& anchor,
+                              CAnchorsSaplingMap& anchors, CNullifiersMap& nullifiers,
+                              pqshielded::RecordChanges& records);
+#endif
+
     //! Get a cursor to iterate over the whole state
     virtual CCoinsViewCursor* Cursor() const;
 
@@ -258,6 +272,12 @@ public:
     uint256 GetBestBlock() const override;
     std::vector<uint256> GetHeadBlocks() const override;
     void SetBackend(CCoinsView& viewIn);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    bool GetPQShieldedRecord(const pqshielded::Bytes& key, pqshielded::Bytes& value) const override;
+    bool BatchWritePQ(CCoinsMap& coins, const uint256& block, const uint256& anchor,
+                      CAnchorsSaplingMap& anchors, CNullifiersMap& nullifiers,
+                      pqshielded::RecordChanges& records) override;
+#endif
     CCoinsViewCursor* Cursor() const override;
     size_t EstimateSize() const override;
 
@@ -296,9 +316,19 @@ protected:
 
     /* Cached dynamic memory usage for the inner Coin objects. */
     mutable size_t cachedCoinsUsage;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    pqshielded::RecordChanges cachePQShielded;
+#endif
 
 public:
     CCoinsViewCache(CCoinsView *baseIn);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    bool GetPQShieldedRecord(const pqshielded::Bytes& key, pqshielded::Bytes& value) const override;
+    void SetPQShieldedRecord(const pqshielded::Bytes& key, const Optional<pqshielded::Bytes>& value);
+    bool BatchWritePQ(CCoinsMap& coins, const uint256& block, const uint256& anchor,
+                      CAnchorsSaplingMap& anchors, CNullifiersMap& nullifiers,
+                      pqshielded::RecordChanges& records) override;
+#endif
 
     /**
      * By deleting the copy constructor, we prevent accidentally using it when one intends to create a cache on top of a base cache.
