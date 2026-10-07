@@ -63,6 +63,13 @@ DIST_CARGO = \
            $(top_srcdir)/rust-toolchain \
            $(top_srcdir)/params/install-params.sh
 
+DIST_CARGO += $(wildcard $(top_srcdir)/contrib/pq-shielded-prototype/Cargo.*) \
+              $(wildcard $(top_srcdir)/contrib/pq-shielded-prototype/src/*.rs) \
+              $(wildcard $(top_srcdir)/contrib/pq-shielded-prototype/node/Cargo.*) \
+              $(top_srcdir)/contrib/pq-shielded-prototype/README.md \
+              $(top_srcdir)/contrib/pq-shielded-prototype/include/olc_pqsh_experiment.h \
+              $(top_srcdir)/contrib/pq-shielded-prototype/tests/verify_ffi.cpp
+
 BIN_CHECKS=$(top_srcdir)/contrib/devtools/symbol-check.py \
            $(top_srcdir)/contrib/devtools/security-check.py \
            $(top_srcdir)/contrib/devtools/pixie.py

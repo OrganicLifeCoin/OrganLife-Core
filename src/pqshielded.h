@@ -1,0 +1,40 @@
+// Copyright (c) 2026 The OrganicLife Coin developers
+// Distributed under the MIT software license, see the accompanying file COPYING.
+#ifndef ORGANICLIFE_PQSHIELDED_H
+#define ORGANICLIFE_PQSHIELDED_H
+
+#include <pqtransaction.h>
+
+// Disposable regtest only. This boundary does not accept or relay transactions.
+namespace pqshielded {
+constexpr uint8_t MODE = 9;
+constexpr size_t MAX_STATEMENT = 4375;
+constexpr size_t MAX_PROOF = 1024 * 1024;
+constexpr size_t MAX_CARRIER = MAX_STATEMENT + MAX_PROOF + 2 * pq::AUTH_SIZE + 21;
+constexpr size_t ENVELOPE_SIZE = 1204;
+constexpr CAmount MAX_AMOUNT = 77777777700000000;
+struct Payload {
+    std::vector<pq::Authorization> authorizations;
+    std::vector<unsigned char> statement;
+    std::vector<unsigned char> proof;
+};
+
+std::vector<unsigned char> EncodePayload(const Payload& payload);
+bool DecodePayload(const CTransaction& tx, Payload& payload);
+// prevouts must come from the trusted UTXO view, in complete input order.
+// Replaces the statement's base effects with actual transaction effects.
+bool BindStatement(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
+                   const CChainParams& params, const std::vector<unsigned char>& statement,
+                   std::vector<unsigned char>& bound, CAmount& value_balance, std::string& reason);
+// Create the proof before signing; signatures bind its exact bounded bytes.
+std::vector<unsigned char> SignatureMessage(const std::vector<unsigned char>& statement,
+                                          const Payload& payload, uint32_t input);
+Span<const unsigned char> SignatureContext();
+bool CheckFunding(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
+                  const CChainParams& params, Payload& payload, CAmount& value_balance,
+                  std::string& reason);
+// Checks binding, funding signatures and proof ONLY, not pool state or admission.
+bool VerifyExperiment(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
+                      const CChainParams& params, CAmount& value_balance, std::string& reason);
+} // namespace pqshielded
+#endif

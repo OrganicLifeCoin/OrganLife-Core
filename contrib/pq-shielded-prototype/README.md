@@ -1,8 +1,9 @@
 # Native shielded-payment experiment
 
-CAUTION: Use fake funds only. This standalone experiment does not modify OLC
-nodes, wallets, consensus rules or transaction limits. It is not a complete
-privacy protocol or a cryptographic certificate.
+CAUTION: Use fake funds only. The optional node build adds a read-only regtest
+check. It does not accept shielded transactions or change live networks, wallets,
+consensus rules or transaction limits. It is not a complete privacy protocol or a
+cryptographic certificate.
 
 The experiment uses Triton VM 9.0.0 with native STARK proofs and Tip5 hashes.
 The VM constrains hidden ownership, note openings, Merkle membership, integer
@@ -12,7 +13,7 @@ inputs and two private outputs. The note tree has depth 32 and at most
 
 The in-memory pool rejects unknown roots, duplicate commitments and spent
 nullifiers. Each payment updates its balance by `deposit - withdrawal - fee`.
-Failed proof acceptance leaves the pool unchanged. The experiment does not
+Failed proof acceptance leaves the pool unchanged. The offline pool does not
 authenticate deposits against real UTXOs or award fees to real stakers.
 
 ## Run the experiment
@@ -74,7 +75,8 @@ The crate also builds a Rust static library with the C interface in
 `include/olc_pqsh_experiment.h`. This interface verifies the offline payment
 relation only. It does not accept a node transaction, authenticate transparent
 funding, check pool state, credit fees or validate required recovery envelopes.
-The node build does not yet link this library, and consensus guards are unchanged.
+The optional node build links the verifier through one Rust archive. Normal
+builds and consensus acceptance guards are unchanged.
 
 Export the public statement for the same fixed fixture:
 
@@ -106,10 +108,58 @@ buffers and eventually construct statements from trusted transaction effects.
 The interface rejects invalid sizes before reading and contains Rust unwinding.
 It cannot make arbitrary invalid foreign pointers safe or catch allocation aborts.
 
-This is local experimental integration preparation, not a reviewed cryptographic
-protocol, a node deployment or a wallet release. Mainnet and live testnet remain
-unchanged. The familiar shielded UI, state persistence, restart/reorg behavior,
-wallet recovery and block-height activation still require implementation and tests.
+## Read-only local node check
+
+Build the node with `--enable-pq-shielded-experiment`. The option is off by
+default. Use `RUSTUP_TOOLCHAIN=1.89.0` (or newer) for both Cargo and Rust during
+configuration and compilation. The experimental manifest in `node/` reuses the
+node's Rust source and produces `librustzcash_pqsh.a`. It has a separate lockfile;
+the normal node manifest, lockfile, archive name and compiler requirements are
+unchanged. Do not mix normal and experimental archives in one executable.
+
+The hidden `verifyshieldedexperiment "hexstring"` RPC exists only on regtest.
+It snapshots actual funding outputs from the node's UTXO view, checks ML-DSA
+funding signatures, reconstructs proof-bound transaction effects, validates one
+fixed-size recovery envelope per private output, and verifies the native proof.
+It never accepts or relays a transaction. Its response always reports
+`pool_state_checked: false` and `accepted: false`. It does not check maturity,
+pool balance, known roots or spent nullifiers. A successful result is not
+consensus approval, receiver recovery or a privacy certificate.
+
+Transparent input/output sums are U/O, deposit is D, withdrawal W and fee F.
+Deposits require D=U-O; withdrawals require W=O and no transparent inputs;
+private transfers have no transparent inputs/outputs. Signed value balance is
+W+F-D. Future consensus accounting must credit F exactly once, satisfying
+U+(W+F-D)-O=F. This check does not yet implement that consensus accounting.
+
+Funding signatures bind the final statement, exact proof bytes, ordered funding
+public keys and input index under a distinct experimental ML-DSA context.
+Construct final effects, generate the proof, then sign. Signing only the statement
+would allow a deposit recipient to replace its randomized proof and change the
+transaction ID without the funding key. Proof claims do not include signatures.
+
+After building the standalone fixture prover and experimental node, run the
+disposable-node integration check from the repository root:
+
+```sh
+python3 test/functional/feature_pq_shielded_experiment.py \
+  --srcdir="$PWD/build-pq-shielded/src" \
+  --configfile="$PWD/build-pq-shielded/test/config.ini" \
+  --fixture-prover="$PWD/contrib/pq-shielded-prototype/target/release/pq-shielded-stark-benchmark"
+```
+
+The test starts a fresh node with wallets, listening, discovery, staking and
+external connections disabled. It uses public fake witnesses, checks a real
+proof and rejects altered fees/effects/transactions, malformed framing, missing
+funding and truncated proofs. Ordinary transaction admission still rejects it.
+The fixture command `prove-bound-fixture <statement-file> <new-proof-file>`
+accepts only the fixed public fixture fields with changed effects; it is not a
+wallet prover and refuses to overwrite proof files.
+
+This is local read-only integration, not a reviewed protocol, live deployment or
+wallet release. State persistence, restart/reorg behavior, wallet recovery,
+familiar shielded UI and height-based activation still require implementation
+and tests. Mainnet and live testnet remain unchanged.
 
 ## Candidate note recovery
 

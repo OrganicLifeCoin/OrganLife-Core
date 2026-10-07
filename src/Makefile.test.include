@@ -217,6 +217,10 @@ SAPLING_TESTS +=\
   wallet/test/pos_validations_tests.cpp
 endif
 
+if ENABLE_PQ_SHIELDED_EXPERIMENT
+BITCOIN_TESTS += test/pqshielded_tests.cpp
+endif
+
 test_test_organiclife_SOURCES = $(BITCOIN_TEST_SUITE) $(BITCOIN_TESTS) $(SAPLING_TESTS) $(JSON_TEST_FILES) $(RAW_TEST_FILES)
 test_test_organiclife_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -I$(builddir)/test/ -I$(srcdir)/test/ $(TESTDEFS) $(EVENT_CFLAGS)
 test_test_organiclife_LDADD =

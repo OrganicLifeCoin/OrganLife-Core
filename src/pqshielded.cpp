@@ -1,0 +1,209 @@
+// Copyright (c) 2026 The OrganicLife Coin developers
+// Distributed under the MIT software license, see the accompanying file COPYING.
+#include <pqshielded.h>
+#include <chainparams.h>
+#include <streams.h>
+#include <algorithm>
+#include <set>
+
+extern "C" int32_t librustzcash_pqsh_verify_experiment(const uint8_t*, size_t, const uint8_t*, size_t);
+
+namespace pqshielded {
+namespace {
+bool Fail(std::string& reason, const char* message) { reason = message; return false; }
+bool ReadBounded(CDataStream& s, std::vector<unsigned char>& bytes, size_t maximum)
+{
+    const auto size = ReadCompactSize(s);
+    if (size == 0 || size > maximum || size > s.size()) return false;
+    bytes.resize(size);
+    s.read(reinterpret_cast<char*>(bytes.data()), size);
+    return true;
+}
+struct PublicFields {
+    uint8_t action{}, inputs{}, outputs{};
+    CAmount deposit{}, withdrawal{}, fee{};
+    size_t prefix_size{};
+    std::vector<unsigned char> envelopes;
+};
+bool ReadStatement(const std::vector<unsigned char>& bytes, PublicFields& p)
+{
+    if (bytes.size() < 119 || bytes.size() > MAX_STATEMENT) return false;
+    CDataStream s(bytes, SER_NETWORK, 0);
+    std::array<unsigned char, 8> magic;
+    std::array<char, 32> id;
+    uint32_t version, occupied;
+    s >> magic;
+    s.read(id.data(), id.size());
+    s >> version >> p.action >> p.inputs >> p.outputs;
+    const std::array<unsigned char, 8> expected{{'O','L','C','S','H','L','D','0'}};
+    if (magic != expected || std::string(id.data(), id.size()) != "OLC-PQSH-offline-experiment-0000" ||
+        version != 0 || p.inputs > 2 || p.outputs > 2 ||
+        !((p.action == 0 && p.inputs == 0 && p.outputs >= 1) ||
+          (p.action == 1 && p.inputs >= 1 && p.outputs >= 1) ||
+          (p.action == 2 && p.inputs >= 1))) return false;
+    auto digest = [&s]() {
+        std::array<uint64_t, 5> words;
+        for (auto& word : words) {
+            s >> word;
+            if (word >= UINT64_C(0xffffffff00000001)) throw std::ios_base::failure("noncanonical digest");
+        }
+        return words;
+    };
+    digest();
+    s >> occupied;
+    uint64_t deposit, withdrawal, fee;
+    s >> deposit >> withdrawal >> fee;
+    if (deposit > uint64_t(MAX_AMOUNT) || withdrawal > uint64_t(MAX_AMOUNT) || fee > uint64_t(MAX_AMOUNT) ||
+        (p.action == 0) != (deposit > 0) || (p.action == 2) != (withdrawal > 0) ||
+        fee > uint64_t(MAX_AMOUNT) - withdrawal) return false;
+    p.deposit = deposit; p.withdrawal = withdrawal; p.fee = fee;
+    for (uint8_t count : {p.inputs, p.outputs}) {
+        std::set<std::array<uint64_t, 5>> seen;
+        for (uint8_t i = 0; i < count; ++i) if (!seen.insert(digest()).second) return false;
+    }
+    p.prefix_size = bytes.size() - s.size();
+    uint32_t effects_size, base_size, records;
+    s >> effects_size;
+    if (effects_size > 4096 || effects_size != s.size() || effects_size < 8) return false;
+    s >> base_size;
+    if (base_size > s.size() - 4) return false;
+    s.ignore(base_size);
+    s >> records;
+    if (records != p.outputs || s.size() != records * ENVELOPE_SIZE) return false;
+    p.envelopes.assign(s.begin(), s.end());
+    return true;
+}
+bool Sum(const std::vector<CTxOut>& outputs, CAmount& total)
+{
+    total = 0;
+    for (const auto& out : outputs) {
+        pq::KeyID id;
+        if (out.nValue < 0 || out.nValue > MAX_AMOUNT - total || !pq::ExtractID(out.scriptPubKey, id)) return false;
+        total += out.nValue;
+    }
+    return true;
+}
+} // namespace
+
+std::vector<unsigned char> EncodePayload(const Payload& payload)
+{
+    if (payload.authorizations.size() > 2 || payload.statement.empty() || payload.statement.size() > MAX_STATEMENT ||
+        payload.proof.empty() || payload.proof.size() > MAX_PROOF) return {};
+    CDataStream s(SER_NETWORK, 0);
+    s << uint8_t{1} << MODE << uint8_t(payload.authorizations.size());
+    for (const auto& auth : payload.authorizations) s << auth.public_key << auth.signature;
+    s << payload.statement << payload.proof;
+    return {s.begin(), s.end()};
+}
+bool DecodePayload(const CTransaction& tx, Payload& payload)
+{
+    payload = {};
+    if (tx.nVersion != 3 || tx.nType != CTransaction::PQ || tx.sapData || !tx.extraPayload ||
+        tx.extraPayload->size() < 3 || tx.extraPayload->size() > MAX_CARRIER) return false;
+    try {
+        CDataStream s(*tx.extraPayload, SER_NETWORK, 0);
+        uint8_t version, mode, count;
+        s >> version >> mode >> count;
+        if (version != 1 || mode != MODE || count > 2) return false;
+        Payload decoded;
+        decoded.authorizations.resize(count);
+        for (auto& auth : decoded.authorizations) s >> auth.public_key >> auth.signature;
+        if (!ReadBounded(s, decoded.statement, MAX_STATEMENT) || !ReadBounded(s, decoded.proof, MAX_PROOF) || !s.empty()) return false;
+        payload = std::move(decoded);
+        return true;
+    } catch (const std::exception&) { return false; }
+}
+bool BindStatement(const CTransaction& tx, const std::vector<CTxOut>& prevouts, const CChainParams& params,
+                   const std::vector<unsigned char>& statement, std::vector<unsigned char>& bound,
+                   CAmount& value_balance, std::string& reason)
+{
+    bound.clear(); value_balance = 0; reason.clear();
+    if (params.NetworkIDString() != "regtest") return Fail(reason, "shielded-experiment-regtest-only");
+    if (tx.nVersion != 3 || tx.nType != CTransaction::PQ || tx.sapData || tx.IsCoinBase() || tx.IsCoinStake() ||
+        tx.vin.size() > 2 || tx.vout.size() > 2 || prevouts.size() != tx.vin.size() ||
+        tx.GetTotalSize() > MAX_CARRIER + 1024) return Fail(reason, "bad-shielded-experiment-transaction");
+    try {
+        PublicFields p;
+        if (!ReadStatement(statement, p)) return Fail(reason, "bad-shielded-experiment-statement");
+        CAmount input_value, output_value;
+        if (!Sum(prevouts, input_value) || !Sum(tx.vout, output_value)) return Fail(reason, "bad-shielded-experiment-amount");
+        if ((p.action == 0 && (tx.vin.empty() || input_value <= output_value || p.deposit != input_value - output_value)) ||
+            (p.action != 0 && !tx.vin.empty()) ||
+            (p.action == 1 && !tx.vout.empty()) || (p.action == 2 && p.withdrawal != output_value))
+            return Fail(reason, "bad-shielded-experiment-funding");
+        std::set<COutPoint> seen;
+        CDataStream base(SER_NETWORK, 0);
+        base << params.GetConsensus().hashGenesisBlock << tx.nVersion << tx.nType << uint8_t{1} << MODE << p.action;
+        WriteCompactSize(base, tx.vin.size());
+        for (size_t i = 0; i < tx.vin.size(); ++i) {
+            if (tx.vin[i].prevout.IsNull() || !tx.vin[i].scriptSig.empty() || !seen.insert(tx.vin[i].prevout).second)
+                return Fail(reason, "bad-shielded-experiment-input");
+            base << tx.vin[i].prevout << tx.vin[i].nSequence << prevouts[i];
+        }
+        base << tx.vout << tx.nLockTime;
+        CDataStream effects(SER_NETWORK, 0);
+        effects << uint32_t(base.size());
+        effects.write(base.data(), base.size());
+        effects << uint32_t(p.outputs);
+        if (!p.envelopes.empty()) effects.write(reinterpret_cast<const char*>(p.envelopes.data()), p.envelopes.size());
+        if (effects.size() > 4096) return Fail(reason, "bad-shielded-experiment-effects-size");
+        CDataStream result(SER_NETWORK, 0);
+        result.write(reinterpret_cast<const char*>(statement.data()), p.prefix_size);
+        result << uint32_t(effects.size());
+        result.write(effects.data(), effects.size());
+        bound.assign(result.begin(), result.end());
+        value_balance = p.withdrawal + p.fee - p.deposit;
+        return true;
+    } catch (const std::exception&) { return Fail(reason, "bad-shielded-experiment-statement"); }
+}
+std::vector<unsigned char> SignatureMessage(const std::vector<unsigned char>& statement, const Payload& payload, uint32_t input)
+{
+    if (statement.empty() || statement.size() > MAX_STATEMENT || payload.proof.empty() || payload.proof.size() > MAX_PROOF ||
+        payload.authorizations.size() > 2 || input >= payload.authorizations.size()) return {};
+    CDataStream s(SER_NETWORK, 0);
+    s << statement << payload.proof << uint8_t(payload.authorizations.size());
+    for (const auto& auth : payload.authorizations) s << auth.public_key;
+    s << input;
+    return {s.begin(), s.end()};
+}
+Span<const unsigned char> SignatureContext()
+{
+    static const unsigned char context[] = "OLC/PQ/ML-DSA-44/regtest/shielded-experiment/v0";
+    return {context, sizeof(context) - 1};
+}
+bool CheckFunding(const CTransaction& tx, const std::vector<CTxOut>& prevouts, const CChainParams& params,
+                  Payload& payload, CAmount& value_balance, std::string& reason)
+{
+    payload = {}; value_balance = 0; reason.clear();
+    Payload decoded;
+    if (!DecodePayload(tx, decoded) || decoded.authorizations.size() != tx.vin.size()) return Fail(reason, "bad-shielded-experiment-carrier");
+    std::vector<unsigned char> bound;
+    CAmount balance;
+    if (!BindStatement(tx, prevouts, params, decoded.statement, bound, balance, reason)) return false;
+    if (bound != decoded.statement) return Fail(reason, "bad-shielded-experiment-effects");
+    for (size_t i = 0; i < prevouts.size(); ++i) {
+        pq::KeyID id;
+        const auto& auth = decoded.authorizations[i];
+        const auto expected = pq::GetID(auth.public_key, params.NetworkIDString());
+        if (!expected || !pq::ExtractID(prevouts[i].scriptPubKey, id) || *expected != id)
+            return Fail(reason, "bad-shielded-experiment-key");
+        const auto message = SignatureMessage(bound, decoded, i);
+        if (message.empty() || !mldsa44::Verify(auth.public_key, message, SignatureContext(), auth.signature))
+            return Fail(reason, "bad-shielded-experiment-signature");
+    }
+    payload = std::move(decoded); value_balance = balance;
+    return true;
+}
+bool VerifyExperiment(const CTransaction& tx, const std::vector<CTxOut>& prevouts, const CChainParams& params,
+                      CAmount& value_balance, std::string& reason)
+{
+    value_balance = 0;
+    Payload payload;
+    CAmount balance;
+    if (!CheckFunding(tx, prevouts, params, payload, balance, reason)) return false;
+    if (librustzcash_pqsh_verify_experiment(payload.statement.data(), payload.statement.size(), payload.proof.data(), payload.proof.size()) != 1)
+        return Fail(reason, "bad-shielded-experiment-proof");
+    value_balance = balance;
+    return true;
+}
+} // namespace pqshielded

@@ -38,10 +38,15 @@ LIBBITCOINQT=qt/libbitcoinqt.a
 LIBSECP256K1=secp256k1/libsecp256k1.la
 LIBSAPLING=libsapling.a
 LIBCHIABLS=chiabls/libchiabls.la
-if HAVE_RUST_TARGET
-LIBRUSTZCASH=$(top_builddir)/target/$(RUST_TARGET)/release/librustzcash.a
+if ENABLE_PQ_SHIELDED_EXPERIMENT
+RUST_LIB_NAME=librustzcash_pqsh.a
 else
-LIBRUSTZCASH=$(top_builddir)/target/release/librustzcash.a
+RUST_LIB_NAME=librustzcash.a
+endif
+if HAVE_RUST_TARGET
+LIBRUSTZCASH=$(top_builddir)/target/$(RUST_TARGET)/release/$(RUST_LIB_NAME)
+else
+LIBRUSTZCASH=$(top_builddir)/target/release/$(RUST_LIB_NAME)
 endif
 
 if ENABLE_ZMQ
@@ -61,6 +66,12 @@ BUILT_SOURCES = $(RELIC_CONF_H)
 
 RUST_ENV_VARS = RUSTC="$(RUSTC)" CARGO_TARGET_DIR="$(top_builddir)/target" TERM=dumb
 RUST_BUILD_OPTS = --release
+if ENABLE_PQ_SHIELDED_EXPERIMENT
+RUST_MANIFEST = $(top_srcdir)/contrib/pq-shielded-prototype/node/Cargo.toml
+RUST_BUILD_OPTS += --locked
+else
+RUST_MANIFEST = $(top_srcdir)/Cargo.toml
+endif
 if HAVE_RUST_TARGET
 RUST_BUILD_OPTS += --target $(RUST_TARGET)
 endif
@@ -87,7 +98,7 @@ $(CARGO_CONFIGURED): $(top_srcdir)/.cargo/config.offline
 endif
 
 cargo-build: $(CARGO_CONFIGURED)
-	$(RUST_ENV_VARS) $(CARGO) build $(RUST_BUILD_OPTS) --manifest-path $(top_srcdir)/Cargo.toml
+	$(RUST_ENV_VARS) $(CARGO) build $(RUST_BUILD_OPTS) --manifest-path $(RUST_MANIFEST)
 
 $(LIBRUSTZCASH): cargo-build
 
@@ -596,6 +607,10 @@ libbitcoin_common_a_SOURCES = \
   $(LIBSAPLING_H)
 
 # util: shared between all executables.
+if ENABLE_PQ_SHIELDED_EXPERIMENT
+libbitcoin_common_a_SOURCES += pqshielded.h pqshielded.cpp
+endif
+
 # This library *must* be included to make sure that the glibc
 # backward-compatibility objects and their sanity checks are linked.
 libbitcoin_util_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)

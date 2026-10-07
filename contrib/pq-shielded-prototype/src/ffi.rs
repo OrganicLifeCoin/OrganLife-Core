@@ -118,6 +118,18 @@ pub fn decode_statement(bytes: &[u8]) -> Result<Payment, &'static str> {
     Ok(payment)
 }
 
+/// Prove only the known public test witnesses, with caller-supplied effects.
+pub fn prove_bound_fixture(statement: &[u8]) -> Result<triton_vm::prelude::Proof, &'static str> {
+    let payment = decode_statement(statement)?;
+    let (fixture, spends, outputs) = crate::payment::public_payment_fixture();
+    let mut fields = payment.clone();
+    fields.effects = fixture.effects.clone();
+    if encode_statement(&fields)? != encode_statement(&fixture)? {
+        return Err("statement does not use the public fixture witnesses");
+    }
+    crate::payment::prove_payment(&payment, &spends, &outputs)
+}
+
 /// Verify only the experimental payment relation, not funding or consensus state.
 ///
 /// # Safety
@@ -164,6 +176,22 @@ mod tests {
     use super::*;
     use crate::payment::{public_payment_fixture, MAX_MONEY};
     use triton_vm::prelude::BFieldElement;
+
+    #[test]
+    fn bound_public_fixture_prover_restricts_witness_fields() {
+        let fixture = public_payment_fixture().0;
+        let mut bound = fixture.clone();
+        bound.effects = b"trusted-node-effects-fixture".to_vec();
+        let proof = prove_bound_fixture(&encode_statement(&bound).unwrap()).unwrap();
+        assert!(triton_vm::verify(
+            triton_vm::prelude::Stark::default(),
+            &bound.claim().unwrap(),
+            &proof
+        ));
+        bound.fee += 1;
+        assert!(prove_bound_fixture(&encode_statement(&bound).unwrap()).is_err());
+        assert!(prove_bound_fixture(&[]).is_err());
+    }
 
     #[test]
     fn canonical_statement_roundtrip_rejects_malformed_inputs() {

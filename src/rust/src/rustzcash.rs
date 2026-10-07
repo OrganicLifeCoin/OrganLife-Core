@@ -1,6 +1,28 @@
 // Catch documentation errors caused by code changes.
 #![deny(broken_intra_doc_links)]
 
+/// Read-only candidate verification, excluded from normal node builds.
+///
+/// # Safety
+/// Non-null pointers must reference readable, immutable buffers of the supplied lengths.
+#[cfg(feature = "pq-shielded-experiment")]
+#[no_mangle]
+pub unsafe extern "C" fn librustzcash_pqsh_verify_experiment(
+    statement: *const u8,
+    statement_len: usize,
+    proof: *const u8,
+    proof_len: usize,
+) -> i32 {
+    unsafe {
+        pq_shielded_stark_benchmark::ffi::olc_pqsh_verify_experiment(
+            statement,
+            statement_len,
+            proof,
+            proof_len,
+        )
+    }
+}
+
 use bellman::{
     gadgets::multipack,
     groth16::{create_random_proof, verify_proof, Parameters, PreparedVerifyingKey, Proof},

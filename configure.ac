@@ -108,6 +108,16 @@ AC_ARG_ENABLE([online-rust],
   [enable_online_rust=yes])
 AM_CONDITIONAL([ENABLE_ONLINE_RUST], [test "$enable_online_rust" != no])
 
+AC_ARG_ENABLE([pq-shielded-experiment],
+  [AS_HELP_STRING([--enable-pq-shielded-experiment],
+  [enable unaudited read-only regtest shielded verification (default no)])],
+  [enable_pq_shielded_experiment=$enableval],
+  [enable_pq_shielded_experiment=no])
+AM_CONDITIONAL([ENABLE_PQ_SHIELDED_EXPERIMENT], [test "$enable_pq_shielded_experiment" = yes])
+if test "$enable_pq_shielded_experiment" = yes; then
+  AC_DEFINE([ENABLE_PQ_SHIELDED_EXPERIMENT], [1], [Enable read-only regtest shielded experiment])
+fi
+
 AC_ARG_WITH([params-dir],
   [AS_HELP_STRING([--with-params-dir=PARAMS_DIR],
   [specify zk params path])],

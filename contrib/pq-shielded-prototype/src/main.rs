@@ -1,10 +1,10 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::time::Instant;
 use std::{env, io, process};
 
 use pq_shielded_stark_benchmark::{
     decode_proof_bytes,
-    ffi::encode_statement,
+    ffi::{encode_statement, prove_bound_fixture, MAX_STATEMENT_BYTES},
     payment::{payment_demo, prove_payment, public_payment_fixture},
     read_proof_file, sample_proof, verify_fixture_proof_bytes, write_proof_file,
 };
@@ -32,6 +32,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         let path = path.ok_or_else(usage_error)?;
+        if command == "prove-bound-fixture" {
+            let output = args.next().ok_or_else(usage_error)?;
+            if args.next().is_some() {
+                return Err(usage_error().into());
+            }
+            let mut statement = Vec::new();
+            std::fs::File::open(path)?
+                .take(MAX_STATEMENT_BYTES as u64 + 1)
+                .read_to_end(&mut statement)?;
+            let proof = prove_bound_fixture(&statement)?;
+            write_proof_file(output.as_ref(), &proof)?;
+            println!(
+                "public bound fixture proof written ({} canonical bytes)",
+                proof.encode().len() * 8
+            );
+            return Ok(());
+        }
         if args.next().is_some() {
             return Err(usage_error().into());
         }
@@ -112,7 +129,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn usage_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: pq-shielded-stark-benchmark [payment-demo | prove <new-file> | verify <file> | prove-payment <new-file> | verify-payment <file> | export-payment-statement <new-file>]",
+        "usage: pq-shielded-stark-benchmark [payment-demo | prove <new-file> | verify <file> | prove-payment <new-file> | verify-payment <file> | export-payment-statement <new-file> | prove-bound-fixture <statement-file> <new-proof-file>]",
     )
 }
 
