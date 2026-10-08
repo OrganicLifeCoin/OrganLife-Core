@@ -128,6 +128,45 @@ bool DecodePayload(const CTransaction& tx, Payload& payload)
         return true;
     } catch (const std::exception&) { return false; }
 }
+bool IsExperiment(const CTransaction& tx)
+{
+    return tx.nType == CTransaction::PQ && tx.extraPayload && tx.extraPayload->size() >= 2 &&
+           (*tx.extraPayload)[1] == MODE;
+}
+bool Active(const CChainParams& params, int height)
+{
+    return params.NetworkIDString() == "regtest" && height >= ACTIVATION_HEIGHT && pq::PaymentsActive(params, height);
+}
+bool CheckStructure(const CTransaction& tx, const CChainParams& params, std::string& reason)
+{
+    reason.clear();
+    if (params.NetworkIDString() != "regtest") return Fail(reason, "shielded-experiment-regtest-only");
+    Payload payload;
+    PublicStatement p;
+    if (tx.IsCoinBase() || tx.IsCoinStake() || tx.vin.size() > 2 || tx.vout.size() > 2 ||
+        tx.GetTotalSize() > MAX_TX_SIZE || !DecodePayload(tx, payload) ||
+        payload.authorizations.size() != tx.vin.size() || !DecodePublicStatement(payload.statement, p))
+        return Fail(reason, "bad-shielded-experiment-transaction");
+    if ((p.action == 0 && tx.vin.empty()) || (p.action != 0 && !tx.vin.empty()) ||
+        (p.action == 1 && !tx.vout.empty()) || (p.action == 2 && tx.vout.empty()))
+        return Fail(reason, "bad-shielded-experiment-funding");
+    CAmount output_value;
+    if (!Sum(tx.vout, output_value) || (p.action == 2 && p.withdrawal != output_value))
+        return Fail(reason, "bad-shielded-experiment-amount");
+    std::set<COutPoint> seen;
+    for (const auto& input : tx.vin)
+        if (input.prevout.IsNull() || !input.scriptSig.empty() || !seen.insert(input.prevout).second)
+            return Fail(reason, "bad-shielded-experiment-input");
+    return true;
+}
+CAmount ValueBalance(const CTransaction& tx)
+{
+    Payload payload;
+    PublicStatement p;
+    if (!DecodePayload(tx, payload) || !DecodePublicStatement(payload.statement, p))
+        throw std::runtime_error("invalid experimental shielded value balance");
+    return p.withdrawal + p.fee - p.deposit;
+}
 bool BindStatement(const CTransaction& tx, const std::vector<CTxOut>& prevouts, const CChainParams& params,
                    const std::vector<unsigned char>& statement, std::vector<unsigned char>& bound,
                    CAmount& value_balance, std::string& reason)

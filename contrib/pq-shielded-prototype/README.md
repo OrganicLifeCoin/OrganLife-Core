@@ -1,9 +1,9 @@
 # Native shielded-payment experiment
 
-CAUTION: Use fake funds only. The optional node build adds a read-only regtest
-check. It does not accept shielded transactions or change live networks, wallets,
-consensus rules or transaction limits. It is not a complete privacy protocol or a
-cryptographic certificate.
+CAUTION: Use disposable regtest wallets and fake funds only. The optional node
+build experiments with shielded payments from height 200, not on mainnet or live
+testnet. It is not a complete wallet, reviewed privacy protocol or cryptographic
+certificate. Normal builds keep rejecting this transaction mode.
 
 The experiment uses Triton VM 9.0.0 with native STARK proofs and Tip5 hashes.
 The VM constrains hidden ownership, note openings, Merkle membership, integer
@@ -108,9 +108,9 @@ buffers and eventually construct statements from trusted transaction effects.
 The interface rejects invalid sizes before reading and contains Rust unwinding.
 It cannot make arbitrary invalid foreign pointers safe or catch allocation aborts.
 
-## Read-only local node check
+## Local experimental node
 
-Build the node with `--enable-pq-shielded-experiment`. The option is off by
+Build the node with `--enable-pq-shielded-experiment --without-libs`. The option is off by
 default. Use `RUSTUP_TOOLCHAIN=1.89.0` (or newer) for both Cargo and Rust during
 configuration and compilation. The experimental manifest in `node/` reuses the
 node's Rust source and produces `librustzcash_pqsh.a`. It has a separate lockfile;
@@ -131,8 +131,8 @@ approval, receiver recovery or a privacy certificate.
 Transparent input/output sums are U/O, deposit is D, withdrawal W and fee F.
 Deposits require D=U-O; withdrawals require W=O and no transparent inputs;
 private transfers have no transparent inputs/outputs. Signed value balance is
-W+F-D. Future consensus accounting must credit F exactly once, satisfying
-U+(W+F-D)-O=F. This check does not yet implement that consensus accounting.
+W+F-D. Experimental consensus accounting credits F exactly once, satisfying
+U+(W+F-D)-O=F. The pool delta is D-W-F.
 
 Funding signatures bind the final statement, exact proof bytes, ordered funding
 public keys and input index under a distinct experimental ML-DSA context.
@@ -153,15 +153,36 @@ python3 test/functional/feature_pq_shielded_experiment.py \
 The test starts a fresh node with wallets, listening, discovery, staking and
 external connections disabled. It uses public fake witnesses, checks a real
 proof and rejects altered fees/effects/transactions, malformed framing, missing
-funding and truncated proofs. Ordinary transaction admission still rejects it.
+funding and truncated proofs. Admission rejects its unknown pool root and
+pre-activation height.
 The fixture command `prove-bound-fixture <statement-file> <new-proof-file>`
-accepts only the fixed public fixture fields with changed effects; it is not a
+accepts only fixed public fixture fields with changed effects; it is not a
 wallet prover and refuses to overwrite proof files.
 
-This is local read-only integration, not a reviewed protocol, live deployment or
-wallet release. Pool admission, block connection/reorgs, wallet recovery,
-familiar shielded UI and height-based activation still require implementation
-and tests. Mainnet and live testnet remain unchanged.
+The hidden `bindshieldedexperiment` RPC fills trusted effects without signing or
+relaying. `signshieldedexperiment` verifies the proof and signs funding inputs
+with matching wallet keys; encrypted wallets require full unlock. Keys do not
+leave the wallet. Neither hook creates private notes or recovery keys.
+
+The local experiment admits at most one shielded payment in the mempool and one
+per block, with confirmed transparent funding only. Mode-specific transaction
+and payload limits allow a proof up to 1 MiB; other limits remain unchanged. The
+optional regtest miner reserves enough space. Ordinary relay fee policy applies.
+Run the real-node public-witness deposit/transfer/withdrawal check with:
+
+```sh
+python3 test/functional/feature_pq_shielded_lifecycle.py \
+  --srcdir="$PWD/build-pq-shielded/src" \
+  --configfile="$PWD/build-pq-shielded/test/config.ini" \
+  --fixture-prover="$PWD/contrib/pq-shielded-prototype/target/release/pq-shielded-stark-benchmark"
+```
+
+Its witnesses and zero-filled recovery envelopes are public test data, not usable
+private wallet notes. The command `export-lifecycle-statement` takes an action
+(`deposit`, `transfer` or `withdraw`) and a new output filename. These fixtures
+leave 9 base units in the pool, not 9 OLC. Wallet note persistence/recovery,
+scanning, familiar UI, resource qualification and qualified crypto review remain
+unfinished. Public activation stays gated.
 
 ## Native state foundation
 
@@ -187,14 +208,12 @@ requires separate successful funding and proof verification. Tests use synthetic
 public statements to check state mechanics, disk restart and guarded undo; they
 are not admitted payments.
 
-Consensus integration must also require initialized state at post-activation
-heights. These helpers do not yet know the activation or reindex context, so
-absence of both metadata and marker alone still means a pristine pool.
-
-These storage helpers are not yet connected to payment admission or block undo.
-They do not implement recovery from a partially committed coin batch. A failed
-database flush must not be blindly retried. The normal build and ordinary
-transaction rejection remain unchanged.
+Block connection initializes the pool even at an empty activation block. Later
+heights require initialized metadata. Bounded per-block public journals restore
+the exact pool, commitment and nullifier pre-state on disconnect, alongside the
+existing UTXO undo. Mempool checks run again after blocks and reorgs. Corrupt or
+missing active metadata and partially committed coin batches require explicit
+reindex; a failed flush must not be blindly retried. Reindex rebuilds from blocks.
 
 ## Candidate note recovery
 
@@ -222,8 +241,9 @@ Standard algorithms do not certify recipient anonymity or the complete payment s
 ## Integration limits
 
 Observed payment proofs contain approximately 0.77-0.88 MB of native data.
-Actual sizes vary with prover randomness. This exceeds current OLC transaction
-limits. The experiment does not change those limits or use an elliptic-curve wrapper.
+Actual sizes vary with prover randomness. This exceeds ordinary OLC transaction
+limits; only the optional regtest experimental mode has larger limits. The
+experiment does not use an elliptic-curve wrapper.
 The default Triton security parameter is conjectured, not independent quantum certification.
 
 One measured two-input proof required about 5 seconds and 3.5-3.6 GiB of peak
@@ -233,8 +253,8 @@ resident memory. These samples do not establish worst-case resource limits.
 
 The offline Rust pool keeps roots and spent nullifiers in memory. Its acceptance
 uses temporary tree and pool snapshots; it does not use the native storage
-helpers. Connected payment persistence, block reorgs and crash recovery
-remain unfinished. The VM also copies secret witnesses, so this is not hardened
+helpers. Public-fixture node payments exercise separate C++ persistence and undo;
+they do not establish wallet recovery. The VM also copies secret witnesses, so this is not hardened
 key storage.
 
 Node integration requires an independently reviewed protocol and resource budget.

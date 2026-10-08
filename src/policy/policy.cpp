@@ -7,6 +7,9 @@
 
 #include "policy/policy.h"
 #include "pqtransaction.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 
 #include "consensus/tx_verify.h" // for IsFinal()
 #include "tinyformat.h"
@@ -143,6 +146,9 @@ bool IsStandardTx(const CTransactionRef& tx, int nBlockHeight, std::string& reas
     // to MAX_STANDARD_TX_SIZE mitigates CPU exhaustion attacks.
     unsigned int sz = tx->GetTotalSize();
     unsigned int nMaxSize = tx->IsShieldedTx() ? MAX_TX_SIZE_AFTER_SAPLING : MAX_STANDARD_TX_SIZE;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(*tx)) nMaxSize = pqshielded::MAX_TX_SIZE;
+#endif
     if (sz >= nMaxSize) {
         reason = "tx-size";
         return false;

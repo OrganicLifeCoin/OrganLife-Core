@@ -110,12 +110,12 @@ AM_CONDITIONAL([ENABLE_ONLINE_RUST], [test "$enable_online_rust" != no])
 
 AC_ARG_ENABLE([pq-shielded-experiment],
   [AS_HELP_STRING([--enable-pq-shielded-experiment],
-  [enable unaudited read-only regtest shielded verification (default no)])],
+  [enable unaudited local regtest shielded payments (default no)])],
   [enable_pq_shielded_experiment=$enableval],
   [enable_pq_shielded_experiment=no])
 AM_CONDITIONAL([ENABLE_PQ_SHIELDED_EXPERIMENT], [test "$enable_pq_shielded_experiment" = yes])
 if test "$enable_pq_shielded_experiment" = yes; then
-  AC_DEFINE([ENABLE_PQ_SHIELDED_EXPERIMENT], [1], [Enable read-only regtest shielded experiment])
+  AC_DEFINE([ENABLE_PQ_SHIELDED_EXPERIMENT], [1], [Enable unaudited local regtest shielded experiment])
 fi
 
 AC_ARG_WITH([params-dir],
@@ -1372,6 +1372,9 @@ AC_MSG_RESULT([$build_bitcoin_utils])
 
 AC_MSG_CHECKING([whether to build libraries])
 AM_CONDITIONAL([BUILD_BITCOIN_LIBS], [test x$build_bitcoin_libs = xyes])
+if test x$enable_pq_shielded_experiment = xyes && test x$build_bitcoin_libs = xyes; then
+  AC_MSG_ERROR([The experimental shielded node requires --without-libs; the script-only consensus ABI cannot verify PQ proofs.])
+fi
 if test x$build_bitcoin_libs = xyes; then
   AC_DEFINE([HAVE_CONSENSUS_LIB], [1], [Define this symbol if the consensus lib has been built])
   AC_CONFIG_FILES([libbitcoinconsensus.pc:libbitcoinconsensus.pc.in])

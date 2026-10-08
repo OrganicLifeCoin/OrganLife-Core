@@ -12,6 +12,9 @@
 #include "chainparams.h"
 #include "pqtransaction.h"
 #include "pqservice.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 #include "clientversion.h"
 #include "consensus/validation.h"
 #include "evo/deterministicmns.h"
@@ -721,11 +724,14 @@ static bool CheckSpecialTxBasic(const CTransaction& tx, CValidationState& state)
     }
 
     // Size limits
-    const size_t payloadLimit = tx.nType == CTransaction::PQ && tx.extraPayload->size() >= 2 ?
+    size_t payloadLimit = tx.nType == CTransaction::PQ && tx.extraPayload->size() >= 2 ?
         ((*tx.extraPayload)[1] == pq::MASTERNODE ? pq::MAX_MASTERNODE_TX_SIZE :
          (*tx.extraPayload)[1] == pq::SERVICE ? pqservice::MAX_CARRIER_SIZE + 12 :
          (*tx.extraPayload)[1] == pq::FINALITY ? pqquorum::MAX_CERTIFICATE_SIZE + 6 : MAX_SPECIALTX_EXTRAPAYLOAD) :
         MAX_SPECIALTX_EXTRAPAYLOAD;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx)) payloadLimit = pqshielded::MAX_CARRIER;
+#endif
     if (tx.extraPayload->size() > payloadLimit) {
         return state.DoS(100, error("%s: Special tx payload oversize (%d)", __func__, tx.extraPayload->size()),
                          REJECT_INVALID, "bad-txns-payload-oversize");
@@ -762,6 +768,9 @@ bool CheckSpecialTx(const CTransaction& tx, const CBlockIndex* pindexPrev, const
             std::string reason;
             if (!pq::CheckStructure(tx, Params(), reason))
                 return state.DoS(100, false, REJECT_INVALID, reason);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+            if (pqshielded::IsExperiment(tx)) return true;
+#endif
             pq::Payload payload;
             if (!pq::DecodePayload(tx, payload))
                 return state.DoS(100, false, REJECT_INVALID, "bad-pq-payload");

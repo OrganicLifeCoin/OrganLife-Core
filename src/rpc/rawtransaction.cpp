@@ -597,6 +597,47 @@ UniValue sendrawtransaction(const JSONRPCRequest& request)
 }
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+static UniValue bindshieldedexperiment(const JSONRPCRequest& request)
+{
+    if (Params().NetworkIDString() != "regtest")
+        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Shielded experiment is regtest-only");
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error("bindshieldedexperiment \"hexstring\"\n"
+            "Bind trusted funding effects into an experimental shielded transaction. Does not sign, accept or relay it.\n");
+    RPCTypeCheck(request.params, {UniValue::VSTR});
+    const auto& hex = request.params[0].get_str();
+    CMutableTransaction mtx;
+    if (hex.size() > 2 * (pqshielded::MAX_CARRIER + 1024) || !DecodeHexTx(mtx, hex) ||
+        mtx.vin.size() > 2 || mtx.vout.size() > 2)
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+    CTransaction tx(std::move(mtx));
+    pqshielded::Payload payload;
+    if (!pqshielded::DecodePayload(tx, payload) ||
+        (!payload.authorizations.empty() && payload.authorizations.size() != tx.vin.size()))
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid shielded experiment carrier or authorization count");
+    payload.authorizations.resize(tx.vin.size());
+    std::vector<CTxOut> prevouts;
+    std::vector<unsigned char> bound;
+    std::string reason;
+    CAmount balance;
+    {
+        LOCK(cs_main);
+        if (!pqshielded::FundingCoins(*pcoinsTip, tx, Params(), chainActive.Height() + 1, prevouts, reason) ||
+            !pqshielded::BindStatement(tx, prevouts, Params(), payload.statement, bound, balance, reason))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, reason);
+    }
+    payload.statement = std::move(bound);
+    CMutableTransaction result(tx);
+    result.extraPayload = pqshielded::EncodePayload(payload);
+    if (!result.extraPayload || result.extraPayload->empty())
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Could not encode shielded experiment carrier");
+    UniValue response(UniValue::VOBJ);
+    response.pushKV("hex", EncodeHexTx(CTransaction(result)));
+    response.pushKV("statement", HexStr(payload.statement));
+    response.pushKV("value_balance_base_units", balance);
+    return response;
+}
+
 static UniValue verifyshieldedexperiment(const JSONRPCRequest& request)
 {
     if (Params().NetworkIDString() != "regtest")
@@ -619,10 +660,13 @@ static UniValue verifyshieldedexperiment(const JSONRPCRequest& request)
     const bool decoded = pqshielded::DecodePayload(tx, payload) &&
                          pqshielded::DecodePublicStatement(payload.statement, statement);
     bool pool_valid = false, funding_valid;
+    pqshielded::PoolState pool_snapshot;
     uint256 snapshot_tip;
     {
         LOCK(cs_main);
         snapshot_tip = pcoinsTip->GetBestBlock();
+        pool_snapshot = pqshielded::Active(Params(), chainActive.Height()) ?
+            pqshielded::RequirePool(*pcoinsTip) : pqshielded::LoadPool(*pcoinsTip);
         funding_valid = pqshielded::FundingCoins(*pcoinsTip, tx, Params(), chainActive.Height() + 1, prevouts, reason);
         if (decoded) {
             pqshielded::RecordChanges changes;
@@ -637,6 +681,8 @@ static UniValue verifyshieldedexperiment(const JSONRPCRequest& request)
     result.pushKV("pool_requirements_valid", pool_valid);
     result.pushKV("funding_maturity_valid", funding_valid);
     result.pushKV("snapshot_tip", snapshot_tip.GetHex());
+    result.pushKV("pool_balance_base_units", pool_snapshot.balance);
+    result.pushKV("pool_occupied", uint64_t(pool_snapshot.frontier.Count()));
     if (decoded && !pool_valid) result.pushKV("pool_reason", pool_reason);
     result.pushKV("accepted", false);
     if (valid) {
@@ -659,6 +705,7 @@ static const CRPCCommand commands[] =
     { "rawtransactions",    "getrawtransaction",      &getrawtransaction,      true,  {"txid","verbose","blockhash"} },
     { "rawtransactions",    "sendrawtransaction",     &sendrawtransaction,     false, {"hexstring","allowhighfees"} },
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    { "hidden",             "bindshieldedexperiment", &bindshieldedexperiment, true, {"hexstring"} },
     { "hidden",             "verifyshieldedexperiment", &verifyshieldedexperiment, true, {"hexstring"} },
 #endif
 };
@@ -669,6 +716,8 @@ void RegisterRawTransactionRPCCommands(CRPCTable &tableRPC)
     for (unsigned int vcidx = 0; vcidx < ARRAYLEN(commands); vcidx++) {
         const std::string name = commands[vcidx].name;
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (name == "bindshieldedexperiment" && Params().NetworkIDString() == "regtest")
+            tableRPC.appendCommand(commands[vcidx].name, &commands[vcidx]);
         if (name == "verifyshieldedexperiment" && Params().NetworkIDString() == "regtest")
             tableRPC.appendCommand(commands[vcidx].name, &commands[vcidx]);
 #endif

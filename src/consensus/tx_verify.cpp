@@ -9,6 +9,9 @@
 #include "pqtransaction.h"
 #include "sapling/sapling_validation.h"
 #include "../validation.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 
 bool IsFinalTx(const CTransactionRef& tx, int nBlockHeight, int64_t nBlockTime)
 {
@@ -75,8 +78,12 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool fCol
 
     // Size limits
     static_assert(MAX_TX_SIZE_AFTER_SAPLING < MAX_BLOCK_SIZE_CURRENT, "Max block size must be bigger than max TX size");    // sanity
-    if (tx.GetTotalSize() > MAX_TX_SIZE_AFTER_SAPLING) {
-        return state.DoS(10, error("tx oversize: %d > %d", tx.GetTotalSize(), MAX_TX_SIZE_AFTER_SAPLING), REJECT_INVALID, "bad-txns-oversize");
+    size_t size_limit = MAX_TX_SIZE_AFTER_SAPLING;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx)) size_limit = pqshielded::MAX_TX_SIZE;
+#endif
+    if (tx.GetTotalSize() > size_limit) {
+        return state.DoS(10, error("tx oversize: %d > %d", tx.GetTotalSize(), size_limit), REJECT_INVALID, "bad-txns-oversize");
     }
 
     // Dispatch to Sapling validator

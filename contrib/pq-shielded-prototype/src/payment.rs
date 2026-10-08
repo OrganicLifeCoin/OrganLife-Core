@@ -814,6 +814,90 @@ pub fn public_payment_fixture() -> (Payment, Vec<Spend>, Vec<Note>) {
     (payment, spends, outputs)
 }
 
+/// Deterministic public witnesses whose roots chain through one note tree.
+pub fn public_lifecycle_fixtures() -> [(Payment, Vec<Spend>, Vec<Note>); 3] {
+    use crate::recovery::ENVELOPE_BYTES;
+
+    let alice_secret = Digest::new([bfe!(1); 5]);
+    let bob_secret = Digest::new([bfe!(2); 5]);
+    let alice_lock = owner_lock(alice_secret);
+    let bob_lock = owner_lock(bob_secret);
+    let note = |value, randomness, lock| Note {
+        value,
+        randomness: Digest::new([bfe!(randomness); 5]),
+        owner_lock: lock,
+    };
+    let effects = |outputs: usize| {
+        let mut bytes = 0_u32.to_le_bytes().to_vec();
+        bytes.extend((outputs as u32).to_le_bytes());
+        bytes.resize(8 + outputs * ENVELOPE_BYTES, 0);
+        bytes
+    };
+
+    let deposited = note(100, 101, alice_lock);
+    let mut tree = NoteTree::default();
+    let deposit = Payment {
+        action: Action::Deposit,
+        root: tree.root(),
+        occupied: tree.count(),
+        nullifiers: vec![],
+        commitments: vec![deposited.commitment()],
+        deposit: 101,
+        withdrawal: 0,
+        fee: 1,
+        effects: effects(1),
+    };
+    tree.append(deposited.commitment())
+        .expect("fixture commitment");
+
+    let transfer_spend = Spend {
+        note: deposited.clone(),
+        secret: alice_secret,
+        index: 0,
+        path: tree.path(0).expect("fixture deposit leaf"),
+    };
+    let transferred = [note(90, 102, bob_lock), note(9, 103, alice_lock)];
+    let transfer = Payment {
+        action: Action::Transfer,
+        root: tree.root(),
+        occupied: tree.count(),
+        nullifiers: vec![deposited.nullifier(alice_secret)],
+        commitments: transferred.iter().map(Note::commitment).collect(),
+        deposit: 0,
+        withdrawal: 0,
+        fee: 1,
+        effects: effects(2),
+    };
+    for output in &transferred {
+        tree.append(output.commitment())
+            .expect("fixture commitment");
+    }
+
+    let withdrawal_spend = Spend {
+        note: transferred[0].clone(),
+        secret: bob_secret,
+        index: 1,
+        path: tree.path(1).expect("fixture transfer leaf"),
+    };
+    let withdrawal = Payment {
+        action: Action::Withdraw,
+        root: tree.root(),
+        occupied: tree.count(),
+        nullifiers: vec![transferred[0].nullifier(bob_secret)],
+        commitments: vec![],
+        deposit: 0,
+        withdrawal: 89,
+        fee: 1,
+        effects: effects(0),
+    };
+
+    [
+        (deposit, vec![], vec![deposited]),
+        (transfer, vec![transfer_spend], transferred.into()),
+        (withdrawal, vec![withdrawal_spend], vec![]),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -821,6 +905,57 @@ mod tests {
     #[test]
     fn encrypted_fake_payment_lifecycle() {
         assert_eq!(payment_demo().unwrap(), 9);
+    }
+
+    #[test]
+    fn public_lifecycle_fixtures_chain_exact_tree_roots() {
+        let [deposit, transfer, withdrawal] = public_lifecycle_fixtures();
+        let mut tree = NoteTree::default();
+        assert!(matches!(deposit.0.action, Action::Deposit));
+        assert_eq!((deposit.0.deposit, deposit.0.fee), (101, 1));
+        assert_eq!((deposit.0.occupied, deposit.0.root), (0, tree.root()));
+        assert_eq!(deposit.0.commitments, vec![deposit.2[0].commitment()]);
+        tree.append(deposit.2[0].commitment()).unwrap();
+
+        assert!(matches!(transfer.0.action, Action::Transfer));
+        assert_eq!(
+            (transfer.0.occupied, transfer.0.root),
+            (tree.count(), tree.root())
+        );
+        assert_eq!(transfer.1[0].path, tree.path(0).unwrap());
+        assert_eq!(
+            transfer.0.nullifiers,
+            vec![transfer.1[0].note.nullifier(transfer.1[0].secret)]
+        );
+        assert_eq!(
+            transfer.2.iter().map(|note| note.value).collect::<Vec<_>>(),
+            [90, 9]
+        );
+        for note in &transfer.2 {
+            tree.append(note.commitment()).unwrap();
+        }
+
+        assert!(matches!(withdrawal.0.action, Action::Withdraw));
+        assert_eq!(
+            (withdrawal.0.occupied, withdrawal.0.root),
+            (tree.count(), tree.root())
+        );
+        assert_eq!(withdrawal.1[0].index, 1);
+        assert_eq!(withdrawal.1[0].path, tree.path(1).unwrap());
+        assert_eq!((withdrawal.0.withdrawal, withdrawal.0.fee), (89, 1));
+        assert!(withdrawal.2.is_empty());
+        for payment in [deposit.0, transfer.0, withdrawal.0] {
+            assert_eq!(
+                payment.effects.len(),
+                8 + payment.commitments.len() * crate::recovery::ENVELOPE_BYTES
+            );
+            assert_eq!(&payment.effects[..4], &[0; 4]);
+            assert_eq!(
+                u32::from_le_bytes(payment.effects[4..8].try_into().unwrap()) as usize,
+                payment.commitments.len()
+            );
+            assert!(payment.effects[8..].iter().all(|&byte| byte == 0));
+        }
     }
 
     #[test]

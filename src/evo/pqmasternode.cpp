@@ -6,6 +6,9 @@
 #include <hash.h>
 #include <pqanchors.h>
 #include <pqservice.h>
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 #include <validation.h>
 #include <algorithm>
 #include <limits>
@@ -349,7 +352,11 @@ bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_
     const uint256 txid = tx.GetHash();
     if (db.Exists(std::make_pair(Prefix('u'), txid))) return Fail(reason, "bad-pqmn-already-applied");
     pq::Payload envelope;
-    if (!pq::CheckStructure(tx, params, reason) || !pq::DecodePayload(tx, envelope)) return false;
+    bool experimental = false;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    experimental = pqshielded::IsExperiment(tx);
+#endif
+    if (!pq::CheckStructure(tx, params, reason) || (!experimental && !pq::DecodePayload(tx, envelope))) return false;
     std::vector<CTxOut> prevouts;
     std::set<COutPoint> inputs;
     std::map<uint256, Record> removed;
@@ -364,6 +371,14 @@ bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_
             removed.emplace(id, record);
         }
     }
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (experimental) {
+        CAmount balance;
+        if (!pqshielded::Active(params, height) ||
+            !pqshielded::FundingCoins(view, tx, params, height, prevouts, reason) ||
+            !pqshielded::VerifyExperiment(tx, prevouts, params, balance, reason)) return false;
+    } else
+#endif
     if (!pq::VerifyInputs(tx, prevouts, params, reason)) return false;
     Payload op;
     Record replacement, original;

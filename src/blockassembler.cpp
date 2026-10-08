@@ -21,6 +21,9 @@
 #include "pqfinality.h"
 #include "pqservice.h"
 #include "pqtransaction.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 #include "llmq/quorums_blockprocessor.h"
 #include "masternode-payments.h"
 #include "policy/policy.h"
@@ -254,7 +257,11 @@ BlockAssembler::BlockAssembler(const CChainParams& _chainparams, const bool _def
         : chainparams(_chainparams), defaultPrintPriority(_defaultPrintPriority)
 {
     // Largest block you're willing to create:
-    nBlockMaxSize = gArgs.GetArg("-blockmaxsize", DEFAULT_BLOCK_MAX_SIZE);
+    unsigned int default_max = DEFAULT_BLOCK_MAX_SIZE;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (chainparams.NetworkIDString() == "regtest") default_max = pqshielded::MAX_TX_SIZE + 2000;
+#endif
+    nBlockMaxSize = gArgs.GetArg("-blockmaxsize", default_max);
     // Limit to between 1K and MAX_BLOCK_SIZE-1K for sanity:
     nBlockMaxSize = std::max((unsigned int)1000, std::min((unsigned int)(MAX_BLOCK_SIZE_CURRENT - 1000), nBlockMaxSize));
 }

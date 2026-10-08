@@ -8,6 +8,8 @@
 
 class CCoinsViewCache;
 class CCoinsView;
+class CChainParams;
+class uint256;
 namespace pqshielded {
 using Digest = std::array<uint64_t, 5>;
 using Bytes = std::vector<unsigned char>;
@@ -118,6 +120,10 @@ struct PoolState {
     }
 };
 PoolState LoadPool(const CCoinsView& view);
+PoolState RequirePool(const CCoinsView& view);
+bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo);
+bool SaveBlockUndo(CCoinsViewCache& view, const uint256& hash, const RecordUndo& undo);
+bool UndoBlock(CCoinsViewCache& view, const uint256& hash);
 // Pool checks ONLY. Apply the result only after funding and proof verification.
 bool PreparePoolTransition(const CCoinsView& view, const Bytes& statement,
                            RecordChanges& changes, std::string& reason);

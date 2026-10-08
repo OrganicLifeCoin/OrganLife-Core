@@ -5,6 +5,9 @@
 #include <chainparams.h>
 #include <streams.h>
 #include <algorithm>
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 
 namespace pq {
 bool IsMasternode(const CTransaction& tx)
@@ -119,6 +122,9 @@ bool CheckStructure(const CTransaction& tx, const CChainParams& params, std::str
 {
     reason.clear();
     if (tx.nType != CTransaction::PQ) return true;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx)) return pqshielded::CheckStructure(tx, params, reason);
+#endif
     if (!params.SupportsPQ()) return Fail(reason, "bad-pq-network");
     Payload payload;
     if (tx.nVersion != 3 || tx.sapData || !DecodePayload(tx, payload)) return Fail(reason, "bad-pq-payload");
@@ -165,6 +171,12 @@ bool MasternodesActive(const CChainParams& params, int height)
 bool CheckContext(const CTransaction& tx, const CChainParams& params, int height, std::string& reason)
 {
     reason.clear();
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx)) {
+        if (!pqshielded::Active(params, height)) return Fail(reason, "bad-shielded-experiment-not-active");
+        return pqshielded::CheckStructure(tx, params, reason);
+    }
+#endif
     if (tx.nType == CTransaction::PQ && tx.extraPayload && tx.extraPayload->size() >= 2 &&
         (*tx.extraPayload)[1] == SERVICE && !pqservice::Active(params, height))
         return Fail(reason, "bad-pq-service-not-active");
@@ -291,6 +303,9 @@ bool VerifyInputs(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
 
 unsigned int GetSigOpCost(const CTransaction& tx)
 {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx)) return SIGOP_COST * tx.vin.size();
+#endif
     Payload payload;
     if (DecodePayload(tx, payload) && payload.mode == SERVICE) {
         pqservice::Carrier carrier;

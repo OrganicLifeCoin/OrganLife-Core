@@ -507,6 +507,10 @@ private:
     };
     std::map<uint256, PQMNClaims> mapPQMN;
     std::map<COutPoint, uint256> mapPQMNCollateral;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    Optional<uint256> pqShieldedPending;
+    void removeInvalidPQShielded(const CCoinsViewCache& coins, int height);
+#endif
     bool GetPQMNClaims(const CTransaction& tx, const CCoinsViewCache& coins, int height,
                        PQMNClaims& claims, std::string& reason) const;
 
@@ -565,6 +569,9 @@ public:
      * the tx is not dependent on other mempool transactions to be included in a block.
      */
     bool HasNoInputsOf(const CTransaction& tx) const;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    bool CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& coins, int height, std::string& reason) const;
+#endif
 
     /** Affect CreateNewBlock prioritisation of transactions */
     void PrioritiseTransaction(const uint256& hash, const CAmount& nFeeDelta);

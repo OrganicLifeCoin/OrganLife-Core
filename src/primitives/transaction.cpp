@@ -9,6 +9,9 @@
 #include "hash.h"
 #include "tinyformat.h"
 #include "utilstrencodings.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 
 std::string BaseOutPoint::ToStringShort() const
 {
@@ -145,6 +148,15 @@ CAmount CTransaction::GetValueOut() const
             throw std::runtime_error("GetValueOut(): invalid tx version");
     }
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(*this)) {
+        const CAmount balance = pqshielded::ValueBalance(*this);
+        if (balance < 0) {
+            if (nValueOut > INT64_MAX + balance) throw std::runtime_error("shielded value out overflow");
+            nValueOut -= balance;
+        }
+    }
+#endif
     return nValueOut;
 }
 
@@ -161,6 +173,9 @@ CAmount CTransaction::GetShieldedValueIn() const
             throw std::runtime_error("GetValueOut(): invalid tx version");
     }
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(*this)) return std::max(CAmount{0}, pqshielded::ValueBalance(*this));
+#endif
     return nValue;
 }
 

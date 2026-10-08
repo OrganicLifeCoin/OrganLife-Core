@@ -123,6 +123,50 @@ PoolState LoadPool(const CCoinsView& view)
     if (!s.empty()) throw std::ios_base::failure("trailing shielded pool data");
     return pool;
 }
+PoolState RequirePool(const CCoinsView& view)
+{
+    if (!Read(view, POOL_KEY) || !Read(view, POOL_INIT_KEY))
+        throw std::ios_base::failure("missing active shielded pool; reindex required");
+    return LoadPool(view);
+}
+bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo)
+{
+    if (!Active(params, height)) return true;
+    if (height != ACTIVATION_HEIGHT) { RequirePool(view); return true; }
+    if (Read(view, POOL_KEY) || Read(view, POOL_INIT_KEY))
+        throw std::ios_base::failure("shielded pool already initialized before activation");
+    CDataStream s(SER_DISK, 0); s << PoolState{};
+    return ApplyChanges(view, {{POOL_KEY, Bytes(s.begin(), s.end())}, {POOL_INIT_KEY, Bytes{1}}}, undo);
+}
+namespace {
+Bytes UndoKey(const uint256& hash)
+{
+    CDataStream s(SER_DISK, 0); s << uint8_t{'u'} << hash;
+    return {s.begin(), s.end()};
+}
+} // namespace
+bool SaveBlockUndo(CCoinsViewCache& view, const uint256& hash, const RecordUndo& undo)
+{
+    if (!undo.Valid() || Read(view, UndoKey(hash))) return false;
+    CDataStream s(SER_DISK, 0); s << undo;
+    if (s.size() > MAX_RECORD_VALUE) return false;
+    view.SetPQShieldedRecord(UndoKey(hash), Bytes(s.begin(), s.end()));
+    return true;
+}
+bool UndoBlock(CCoinsViewCache& view, const uint256& hash)
+{
+    const auto record = Read(view, UndoKey(hash));
+    if (!record) return false;
+    CDataStream s(*record, SER_DISK, 0);
+    RecordUndo undo; s >> undo;
+    if (!s.empty()) return false;
+    CCoinsViewCache child(&view);
+    child.SetBestBlock(view.GetBestBlock());
+    child.GetBestAnchor();
+    if (!RestoreChanges(child, undo)) return false;
+    child.SetPQShieldedRecord(UndoKey(hash), nullopt);
+    return child.Flush();
+}
 bool PreparePoolTransition(const CCoinsView& view, const Bytes& statement,
                            RecordChanges& changes, std::string& reason)
 {
@@ -183,9 +227,10 @@ bool FundingCoins(const CCoinsViewCache& view, const CTransaction& tx,
     for (const auto& input : tx.vin) {
         const auto& coin = view.AccessCoin(input.prevout);
         if (coin.IsSpent()) return fail("missing-funding-input");
-        if (uint64_t(coin.nHeight) > uint64_t(spend_height) ||
-            ((coin.IsCoinBase() || coin.IsCoinStake()) &&
-             int64_t(spend_height) - coin.nHeight < int64_t(params.GetConsensus().nCoinbaseMaturity)))
+        if (uint64_t(coin.nHeight) >= uint64_t(spend_height))
+            return fail("shielded-experiment-unconfirmed-funding");
+        if ((coin.IsCoinBase() || coin.IsCoinStake()) &&
+            int64_t(spend_height) - coin.nHeight < int64_t(params.GetConsensus().nCoinbaseMaturity))
             return fail("bad-txns-premature-spend-of-coinbase-coinstake");
         outputs.push_back(coin.out);
     }

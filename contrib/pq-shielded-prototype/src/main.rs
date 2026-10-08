@@ -31,6 +31,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("final_fake_pool_balance: {}", payment_demo()?);
             return Ok(());
         }
+        if command == "export-lifecycle-statement" {
+            let action = path
+                .as_deref()
+                .and_then(|value| value.to_str())
+                .ok_or_else(usage_error)?;
+            let output = args.next().ok_or_else(usage_error)?;
+            if args.next().is_some() {
+                return Err(usage_error().into());
+            }
+            let index = match action {
+                "deposit" => 0,
+                "transfer" => 1,
+                "withdraw" => 2,
+                _ => return Err(usage_error().into()),
+            };
+            let statement = encode_statement(
+                &pq_shielded_stark_benchmark::payment::public_lifecycle_fixtures()[index].0,
+            )?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output)?;
+            file.write_all(&statement)?;
+            println!(
+                "public lifecycle statement written ({} bytes)",
+                statement.len()
+            );
+            return Ok(());
+        }
         let path = path.ok_or_else(usage_error)?;
         if command == "prove-bound-fixture" {
             let output = args.next().ok_or_else(usage_error)?;
@@ -129,7 +158,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn usage_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: pq-shielded-stark-benchmark [payment-demo | prove <new-file> | verify <file> | prove-payment <new-file> | verify-payment <file> | export-payment-statement <new-file> | prove-bound-fixture <statement-file> <new-proof-file>]",
+        "usage: pq-shielded-stark-benchmark [payment-demo | prove <new-file> | verify <file> | prove-payment <new-file> | verify-payment <file> | export-payment-statement <new-file> | export-lifecycle-statement <deposit|transfer|withdraw> <new-file> | prove-bound-fixture <statement-file> <new-proof-file>]",
     )
 }
 

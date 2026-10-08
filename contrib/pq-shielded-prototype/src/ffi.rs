@@ -121,13 +121,17 @@ pub fn decode_statement(bytes: &[u8]) -> Result<Payment, &'static str> {
 /// Prove only the known public test witnesses, with caller-supplied effects.
 pub fn prove_bound_fixture(statement: &[u8]) -> Result<triton_vm::prelude::Proof, &'static str> {
     let payment = decode_statement(statement)?;
-    let (fixture, spends, outputs) = crate::payment::public_payment_fixture();
-    let mut fields = payment.clone();
-    fields.effects = fixture.effects.clone();
-    if encode_statement(&fields)? != encode_statement(&fixture)? {
-        return Err("statement does not use the public fixture witnesses");
+    for (fixture, spends, outputs) in crate::payment::public_lifecycle_fixtures()
+        .into_iter()
+        .chain(std::iter::once(crate::payment::public_payment_fixture()))
+    {
+        let mut fields = payment.clone();
+        fields.effects = fixture.effects.clone();
+        if encode_statement(&fields)? == encode_statement(&fixture)? {
+            return crate::payment::prove_payment(&payment, &spends, &outputs);
+        }
     }
-    crate::payment::prove_payment(&payment, &spends, &outputs)
+    Err("statement does not use a public fixture witness")
 }
 
 /// Verify only the experimental payment relation, not funding or consensus state.
@@ -318,6 +322,29 @@ mod tests {
         bound.fee += 1;
         assert!(prove_bound_fixture(&encode_statement(&bound).unwrap()).is_err());
         assert!(prove_bound_fixture(&[]).is_err());
+    }
+
+    #[test]
+    fn bound_lifecycle_fixtures_reject_changed_witness_fields() {
+        for (fixture, _, _) in crate::payment::public_lifecycle_fixtures() {
+            let statement = encode_statement(&fixture).unwrap();
+            assert!(decode_statement(&statement).is_ok());
+            for changed in [0, 1, 2, 3, 4] {
+                let mut altered = fixture.clone();
+                match changed {
+                    0 => altered.occupied += 1,
+                    1 => altered.fee += 1,
+                    2 if !altered.commitments.is_empty() => {
+                        altered.commitments[0] = Digest::default()
+                    }
+                    3 if !altered.nullifiers.is_empty() => {
+                        altered.nullifiers[0] = Digest::default()
+                    }
+                    _ => altered.root = Digest::default(),
+                }
+                assert!(prove_bound_fixture(&encode_statement(&altered).unwrap()).is_err());
+            }
+        }
     }
 
     #[test]

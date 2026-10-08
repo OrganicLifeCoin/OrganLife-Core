@@ -296,6 +296,9 @@ LEGACY_SKIP_TESTS = [
 ALL_SCRIPTS = EXTENDED_SCRIPTS + TIERTWO_SCRIPTS + SAPLING_SCRIPTS + BASE_SCRIPTS
 
 NON_SCRIPTS = [
+    # Optional experimental build and an explicitly supplied standalone prover.
+    'feature_pq_shielded_experiment.py',
+    'feature_pq_shielded_lifecycle.py',
     # These are python files that live in the functional tests directory, but are not test scripts.
     "combine_logs.py",
     "create_cache.py",

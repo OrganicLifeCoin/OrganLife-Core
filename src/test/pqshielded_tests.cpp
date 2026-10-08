@@ -5,6 +5,11 @@
 #include <pqshieldedstate.h>
 #include <chainparams.h>
 #include <streams.h>
+#include <consensus/tx_verify.h>
+#include <consensus/validation.h>
+#include <txmempool.h>
+#include <validation.h>
+#include <evo/specialtx_validation.h>
 #include <boost/test/unit_test.hpp>
 
 namespace {
@@ -12,6 +17,16 @@ struct ShieldedSetup : BasicTestingSetup { ShieldedSetup() : BasicTestingSetup(C
 struct ShieldedRecordDB : CCoinsViewDB {
     ShieldedRecordDB() : CCoinsViewDB(1 << 20, true) {}
     template <typename T> void Damage(const pqshielded::Bytes& key, const T& value) { BOOST_REQUIRE(db.Write(std::make_pair('P', key), value)); }
+};
+struct ShieldedViewHeight {
+    CBlockIndex previous;
+    const uint256 hash{uint256S("abcdef")};
+    explicit ShieldedViewHeight(CCoinsViewCache& view, int height) {
+        previous.nHeight = height - 1;
+        BOOST_REQUIRE(mapBlockIndex.emplace(hash, &previous).second);
+        view.SetBestBlock(hash);
+    }
+    ~ShieldedViewHeight() { mapBlockIndex.erase(hash); }
 };
 
 // Public test fields only; cryptographic witnesses are in the Rust fixture.
@@ -61,6 +76,135 @@ pqshielded::Bytes PoolStatement(const pqshielded::PoolState& pool, uint8_t actio
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqshielded_tests, ShieldedSetup)
+BOOST_AUTO_TEST_CASE(local_activation_structure_and_fee_accounting)
+{
+    std::string reason;
+    BOOST_CHECK(!pqshielded::Active(Params(), 199));
+    BOOST_CHECK(pqshielded::Active(Params(), 200));
+    for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
+        auto params = CreateChainParams(network);
+        BOOST_CHECK(!pqshielded::Active(*params, 200));
+    }
+    for (uint8_t action : {0, 1, 2}) {
+        auto tx = Transaction(action, pq::KeyID{});
+        pqshielded::Payload payload;
+        payload.authorizations.resize(tx.vin.size());
+        payload.statement = Statement(action, action == 0 ? 101 : 0,
+                                      action == 2 ? 89 : 0, 1, action == 0 ? 0 : 1,
+                                      action == 2 ? 0 : 1);
+        payload.proof = {1};
+        tx.extraPayload = pqshielded::EncodePayload(payload);
+        const CTransaction transaction(tx);
+        BOOST_REQUIRE(pq::CheckStructure(transaction, Params(), reason));
+        BOOST_CHECK(!pq::CheckContext(transaction, Params(), 199, reason));
+        BOOST_REQUIRE(pq::CheckContext(transaction, Params(), 200, reason));
+        CValidationState state;
+        BOOST_CHECK(CheckTransaction(transaction, state, true));
+        CCoinsViewDB database(1 << 20, true);
+        CCoinsViewCache view(&database);
+        if (action == 0) view.AddCoin(tx.vin[0].prevout, Coin(CTxOut(121, pq::GetScript(pq::KeyID{})), 1, false, false), false);
+        BOOST_CHECK_EQUAL(view.GetValueIn(transaction) - transaction.GetValueOut(), 1);
+        BOOST_CHECK(!transaction.IsShieldedTx()); // Sapling callers must not dereference absent data.
+        for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
+            auto params = CreateChainParams(network);
+            BOOST_CHECK(!pq::CheckStructure(transaction, *params, reason));
+            BOOST_CHECK(!pq::CheckContext(transaction, *params, 200, reason));
+        }
+        auto large = tx;
+        payload.proof.resize(500000);
+        large.extraPayload = pqshielded::EncodePayload(payload);
+        CValidationState large_state;
+        BOOST_CHECK(CheckTransaction(CTransaction(large), large_state, true));
+        CBlockIndex parent;
+        parent.nHeight = 199;
+        CValidationState special_state;
+        BOOST_CHECK(CheckSpecialTx(CTransaction(large), &parent, &view, special_state));
+    }
+}
+BOOST_AUTO_TEST_CASE(activation_initialization_journal_and_missing_state)
+{
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    pqshielded::RecordUndo undo;
+    BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
+    BOOST_REQUIRE(pqshielded::BeginBlock(view, Params(), 199, undo));
+    BOOST_CHECK(undo.entries.empty());
+    BOOST_REQUIRE(pqshielded::BeginBlock(view, Params(), 200, undo));
+    BOOST_CHECK_EQUAL(undo.entries.size(), 2);
+    BOOST_REQUIRE(pqshielded::RequirePool(view).Valid());
+    const auto hash = uint256S("02");
+    BOOST_REQUIRE(pqshielded::SaveBlockUndo(view, hash, undo));
+    BOOST_REQUIRE(view.Flush());
+    pqshielded::RecordUndo next;
+    BOOST_REQUIRE(pqshielded::BeginBlock(view, Params(), 201, next));
+    BOOST_CHECK(next.entries.empty());
+    BOOST_REQUIRE(pqshielded::UndoBlock(view, hash));
+    BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
+    BOOST_CHECK(!pqshielded::UndoBlock(view, hash));
+    BOOST_CHECK_THROW(pqshielded::BeginBlock(view, Params(), 201, next), std::ios_base::failure);
+}
+BOOST_AUTO_TEST_CASE(block_proof_count_budget)
+{
+    CMutableTransaction coinbase;
+    coinbase.vin.emplace_back();
+    coinbase.vin[0].scriptSig = CScript() << OP_1 << OP_1;
+    coinbase.vout.emplace_back(COIN, CScript() << OP_TRUE);
+    auto tx = Transaction(1, pq::KeyID{});
+    pqshielded::Payload payload;
+    payload.statement = Statement(1, 0, 0, 1, 1, 1);
+    payload.proof = {1};
+    tx.extraPayload = pqshielded::EncodePayload(payload);
+    CBlock block;
+    block.vtx = {MakeTransactionRef(coinbase), MakeTransactionRef(tx)};
+    LOCK(cs_main);
+    CValidationState one;
+    BOOST_CHECK(CheckBlock(block, one, false, false, false));
+    tx.nLockTime = 1;
+    block.vtx.push_back(MakeTransactionRef(tx));
+    CValidationState two;
+    BOOST_CHECK(!CheckBlock(block, two, false, false, false));
+    BOOST_CHECK_EQUAL(two.GetRejectReason(), "bad-blk-shielded-experiment-count");
+}
+BOOST_FIXTURE_TEST_CASE(mempool_budget_cleanup_and_state_conflicts, RegTestingSetup)
+{
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    std::string reason;
+    auto initial = pqshielded::LoadPool(view);
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(initial, 0, 101, 0, 1, 0, 1), changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    const auto funded = pqshielded::LoadPool(view);
+    auto tx = Transaction(1, pq::KeyID{});
+    pqshielded::Payload payload;
+    payload.statement = PoolStatement(funded, 1, 0, 0, 1, 1, 1, 100);
+    payload.proof = {1}; // Unchecked insertion tests pool policy, not the proof.
+    tx.extraPayload = pqshielded::EncodePayload(payload);
+    CTxMemPool pool(CFeeRate(0));
+    const CTransaction first(tx);
+    auto second = tx; second.nLockTime = 1;
+    BOOST_REQUIRE(pool.CheckPQShielded(first, view, 201, reason));
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(first.GetHash(), entry.Fee(1).FromTx(first));
+    BOOST_CHECK(!pool.CheckPQShielded(CTransaction(second), view, 201, reason));
+    BOOST_CHECK_EQUAL(reason, "shielded-experiment-mempool-full");
+    pool.removeRecursive(first);
+    BOOST_REQUIRE(pool.CheckPQShielded(CTransaction(second), view, 201, reason));
+    pool.addUnchecked(first.GetHash(), entry.FromTx(first));
+    pool.clear();
+    BOOST_REQUIRE(pool.CheckPQShielded(first, view, 201, reason));
+    pool.addUnchecked(first.GetHash(), entry.FromTx(first));
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, payload.statement, changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    LOCK(cs_main);
+    pool.removeForReorg(&view, 201, 0);
+    BOOST_CHECK(!pool.exists(first.GetHash()));
+    BOOST_CHECK(!pool.CheckPQShielded(first, view, 201, reason));
+    BOOST_CHECK_EQUAL(reason, "bad-shielded-spent-nullifier");
+}
 BOOST_AUTO_TEST_CASE(frontier_matches_rust_tree_and_bounds)
 {
     using pqshielded::Digest;
@@ -397,6 +541,13 @@ BOOST_AUTO_TEST_CASE(typed_pool_bounds_roots_and_duplicate_commitments)
     BOOST_CHECK_EQUAL(reason, "bad-shielded-pool-balance");
     BOOST_CHECK(changes.empty());
     BOOST_CHECK_EQUAL(pqshielded::LoadPool(view).balance, pqshielded::MAX_ANCHORS + 1);
+    // Both pool snapshots have the full root window, plus two spent/new notes.
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(current, 1, 0, 0, 0, 2, 2, 1000), changes, reason));
+    pqshielded::RecordUndo full_window;
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, full_window));
+    BOOST_REQUIRE(pqshielded::SaveBlockUndo(view, uint256S("02"), full_window));
+    BOOST_REQUIRE(pqshielded::UndoBlock(view, uint256S("02")));
+    BOOST_CHECK(pqshielded::LoadPool(view).frontier.Root() == current.frontier.Root());
 }
 BOOST_AUTO_TEST_CASE(typed_pool_decoding_rejects_inconsistent_or_corrupt_state)
 {
@@ -477,12 +628,33 @@ BOOST_AUTO_TEST_CASE(funding_coin_maturity_and_missing_inputs)
     BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(tx), Params(), height - 1, prevouts, reason));
     BOOST_CHECK(prevouts.empty());
     view.AddCoin(tx.vin[0].prevout, Coin(CTxOut(121, pq::GetScript(pq::KeyID{})), height, false, false), true);
-    BOOST_REQUIRE(pqshielded::FundingCoins(view, CTransaction(tx), Params(), height, prevouts, reason));
+    BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(tx), Params(), height, prevouts, reason));
+    BOOST_CHECK_EQUAL(reason, "shielded-experiment-unconfirmed-funding");
+    BOOST_REQUIRE(pqshielded::FundingCoins(view, CTransaction(tx), Params(), height + 1, prevouts, reason));
+    auto deposit = tx;
+    pqshielded::Payload payload;
+    payload.authorizations.resize(1);
+    payload.statement = Statement(0, 101, 0, 1, 0, 1);
+    payload.proof = {1};
+    deposit.extraPayload = pqshielded::EncodePayload(payload);
+    {
+        LOCK(cs_main);
+        CCoinsViewCache block_view(&database);
+        ShieldedViewHeight previous(block_view, 200);
+        // The parent output has already been added by an earlier tx in this block.
+        block_view.AddCoin(tx.vin[0].prevout, Coin(CTxOut(121, pq::GetScript(pq::KeyID{})), 200, false, false), false);
+        const CTransaction candidate(deposit);
+        for (bool scripts : {false, true}) {
+            CValidationState state; PrecomputedTransactionData data(candidate);
+            BOOST_CHECK(!CheckInputs(candidate, state, block_view, scripts, 0, true, data));
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), "shielded-experiment-unconfirmed-funding");
+        }
+    }
     BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(tx), Params(), -1, prevouts, reason));
     BOOST_CHECK(prevouts.empty());
     auto missing_second = tx;
     missing_second.vin.emplace_back(COutPoint(uint256S("02"), 0));
-    BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(missing_second), Params(), height, prevouts, reason));
+    BOOST_CHECK(!pqshielded::FundingCoins(view, CTransaction(missing_second), Params(), height + 1, prevouts, reason));
     BOOST_CHECK(prevouts.empty());
     BOOST_CHECK_EQUAL(reason, "missing-funding-input");
     auto other = CreateChainParams(CBaseChainParams::TESTNET);
@@ -521,7 +693,7 @@ BOOST_AUTO_TEST_CASE(funding_contract_and_fail_closed_carrier)
     pqshielded::Payload decoded;
     BOOST_REQUIRE(pqshielded::DecodePayload(CTransaction(withdraw), decoded));
     BOOST_CHECK(decoded.statement == bound);
-    BOOST_CHECK(!pq::CheckStructure(CTransaction(withdraw), Params(), reason));
+    BOOST_CHECK(pq::CheckStructure(CTransaction(withdraw), Params(), reason));
     BOOST_CHECK(!pq::CheckContext(CTransaction(withdraw), Params(), 1, reason));
     withdraw.extraPayload->push_back(0);
     BOOST_CHECK(!pqshielded::DecodePayload(CTransaction(withdraw), decoded));

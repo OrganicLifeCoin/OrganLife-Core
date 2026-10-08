@@ -10,6 +10,11 @@
 #include <policy/policy.h>
 #include <wallet/fees.h>
 #include <validation.h>
+#include <core_io.h>
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#include <streams.h>
+#endif
 #include <rpc/server.h>
 #include <script/sign.h>
 #include <boost/test/unit_test.hpp>
@@ -81,6 +86,24 @@ void CheckWrongNetworkLoad(CWallet& wallet, const std::string& other_network)
     BOOST_CHECK_EQUAL(WalletBatch(wallet.GetDBHandle()).LoadWallet(&loaded), DB_CORRUPT);
     SelectParams(network);
 }
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+std::vector<unsigned char> ShieldedStatement()
+{
+    CDataStream s(SER_NETWORK, 0);
+    const std::array<unsigned char, 8> magic{{'O','L','C','S','H','L','D','0'}};
+    const std::string id = "OLC-PQSH-offline-experiment-0000";
+    s << magic;
+    s.write(id.data(), id.size());
+    s << uint32_t{0} << uint8_t{0} << uint8_t{0} << uint8_t{1};
+    for (int i = 0; i < 5; ++i) s << uint64_t{1};
+    s << uint32_t{2} << uint64_t{101} << uint64_t{0} << uint64_t{1};
+    for (int j = 0; j < 5; ++j) s << uint64_t{2};
+    s << uint32_t{8 + pqshielded::ENVELOPE_SIZE} << uint32_t{0} << uint32_t{1};
+    std::array<unsigned char, pqshielded::ENVELOPE_SIZE> envelope{};
+    s.write(reinterpret_cast<const char*>(envelope.data()), envelope.size());
+    return {s.begin(), s.end()};
+}
+#endif
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqmainnet_wallet_tests, RegisteredMainnetWallet)
@@ -120,6 +143,73 @@ BOOST_AUTO_TEST_CASE(mainnet_backed_addresses_and_operator_credentials)
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(pqwallet_tests, RegisteredWallet)
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+BOOST_AUTO_TEST_CASE(shielded_experiment_rpc_is_regtest_only_and_signing_requires_full_unlock)
+{
+    std::string address;
+    BOOST_REQUIRE(m_wallet.GeneratePQAddress(address));
+    pq::KeyID id;
+    BOOST_REQUIRE(pq::DecodeAddress(address, "regtest", id));
+    mldsa44::Key key;
+    BOOST_REQUIRE(m_wallet.GetPQKey(id, key, false));
+    const COutPoint funding(uint256S("01"), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(funding, Coin(CTxOut(121, pq::GetScript(id)), chainActive.Height(), false, false), false);
+    }
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.nType = CTransaction::PQ;
+    tx.sapData = nullopt;
+    tx.vin.emplace_back(funding, CScript(), 7);
+    tx.vout.emplace_back(20, pq::GetScript(id));
+    pqshielded::Payload payload;
+    payload.statement = ShieldedStatement();
+    payload.proof = {1};
+    tx.extraPayload = pqshielded::EncodePayload(payload);
+    const auto bound_response = CallRPC("bindshieldedexperiment " + EncodeHexTx(CTransaction(tx)));
+    BOOST_CHECK_EQUAL(bound_response["value_balance_base_units"].get_int64(), -100);
+    CMutableTransaction bound_tx;
+    BOOST_REQUIRE(DecodeHexTx(bound_tx, bound_response["hex"].get_str()));
+    pqshielded::Payload bound_payload;
+    BOOST_REQUIRE(pqshielded::DecodePayload(CTransaction(bound_tx), bound_payload));
+    BOOST_CHECK(bound_payload.statement != payload.statement);
+    BOOST_REQUIRE_EQUAL(bound_payload.authorizations.size(), tx.vin.size());
+    BOOST_CHECK_EQUAL(bound_response["statement"].get_str(), HexStr(bound_payload.statement));
+
+    auto immature_tx = tx;
+    immature_tx.vin[0].prevout = COutPoint(uint256S("02"), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(immature_tx.vin[0].prevout,
+            Coin(CTxOut(121, pq::GetScript(id)), chainActive.Height(), true, false), false);
+    }
+    BOOST_CHECK_EXCEPTION(CallRPC("bindshieldedexperiment " + EncodeHexTx(CTransaction(immature_tx))), std::runtime_error,
+        [](const std::runtime_error& e) { return std::string(e.what()).find("premature-spend") != std::string::npos; });
+
+    auto missing_tx = tx;
+    missing_tx.vin[0].prevout = COutPoint(uint256S("03"), 0);
+    const auto missing_hex = EncodeHexTx(CTransaction(missing_tx));
+    BOOST_CHECK_EXCEPTION(CallRPC("bindshieldedexperiment " + missing_hex), std::runtime_error,
+        [](const std::runtime_error& e) { return std::string(e.what()).find("missing-funding-input") != std::string::npos; });
+    const auto network = Params().NetworkIDString();
+    SelectParams(CBaseChainParams::TESTNET);
+    BOOST_CHECK_EXCEPTION(CallRPC("bindshieldedexperiment 00"), std::runtime_error,
+        [](const std::runtime_error& e) { return std::string(e.what()).find("regtest-only") != std::string::npos; });
+    BOOST_CHECK_EXCEPTION(CallRPC("signshieldedexperiment 00"), std::runtime_error,
+        [](const std::runtime_error& e) { return std::string(e.what()).find("regtest-only") != std::string::npos; });
+    SelectParams(network);
+
+    BOOST_REQUIRE(m_wallet.EncryptWallet(PASSPHRASE));
+    BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE, true));
+    BOOST_CHECK_EXCEPTION(CallRPC("signshieldedexperiment 00"), std::runtime_error,
+        [](const std::runtime_error& e) { return std::string(e.what()).find("walletpassphrase") != std::string::npos; });
+    BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE));
+    BOOST_CHECK_EXCEPTION(CallRPC("signshieldedexperiment 00"), std::runtime_error,
+        [](const std::runtime_error& e) { return std::string(e.what()).find("TX decode failed") != std::string::npos; });
+}
+#endif
 
 BOOST_AUTO_TEST_CASE(pq_stake_split_settings_remain_available_over_rpc)
 {

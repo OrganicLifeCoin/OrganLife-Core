@@ -17,6 +17,9 @@
 #include "chainparams.h"
 #include "pqanchors.h"
 #include "pqtransaction.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 #include "checkpoints.h"
 #include "checkqueue.h"
 #include "consensus/consensus.h"
@@ -439,6 +442,10 @@ static bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, 
     if (pool.exists(hash)) {
         return state.Invalid(false, REJECT_ALREADY_KNOWN, "txn-already-in-mempool");
     }
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (!pool.CheckPQShielded(tx, *pcoinsTip, nextBlockHeight, reason))
+        return state.Invalid(false, REJECT_NONSTANDARD, reason);
+#endif
 
     // Check for conflicts with in-memory transactions
 
@@ -512,7 +519,11 @@ static bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, 
         nValueIn = view.GetValueIn(tx);
 
         // we have all inputs cached now, so switch back to dummy, so we don't need to keep lock on mempool
-        view.SetBackend(dummy);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        // Pool metadata is read by CheckInputs; cs_main and pool.cs remain held.
+        if (!pqshielded::IsExperiment(tx))
+#endif
+            view.SetBackend(dummy);
 
         // Check for non-standard pay-to-script-hash in inputs
         if (fRequireStandard && !AreInputsStandard(tx, view))
@@ -576,6 +587,12 @@ static bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, 
         size_t nLimitAncestorSize = gArgs.GetArg("-limitancestorsize", DEFAULT_ANCESTOR_SIZE_LIMIT)*1000;
         size_t nLimitDescendants = gArgs.GetArg("-limitdescendantcount", DEFAULT_DESCENDANT_LIMIT);
         size_t nLimitDescendantSize = gArgs.GetArg("-limitdescendantsize", DEFAULT_DESCENDANT_SIZE_LIMIT)*1000;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (pqshielded::IsExperiment(tx)) {
+            nLimitAncestors = 1;
+            nLimitAncestorSize = pqshielded::MAX_TX_SIZE;
+        }
+#endif
         std::string errString;
         if (!pool.CalculateMemPoolAncestors(entry, setAncestors, nLimitAncestors, nLimitAncestorSize, nLimitDescendants, nLimitDescendantSize, errString)) {
             return state.DoS(0, error("%s : %s", __func__, errString), REJECT_NONSTANDARD, "too-long-mempool-chain", false);
@@ -1207,6 +1224,22 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                 prevouts.push_back(coin.out);
             }
             std::string reason;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+            if (pqshielded::IsExperiment(tx)) {
+                pqshielded::Payload payload;
+                pqshielded::RecordChanges changes;
+                if (!pqshielded::FundingCoins(inputs, tx, Params(), spend_height, prevouts, reason))
+                    return state.DoS(100, false, REJECT_INVALID, reason);
+                if (spend_height > pqshielded::ACTIVATION_HEIGHT) pqshielded::RequirePool(inputs);
+                if (!pqshielded::DecodePayload(tx, payload) ||
+                    !pqshielded::PreparePoolTransition(inputs, payload.statement, changes, reason))
+                    return state.DoS(100, false, REJECT_INVALID, reason.empty() ? "bad-shielded-experiment-carrier" : reason);
+                CAmount balance;
+                if (!pqshielded::VerifyExperiment(tx, prevouts, Params(), balance, reason))
+                    return state.DoS(100, false, REJECT_INVALID, reason);
+                return true;
+            }
+#endif
             if (!pq::VerifyInputs(tx, prevouts, Params(), reason))
                 return state.DoS(100, false, REJECT_INVALID, reason);
             return true;
@@ -1421,6 +1454,10 @@ DisconnectResult DisconnectBlock(CBlock& block, const CBlockIndex* pindex, CCoin
         error("%s: block and undo data inconsistent", __func__);
         return DISCONNECT_FAILED;
     }
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::Active(Params(), pindex->nHeight) && !pqshielded::UndoBlock(view, pindex->GetBlockHash()))
+        return DISCONNECT_FAILED;
+#endif
 
     if (pq::MasternodesActive(Params(), pindex->nHeight)) {
         std::string reason;
@@ -1721,6 +1758,11 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
     vPos.reserve(block.vtx.size());
     CBlockUndo blockundo;
     blockundo.vtxundo.reserve(block.vtx.size() - 1);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    pqshielded::RecordUndo shielded_undo;
+    if (!pqshielded::BeginBlock(view, Params(), pindex->nHeight, shielded_undo))
+        return state.Error("Failed to initialize experimental shielded pool");
+#endif
     CAmount nValueOut = 0;
     CAmount nValueIn = 0;
     unsigned int nMaxBlockSigOps = MAX_BLOCK_SIGOPS_CURRENT;
@@ -1929,6 +1971,18 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
             control.Add(vChecks);
         }
         nValueOut += txValueOut;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (pqshielded::IsExperiment(tx)) {
+            pqshielded::Payload payload;
+            pqshielded::RecordChanges changes;
+            std::string reason;
+            if (!pqshielded::DecodePayload(tx, payload) ||
+                !pqshielded::PreparePoolTransition(view, payload.statement, changes, reason))
+                return state.DoS(100, false, REJECT_INVALID, reason);
+            if (!pqshielded::ApplyChanges(view, changes, shielded_undo))
+                return state.Error("Failed to apply experimental shielded pool");
+        }
+#endif
 
         CTxUndo undoDummy;
         if (i > 0) {
@@ -2022,6 +2076,12 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
     //IMPORTANT NOTE: Nothing before this point should actually store to disk (or even memory)
     if (fJustCheck)
         return true;
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::Active(Params(), pindex->nHeight) &&
+        !pqshielded::SaveBlockUndo(view, pindex->GetBlockHash(), shielded_undo))
+        return state.Error("Failed to save experimental shielded undo");
+#endif
 
     pindex->nChainMinted = nParentChainMinted + nBlockIssuance;
     setDirtyBlockIndex.insert(pindex);
@@ -3127,6 +3187,10 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     // Check shielded txes limits (no need to check if the block size is already under 750kB)
     if (nBlockSize > MAX_BLOCK_SHIELDED_TXES_SIZE && GetTotalShieldedTxSize(block) > MAX_BLOCK_SHIELDED_TXES_SIZE)
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-shielded-size", false, "shielded size limits failed");
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (std::count_if(block.vtx.begin(), block.vtx.end(), [](const CTransactionRef& tx) { return pqshielded::IsExperiment(*tx); }) > 1)
+        return state.DoS(100, false, REJECT_INVALID, "bad-blk-shielded-experiment-count");
+#endif
 
     // First transaction must be coinbase, the rest must not be
     if (block.vtx.empty() || !block.vtx[0]->IsCoinBase())
@@ -4185,6 +4249,14 @@ bool ReplayBlocks(const CChainParams& params, CCoinsView* view, bool& requiresRe
         const CBlockIndex* tip = best.IsNull() ? nullptr : LookupBlockIndex(best);
         if (!best.IsNull() && !tip) return requireReindex("Unknown chainstate tip");
         if (!registryMatches(tip)) return requireReindex("PQ registry tip or activation does not match chainstate");
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        try {
+            pqshielded::Bytes bytes;
+            if (tip && pqshielded::Active(params, tip->nHeight)) pqshielded::RequirePool(*view);
+            else if (view->GetPQShieldedRecord({'s'}, bytes) || view->GetPQShieldedRecord({'i'}, bytes))
+                return requireReindex("Shielded pool exists before local activation");
+        } catch (const std::exception&) { return requireReindex("Experimental shielded pool is missing or corrupt"); }
+#endif
         if (best.IsNull()) {
             if (evoDb->Exists(EVODB_BEST_BLOCK)) return requireReindex("Empty chainstate with an existing EvoDB tip");
             return true; // Cold start or explicitly rebuilt databases.

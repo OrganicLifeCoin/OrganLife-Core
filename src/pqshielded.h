@@ -6,12 +6,14 @@
 #include <pqtransaction.h>
 #include <pqshieldedstate.h>
 
-// Disposable regtest only. This boundary does not accept or relay transactions.
+// Optional, unaudited disposable-regtest experiment. Never active on public chains.
 namespace pqshielded {
 constexpr uint8_t MODE = 9;
 constexpr size_t MAX_STATEMENT = 4375;
 constexpr size_t MAX_PROOF = 1024 * 1024;
 constexpr size_t MAX_CARRIER = MAX_STATEMENT + MAX_PROOF + 2 * pq::AUTH_SIZE + 21;
+constexpr size_t MAX_TX_SIZE = MAX_CARRIER + 1024;
+constexpr int ACTIVATION_HEIGHT = 200;
 constexpr size_t ENVELOPE_SIZE = 1204;
 constexpr CAmount MAX_AMOUNT = 77777777700000000;
 struct Payload {
@@ -27,6 +29,10 @@ struct PublicStatement {
     std::vector<Digest> nullifiers, commitments;
 };
 bool DecodePublicStatement(const Bytes& bytes, PublicStatement& statement);
+bool IsExperiment(const CTransaction& tx);
+bool Active(const CChainParams& params, int height);
+bool CheckStructure(const CTransaction& tx, const CChainParams& params, std::string& reason);
+CAmount ValueBalance(const CTransaction& tx);
 // Trusted chainstate inputs only. No signature/proof check or mutation here.
 bool FundingCoins(const CCoinsViewCache& view, const CTransaction& tx,
                   const CChainParams& params, int spend_height,

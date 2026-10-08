@@ -14,6 +14,9 @@
 #include "evo/providertx.h"
 #include "policy/fees.h"
 #include "pqtransaction.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 #include "reverse_iterate.h"
 #include "streams.h"
 #include "timedata.h"
@@ -546,6 +549,12 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
     UpdateAncestorsOf(true, newit, setAncestors);
     UpdateEntryForAncestors(newit, setAncestors);
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx)) {
+        assert(!pqShieldedPending);
+        pqShieldedPending = tx.GetHash();
+    }
+#endif
     // Save spent nullifiers
     if (tx.IsShieldedTx()) {
         for (const SpendDescription& sd : tx.sapData->vShieldedSpend) {
@@ -651,6 +660,9 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
     }
 
     removeUncheckedSpecialTx(tx);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx)) pqShieldedPending = nullopt;
+#endif
 
     totalTxSize -= it->GetTxSize();
     cachedInnerUsage -= it->DynamicMemoryUsage();
@@ -753,6 +765,9 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
     }
     RemoveStaged(setAllRemoves, false, MemPoolRemovalReason::REORG);
     removeInvalidPQMN(*pcoins, nMemPoolHeight);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    removeInvalidPQShielded(*pcoins, nMemPoolHeight);
+#endif
 }
 
 void CTxMemPool::removeWithAnchor(const uint256& invalidRoot)
@@ -960,8 +975,39 @@ void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigne
     lastRollingFeeUpdate = GetTime();
     blockSinceLastRollingFeeBump = true;
     if (!mapPQMN.empty()) removeInvalidPQMN(*pcoinsTip, nBlockHeight + 1);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    removeInvalidPQShielded(*pcoinsTip, nBlockHeight + 1);
+#endif
 }
 
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+bool CTxMemPool::CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& coins,
+                               int height, std::string& reason) const
+{
+    LOCK(cs);
+    if (!pqshielded::IsExperiment(tx)) return true;
+    if (pqShieldedPending && *pqShieldedPending != tx.GetHash()) { reason = "shielded-experiment-mempool-full"; return false; }
+    if (!pqshielded::Active(Params(), height)) { reason = "bad-shielded-experiment-not-active"; return false; }
+    if (!HasNoInputsOf(tx)) { reason = "shielded-experiment-unconfirmed-funding"; return false; }
+    std::vector<CTxOut> prevouts;
+    if (!pqshielded::FundingCoins(coins, tx, Params(), height, prevouts, reason)) return false;
+    if (height > pqshielded::ACTIVATION_HEIGHT) pqshielded::RequirePool(coins);
+    pqshielded::Payload payload;
+    pqshielded::RecordChanges changes;
+    if (!pqshielded::DecodePayload(tx, payload)) { reason = "bad-shielded-experiment-carrier"; return false; }
+    return pqshielded::PreparePoolTransition(coins, payload.statement, changes, reason);
+}
+void CTxMemPool::removeInvalidPQShielded(const CCoinsViewCache& coins, int height)
+{
+    LOCK(cs);
+    if (!pqShieldedPending) return;
+    const auto tx = get(*pqShieldedPending);
+    assert(tx);
+    std::string reason;
+    if (!CheckPQShielded(*tx, coins, height, reason)) removeRecursive(*tx, MemPoolRemovalReason::REORG);
+}
+#endif
 
 void CTxMemPool::_clear()
 {
@@ -972,6 +1018,9 @@ void CTxMemPool::_clear()
     mapProTxPubKeyIDs.clear();
     mapPQMN.clear();
     mapPQMNCollateral.clear();
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    pqShieldedPending = nullopt;
+#endif
     totalTxSize = 0;
     cachedInnerUsage = 0;
     lastRollingFeeUpdate = GetTime();
