@@ -1276,7 +1276,11 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const CWallet
         LockIfMyCollateral(ptx);
 
         bool isFromMe = IsFromMe(ptx);
-        if (fExisted || IsMine(ptx) || isFromMe || InvolvesPQ(tx) || (saplingNoteData && !saplingNoteData->empty())) {
+        bool shielded_involves_me = false;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        shielded_involves_me = InvolvesPQShielded(tx);
+#endif
+        if (fExisted || IsMine(ptx) || isFromMe || InvolvesPQ(tx) || shielded_involves_me || (saplingNoteData && !saplingNoteData->empty())) {
 
             /* Check if any keys in the wallet keypool that were supposed to be unused
              * have appeared in a new transaction. If so, remove those keys from the keypool.

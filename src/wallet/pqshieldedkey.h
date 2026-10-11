@@ -5,6 +5,10 @@
 #define ORGANICLIFE_WALLET_PQSHIELDEDKEY_H
 
 #include <wallet/pqkey.h>
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <primitives/transaction.h>
+#include <pqshieldedstate.h>
+#endif
 
 namespace pqshwallet {
 constexpr size_t SECRET_SIZE = 104;
@@ -42,6 +46,16 @@ struct Record {
 };
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+// Ephemeral fully-unlocked snapshot; only encrypted envelopes persist in CWalletTx.
+struct Note {
+    COutPoint outpoint;
+    Recipient recipient{};
+    Secret plaintext;
+    CAmount value{0};
+    pqshielded::Digest commitment{}, nullifier{};
+    Optional<uint32_t> position;
+    bool spent{false}, pending_spend{false};
+};
 uint256 ID(const Recipient& recipient, const uint256& genesis);
 bool Generate(Secret& secret, Recipient& recipient);
 bool Store(const Secret& secret, const Secret& master, const uint256& genesis, bool encrypt, Record& record);

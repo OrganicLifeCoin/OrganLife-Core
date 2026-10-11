@@ -737,6 +737,9 @@ public:
     std::vector<pqshwallet::Recipient> GetPQShieldedReceivers() const;
     bool GetPQShieldedSecret(const pqshwallet::Recipient& recipient, pqshwallet::Secret& secret) const;
     bool LoadPQShieldedReceiver(const uint256& genesis, const uint256& id, const pqshwallet::Record& record);
+    bool FindPQShieldedNotes(const CTransaction& tx, std::vector<pqshwallet::Note>& notes, std::string& reason) const;
+    bool GetPQShieldedNotes(const CCoinsView& view, std::vector<pqshwallet::Note>& notes, std::string& reason) const;
+    bool InvolvesPQShielded(const CTransaction& tx) const;
 #endif
     // Create or retry a pending, controller-local operator recovery key. Public
     // identity is returned only after an exclusive encrypted wallet snapshot.

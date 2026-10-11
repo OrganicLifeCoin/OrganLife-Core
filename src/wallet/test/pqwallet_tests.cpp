@@ -14,6 +14,8 @@
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
 #include <pqshielded.h>
 #include <streams.h>
+#include <wallet/test/pqshielded_fixture.h>
+#include <crypto/common.h>
 #endif
 #include <rpc/server.h>
 #include <script/sign.h>
@@ -87,6 +89,31 @@ void CheckWrongNetworkLoad(CWallet& wallet, const std::string& other_network)
     SelectParams(network);
 }
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+CTransactionRef ShieldedFixtureTransaction()
+{
+    // Authenticated note envelope only; this synthetic callback fixture has no valid proof.
+    CMutableTransaction tx;
+    tx.nVersion = 3; tx.nType = CTransaction::PQ; tx.sapData = nullopt;
+    tx.vin.emplace_back(COutPoint(uint256S("01"), 0));
+    pqshielded::Payload payload;
+    payload.authorizations.resize(1);
+    payload.statement.assign(pqshfixture::DEPOSIT_STATEMENT.begin(), pqshfixture::DEPOSIT_STATEMENT.end());
+    payload.proof = {1};
+    tx.extraPayload = pqshielded::EncodePayload(payload);
+    return MakeTransactionRef(tx);
+}
+
+void LoadShieldedFixtureReceiver(CWallet& wallet)
+{
+    const auto& genesis = Params().GetConsensus().hashGenesisBlock;
+    pqshwallet::Secret secret(pqshfixture::RECEIVER_SECRET.begin(), pqshfixture::RECEIVER_SECRET.end());
+    pqshwallet::Record record;
+    BOOST_REQUIRE(pqshwallet::Store(secret, {}, genesis, false, record));
+    const auto id = pqshwallet::ID(record.recipient, genesis);
+    BOOST_REQUIRE(WalletBatch(wallet.GetDBHandle()).WritePQShieldedReceiver(genesis, id, record));
+    BOOST_REQUIRE(wallet.LoadPQShieldedReceiver(genesis, id, record));
+}
+
 std::vector<unsigned char> ShieldedStatement()
 {
     CDataStream s(SER_NETWORK, 0);
@@ -154,6 +181,233 @@ BOOST_AUTO_TEST_CASE(shielded_receiver_key_records_are_never_ignored)
 }
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+BOOST_AUTO_TEST_CASE(shielded_owned_envelopes_persist_in_existing_wallet_transactions)
+{
+    const auto path = GetDataDir() / "shielded-notes";
+    const auto backup = GetDataDir() / "shielded-notes-backup.dat";
+    const auto tx = ShieldedFixtureTransaction();
+    std::vector<pqshwallet::Note> notes;
+    std::string reason;
+    {
+        DiskWallet original("shielded-notes", WalletDatabase::Create(path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(original.LoadWallet(first_run), DB_LOAD_OK);
+        LoadShieldedFixtureReceiver(original);
+        BOOST_REQUIRE_MESSAGE(original.FindPQShieldedNotes(*tx, notes, reason), reason);
+        BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+        BOOST_CHECK_EQUAL(notes[0].value, 100);
+        BOOST_CHECK(notes[0].plaintext == pqshwallet::Secret(pqshfixture::NOTE.begin(), pqshfixture::NOTE.end()));
+        BOOST_CHECK(notes[0].outpoint == COutPoint(tx->GetHash(), 0));
+        for (size_t i = 0; i < 5; ++i) {
+            BOOST_CHECK_EQUAL(notes[0].commitment[i], ReadLE64(pqshfixture::NOTE_INFO.data() + 8 + i * 8));
+            BOOST_CHECK_EQUAL(notes[0].nullifier[i], ReadLE64(pqshfixture::NOTE_INFO.data() + 48 + i * 8));
+        }
+        original.TransactionAddedToMempool(tx);
+        original.TransactionAddedToMempool(tx);
+        BOOST_REQUIRE_EQUAL(original.mapWallet.size(), 1U);
+        BOOST_REQUIRE(original.BackupWallet(backup.string(), true));
+    }
+    for (const auto& restored_path : {path, backup}) {
+        DiskWallet restored("shielded-notes-restored", WalletDatabase::Create(restored_path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(restored.LoadWallet(first_run), DB_LOAD_OK);
+        BOOST_REQUIRE_EQUAL(restored.mapWallet.size(), 1U);
+        LOCK(cs_main);
+        BOOST_REQUIRE_MESSAGE(restored.GetPQShieldedNotes(*pcoinsTip, notes, reason), reason);
+        BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+        BOOST_CHECK_EQUAL(notes[0].value, 100);
+        BOOST_CHECK(!notes[0].position);
+        BOOST_CHECK(!notes[0].spent);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(shielded_note_inventory_requires_full_unlock)
+{
+    LOCK(cs_main);
+    std::vector<pqshwallet::Note> notes;
+    std::string reason;
+    BOOST_REQUIRE_MESSAGE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason), reason);
+    BOOST_CHECK(notes.empty());
+    EncryptTestWallet(m_wallet);
+    BOOST_CHECK(!m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_CHECK(notes.empty());
+    BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE, true));
+    BOOST_CHECK(!m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE, false));
+    BOOST_REQUIRE_MESSAGE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason), reason);
+    const auto network = Params().NetworkIDString();
+    SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK(!m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    SelectParams(network);
+}
+
+BOOST_AUTO_TEST_CASE(shielded_encrypted_notes_restore_and_replay_after_unlock)
+{
+    const auto path = GetDataDir() / "shielded-encrypted-notes";
+    const auto keys_backup = GetDataDir() / "shielded-note-keys.dat";
+    const auto notes_backup = GetDataDir() / "shielded-note-receipts.dat";
+    const auto tx = ShieldedFixtureTransaction();
+    std::vector<pqshwallet::Note> notes;
+    std::string reason;
+    {
+        DiskWallet original("shielded-encrypted-notes", WalletDatabase::Create(path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(original.LoadWallet(first_run), DB_LOAD_OK);
+        LoadShieldedFixtureReceiver(original);
+        EncryptTestWallet(original);
+        BOOST_REQUIRE(original.BackupWallet(keys_backup.string(), true));
+        original.TransactionAddedToMempool(tx);
+        BOOST_CHECK(original.mapWallet.empty());
+        BOOST_REQUIRE(original.Unlock(PASSPHRASE, true));
+        original.TransactionAddedToMempool(tx);
+        BOOST_CHECK(original.mapWallet.empty());
+        BOOST_REQUIRE(original.Unlock(PASSPHRASE, false));
+        original.TransactionAddedToMempool(tx);
+        BOOST_REQUIRE_EQUAL(original.mapWallet.size(), 1U);
+        CDataStream serialized(SER_DISK, 0);
+        serialized << original.mapWallet.at(tx->GetHash());
+        const std::vector<unsigned char> bytes(serialized.begin(), serialized.end());
+        BOOST_CHECK(std::search(bytes.begin(), bytes.end(), pqshfixture::NOTE.begin(), pqshfixture::NOTE.end()) == bytes.end());
+        BOOST_CHECK(std::search(bytes.begin(), bytes.end(), pqshfixture::RECEIVER_SECRET.begin(), pqshfixture::RECEIVER_SECRET.end()) == bytes.end());
+        BOOST_REQUIRE(original.BackupWallet(notes_backup.string(), true));
+    }
+    for (const auto& restored_path : {path, notes_backup, keys_backup}) {
+        DiskWallet restored("shielded-encrypted-note-restore", WalletDatabase::Create(restored_path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(restored.LoadWallet(first_run), DB_LOAD_OK);
+        LOCK2(cs_main, restored.cs_wallet);
+        BOOST_CHECK(!restored.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+        BOOST_CHECK(notes.empty());
+        BOOST_REQUIRE(restored.Unlock(PASSPHRASE, true));
+        BOOST_CHECK(!restored.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+        BOOST_REQUIRE(restored.Unlock(PASSPHRASE, false));
+        BOOST_REQUIRE(restored.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+        if (restored_path == keys_backup) {
+            BOOST_CHECK(notes.empty());
+            BOOST_REQUIRE(restored.AddToWalletIfInvolvingMe(tx, {}, true));
+        }
+        BOOST_REQUIRE(restored.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+        BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+        BOOST_CHECK(notes[0].plaintext == pqshwallet::Secret(pqshfixture::NOTE.begin(), pqshfixture::NOTE.end()));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(shielded_note_recovery_ignores_unowned_or_tampered_envelopes)
+{
+    const auto tx = ShieldedFixtureTransaction();
+    std::vector<pqshwallet::Note> notes;
+    std::string reason;
+    pqshwallet::Recipient unrelated;
+    BOOST_REQUIRE(m_wallet.GeneratePQShieldedReceiver(unrelated, reason));
+    BOOST_REQUIRE(m_wallet.FindPQShieldedNotes(*tx, notes, reason));
+    BOOST_CHECK(notes.empty());
+    m_wallet.TransactionAddedToMempool(tx);
+    BOOST_CHECK(m_wallet.mapWallet.empty());
+    LoadShieldedFixtureReceiver(m_wallet);
+    BOOST_REQUIRE(m_wallet.FindPQShieldedNotes(*tx, notes, reason));
+    BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+    auto damaged = CMutableTransaction(*tx);
+    pqshielded::Payload payload;
+    BOOST_REQUIRE(pqshielded::DecodePayload(*tx, payload));
+    payload.statement.back() ^= 1;
+    damaged.extraPayload = pqshielded::EncodePayload(payload);
+    BOOST_REQUIRE(m_wallet.FindPQShieldedNotes(CTransaction(damaged), notes, reason));
+    BOOST_CHECK(notes.empty());
+    m_wallet.TransactionAddedToMempool(MakeTransactionRef(damaged));
+    BOOST_CHECK(m_wallet.mapWallet.empty());
+    damaged.extraPayload = std::vector<unsigned char>{1, pqshielded::MODE};
+    BOOST_CHECK(!m_wallet.FindPQShieldedNotes(CTransaction(damaged), notes, reason));
+    BOOST_CHECK(notes.empty());
+}
+
+BOOST_AUTO_TEST_CASE(shielded_note_inventory_tracks_active_chain_pending_spends_and_rollback)
+{
+    LOCK2(cs_main, m_wallet.cs_wallet);
+    LoadShieldedFixtureReceiver(m_wallet);
+    const auto tx = ShieldedFixtureTransaction();
+    m_wallet.TransactionAddedToMempool(tx);
+    std::vector<pqshwallet::Note> notes;
+    std::string reason;
+    BOOST_REQUIRE(m_wallet.FindPQShieldedNotes(*tx, notes, reason));
+    const auto note = notes[0];
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo deposit_undo;
+    pqshielded::Payload payload;
+    BOOST_REQUIRE(pqshielded::DecodePayload(*tx, payload));
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(*pcoinsTip, payload.statement, changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(*pcoinsTip, changes, deposit_undo));
+    const auto* tip = chainActive.Tip();
+    BOOST_REQUIRE(tip);
+    m_wallet.SetLastBlockProcessed(tip);
+    // Cached confirmation depth must never substitute for active-chain membership.
+    BOOST_REQUIRE(m_wallet.AddToWalletIfInvolvingMe(tx,
+        {CWalletTx::CONFIRMED, tip->nHeight, uint256S("dead"), 0}, true));
+    BOOST_REQUIRE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+    BOOST_CHECK(!notes[0].position);
+    BOOST_REQUIRE(m_wallet.AddToWalletIfInvolvingMe(tx,
+        {CWalletTx::CONFIRMED, tip->nHeight, tip->GetBlockHash(), 0}, true));
+    BOOST_REQUIRE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_REQUIRE(notes[0].position);
+    BOOST_CHECK_EQUAL(*notes[0].position, 0U);
+    auto competing = CMutableTransaction(*tx);
+    payload.proof = {2};
+    competing.extraPayload = pqshielded::EncodePayload(payload);
+    m_wallet.TransactionAddedToMempool(MakeTransactionRef(competing));
+    BOOST_REQUIRE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+    BOOST_CHECK(notes[0].outpoint == COutPoint(tx->GetHash(), 0));
+
+    // Public synthetic withdrawal: tests trusted notification/pool mechanics, not proofs.
+    CDataStream statement(SER_NETWORK, 0);
+    statement.write(reinterpret_cast<const char*>(payload.statement.data()), 44);
+    statement << uint8_t{2} << uint8_t{1} << uint8_t{0};
+    const auto pool = pqshielded::RequirePool(*pcoinsTip);
+    statement << pool.frontier.Root() << pool.frontier.Count();
+    statement << uint64_t{0} << uint64_t{99} << uint64_t{1} << note.nullifier;
+    statement << uint32_t{8} << uint32_t{0} << uint32_t{0};
+    pqshielded::Payload spend_payload;
+    spend_payload.statement.assign(statement.begin(), statement.end());
+    spend_payload.proof = {1};
+    CMutableTransaction spend;
+    spend.nVersion = 3; spend.nType = CTransaction::PQ; spend.sapData = nullopt;
+    pq::KeyID destination{};
+    spend.vout.emplace_back(99, pq::GetScript(destination));
+    spend.extraPayload = pqshielded::EncodePayload(spend_payload);
+    const auto spender = MakeTransactionRef(spend);
+    EncryptTestWallet(m_wallet);
+    TestMemPoolEntryHelper entry;
+    BOOST_REQUIRE(mempool.addUnchecked(spender->GetHash(), entry.Fee(1).FromTx(*spender)));
+    m_wallet.TransactionAddedToMempool(spender);
+    BOOST_CHECK_EQUAL(m_wallet.mapWallet.count(spender->GetHash()), 0U);
+    BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE));
+    BOOST_REQUIRE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_CHECK(notes[0].pending_spend);
+    BOOST_CHECK(!notes[0].spent);
+    m_wallet.TransactionAddedToMempool(spender);
+    BOOST_CHECK_EQUAL(m_wallet.mapWallet.count(spender->GetHash()), 1U);
+    mempool.removeRecursive(*spender, MemPoolRemovalReason::REORG);
+    BOOST_REQUIRE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_CHECK(!notes[0].pending_spend);
+
+    pqshielded::RecordUndo spend_undo;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(*pcoinsTip, spend_payload.statement, changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(*pcoinsTip, changes, spend_undo));
+    BOOST_REQUIRE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_CHECK(notes[0].spent);
+    BOOST_REQUIRE(pqshielded::RestoreChanges(*pcoinsTip, spend_undo));
+    BOOST_REQUIRE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_CHECK(!notes[0].spent);
+    BOOST_REQUIRE(pqshielded::RestoreChanges(*pcoinsTip, deposit_undo));
+    BOOST_CHECK(!m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_CHECK(notes.empty());
+    BOOST_REQUIRE(m_wallet.AddToWalletIfInvolvingMe(tx, {}, true));
+    BOOST_REQUIRE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+    BOOST_CHECK(!notes[0].position);
+    BOOST_CHECK(!notes[0].spent);
+}
+
 BOOST_AUTO_TEST_CASE(shielded_receiver_plain_restart_and_backup_restore)
 {
     const auto path = GetDataDir() / "shielded-receiver-plain";

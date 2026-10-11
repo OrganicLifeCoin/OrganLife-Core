@@ -571,6 +571,7 @@ public:
     bool HasNoInputsOf(const CTransaction& tx) const;
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     bool CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& coins, int height, std::string& reason) const;
+    CTransactionRef GetPQShieldedPending() const;
 #endif
 
     /** Affect CreateNewBlock prioritisation of transactions */

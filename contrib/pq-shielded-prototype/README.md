@@ -180,9 +180,9 @@ python3 test/functional/feature_pq_shielded_lifecycle.py \
 Its witnesses and zero-filled recovery envelopes are public test data, not usable
 private wallet notes. The command `export-lifecycle-statement` takes an action
 (`deposit`, `transfer` or `withdraw`) and a new output filename. These fixtures
-leave 9 base units in the pool, not 9 OLC. Wallet note persistence/recovery,
-scanning, familiar UI, resource qualification and qualified crypto review remain
-unfinished. Public activation stays gated.
+leave 9 base units in the pool, not 9 OLC. Real private-note wallet spending,
+end-to-end restored-wallet rescans, familiar UI, resource qualification and
+qualified crypto review remain unfinished. Public activation stays gated.
 
 ## Native state foundation
 
@@ -258,9 +258,33 @@ Restart, backup restore and passphrase changes have native wallet tests.
 The C recovery interface returns a note only after checking its authenticated
 envelope, exact output index, owner lock and commitment. It does not verify a
 proof, chain membership, confirmations or whether the note has been spent.
-Do not credit a balance or authorize a spend from recovery alone. Receiver
-storage is not wallet scanning, durable note storage or restored-wallet spending.
+Do not credit a balance or authorize a spend from recovery alone. The internal
+note-info interface checks canonical ownership before deriving value, commitment
+and nullifier; its result is confidential wallet data, not an address export.
 There is no receiver RPC, address export, GUI control or private wallet prover.
+
+### Experimental wallet note inventory
+
+Native wallet notifications and rescans can recognize owned recovery envelopes
+and persist their transactions through the existing wallet database and backups.
+The encrypted envelope is the durable note record. Private note bytes are
+recovered on demand with the protected receiver, using secure memory; no extra
+plaintext value, randomness or nullifier index is written. Locked or staking-only
+encrypted wallets cannot scan or read this inventory. Unlock fully and rescan to
+recover receipts missed while locked, including from a keys-only backup.
+
+Internal snapshots check commitment positions and spent nullifiers against the
+current trusted public pool. Confirmed notes also require an active-chain wallet
+transaction; competing transaction IDs cannot double-count one commitment.
+Pending spend reservations use the existing experimental mempool slot, including
+spends notified while locked. Pool rollback therefore does not leave a separate
+private spend journal stale. Corrupt public markers or positions fail closed.
+
+Native tests cover authentic recovery envelopes, restart, plain/encrypted backup
+restoration, unlock/replay, competing receipts and synthetic pool/pending/rollback
+mechanics. Their public-fake wallet fixture has no valid payment proof. This is
+not end-to-end chain-rescan qualification or a restored-wallet spending test.
+There is still no usable shielded wallet balance, address or Send/Receive UI.
 
 Normal builds of this branch reject experimental receiver key records instead
 of silently ignoring them. Do not open these disposable wallets with older
@@ -288,8 +312,8 @@ they do not establish wallet recovery. The VM also copies secret witnesses, so t
 key storage.
 
 Node integration requires an independently reviewed protocol and resource budget.
-Wallet note storage, scanning, restored-wallet spending, address formats and
-public network qualification require separate work.
+End-to-end wallet rescans and restored-wallet spending, private proving, address
+formats, familiar UI and public network qualification require separate work.
 Mac ARM64 and Linux x86-64 tests do not replace Linux ARM64 tests.
 There is no client-ready or value-bearing release from this experiment.
 

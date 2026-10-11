@@ -7,6 +7,7 @@ pub const MAX_STATEMENT_BYTES: usize = 119 + 4 * 40 + 4096;
 pub const RECEIVER_SECRET_BYTES: usize = crate::recovery::SECRET_BYTES;
 pub const RECEIVER_BYTES: usize = crate::recovery::RECIPIENT_BYTES;
 pub const NOTE_BYTES: usize = crate::recovery::NOTE_BYTES;
+pub const NOTE_INFO_BYTES: usize = crate::recovery::NOTE_INFO_BYTES;
 
 /// Generate a recoverable receiver secret and its fixed public tuple.
 ///
@@ -118,6 +119,47 @@ pub unsafe extern "C" fn olc_pqsh_recover_output(
     };
     // Caller guarantees a valid writable output buffer.
     unsafe { std::ptr::copy_nonoverlapping(note_bytes.as_ptr(), note, NOTE_BYTES) };
+    1
+}
+
+/// Derive confidential wallet metadata from a canonical note owned by the receiver.
+///
+/// # Safety
+/// All pointers must reference valid buffers of the declared exact lengths for
+/// the duration of the call. The buffers must not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_note_info(
+    secret: *const u8,
+    secret_len: usize,
+    note: *const u8,
+    note_len: usize,
+    info: *mut u8,
+    info_len: usize,
+) -> i32 {
+    if secret.is_null()
+        || note.is_null()
+        || info.is_null()
+        || secret_len != RECEIVER_SECRET_BYTES
+        || note_len != NOTE_BYTES
+        || info_len != NOTE_INFO_BYTES
+    {
+        return 0;
+    }
+    let result = std::panic::catch_unwind(|| {
+        // Caller guarantees readable exact-width input buffers.
+        let secret_bytes = unsafe { std::slice::from_raw_parts(secret, secret_len) };
+        let note_bytes = unsafe { std::slice::from_raw_parts(note, note_len) };
+        let secret_copy =
+            zeroize::Zeroizing::new(<[u8; RECEIVER_SECRET_BYTES]>::try_from(secret_bytes).ok()?);
+        let note_copy = zeroize::Zeroizing::new(<[u8; NOTE_BYTES]>::try_from(note_bytes).ok()?);
+        let receiver = crate::recovery::Receiver::from_secret_bytes(&secret_copy[..]).ok()?;
+        crate::recovery::note_info(&receiver, &note_copy[..]).ok()
+    });
+    let Ok(Some(info_bytes)) = result else {
+        return 0;
+    };
+    // Caller guarantees a valid, writable, non-overlapping output buffer.
+    unsafe { std::ptr::copy_nonoverlapping(info_bytes.as_ptr(), info, NOTE_INFO_BYTES) };
     1
 }
 
@@ -343,7 +385,7 @@ pub unsafe extern "C" fn olc_pqsh_tree_hash(
 mod tests {
     use super::*;
     use crate::payment::{public_lifecycle_fixtures, public_payment_fixture, Note, MAX_MONEY};
-    use crate::recovery::{encode_recovered_note, seal, Receiver};
+    use crate::recovery::{encode_recovered_note, recover, seal, Receiver};
     use triton_vm::prelude::BFieldElement;
 
     #[test]
@@ -701,6 +743,244 @@ mod tests {
         recovered.fill(0x44);
         assert_eq!(call(&secret, &mut recovered), 0);
         assert_eq!(recovered, [0x44; NOTE_BYTES]);
+    }
+
+    #[test]
+    fn note_info_reports_only_a_canonical_owned_recovered_note() {
+        let receiver = Receiver::generate();
+        let recipient = receiver.recipient();
+        let note = Note {
+            value: 100,
+            randomness: Digest::new([BFieldElement::new(42); 5]),
+            owner_lock: recipient.owner_lock,
+        };
+        let secret = receiver.secret_bytes();
+        let envelope = seal(&note, &recipient, b"note-info-test", 0).unwrap();
+        let recovered = recover(
+            &receiver,
+            note.commitment(),
+            &envelope,
+            b"note-info-test",
+            0,
+        )
+        .unwrap();
+        let expected_note = encode_recovered_note(&recovered);
+        let mut info = [0xa7; 88];
+
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    secret.as_ptr(),
+                    secret.len(),
+                    expected_note.as_ptr(),
+                    expected_note.len(),
+                    info.as_mut_ptr(),
+                    info.len(),
+                )
+            },
+            1
+        );
+        let mut expected_info = [0; 88];
+        expected_info[..8].copy_from_slice(&note.value.to_le_bytes());
+        for (i, word) in note.commitment().values().iter().enumerate() {
+            expected_info[8 + i * 8..16 + i * 8].copy_from_slice(&word.value().to_le_bytes());
+        }
+        let owner_secret = Digest::new(std::array::from_fn(|i| {
+            BFieldElement::new(u64::from_le_bytes(
+                secret[i * 8..(i + 1) * 8].try_into().unwrap(),
+            ))
+        }));
+        for (i, word) in note.nullifier(owner_secret).values().iter().enumerate() {
+            expected_info[48 + i * 8..56 + i * 8].copy_from_slice(&word.value().to_le_bytes());
+        }
+        assert_eq!(info, expected_info);
+
+        let max_note = Note {
+            value: MAX_MONEY,
+            ..note.clone()
+        };
+        let max_bytes = encode_recovered_note(&max_note);
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    secret.as_ptr(),
+                    secret.len(),
+                    max_bytes.as_ptr(),
+                    max_bytes.len(),
+                    info.as_mut_ptr(),
+                    info.len(),
+                )
+            },
+            1
+        );
+
+        let wrong_receiver = Receiver::generate();
+        let wrong_secret = wrong_receiver.secret_bytes();
+        info.fill(0xa7);
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    wrong_secret.as_ptr(),
+                    wrong_secret.len(),
+                    expected_note.as_ptr(),
+                    expected_note.len(),
+                    info.as_mut_ptr(),
+                    info.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(info, [0xa7; 88]);
+
+        for value in [0, MAX_MONEY + 1, u64::MAX] {
+            let mut malformed = *expected_note;
+            malformed[..8].copy_from_slice(&value.to_le_bytes());
+            info.fill(0xa7);
+            assert_eq!(
+                unsafe {
+                    olc_pqsh_note_info(
+                        secret.as_ptr(),
+                        secret.len(),
+                        malformed.as_ptr(),
+                        malformed.len(),
+                        info.as_mut_ptr(),
+                        info.len(),
+                    )
+                },
+                0
+            );
+            assert_eq!(info, [0xa7; 88]);
+        }
+
+        for offset in [8, 48] {
+            let mut malformed = *expected_note;
+            malformed[offset..offset + 8].copy_from_slice(&BFieldElement::P.to_le_bytes());
+            info.fill(0xa7);
+            assert_eq!(
+                unsafe {
+                    olc_pqsh_note_info(
+                        secret.as_ptr(),
+                        secret.len(),
+                        malformed.as_ptr(),
+                        malformed.len(),
+                        info.as_mut_ptr(),
+                        info.len(),
+                    )
+                },
+                0
+            );
+            assert_eq!(info, [0xa7; 88]);
+        }
+
+        for (secret_len, note_len, info_len) in [
+            (secret.len() - 1, expected_note.len(), info.len()),
+            (secret.len(), expected_note.len() - 1, info.len()),
+            (secret.len(), expected_note.len(), info.len() - 1),
+        ] {
+            info.fill(0xa7);
+            assert_eq!(
+                unsafe {
+                    olc_pqsh_note_info(
+                        secret.as_ptr(),
+                        secret_len,
+                        expected_note.as_ptr(),
+                        note_len,
+                        info.as_mut_ptr(),
+                        info_len,
+                    )
+                },
+                0
+            );
+            assert_eq!(info, [0xa7; 88]);
+        }
+
+        let secret_plus_one = [0_u8; RECEIVER_SECRET_BYTES + 1];
+        let note_plus_one = [0_u8; NOTE_BYTES + 1];
+        let mut info_plus_one = [0xa7; NOTE_INFO_BYTES + 1];
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    secret_plus_one.as_ptr(),
+                    secret_plus_one.len(),
+                    expected_note.as_ptr(),
+                    expected_note.len(),
+                    info.as_mut_ptr(),
+                    info.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(info, [0xa7; 88]);
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    secret.as_ptr(),
+                    secret.len(),
+                    note_plus_one.as_ptr(),
+                    note_plus_one.len(),
+                    info.as_mut_ptr(),
+                    info.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(info, [0xa7; 88]);
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    secret.as_ptr(),
+                    secret.len(),
+                    expected_note.as_ptr(),
+                    expected_note.len(),
+                    info_plus_one.as_mut_ptr(),
+                    info_plus_one.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(info_plus_one, [0xa7; NOTE_INFO_BYTES + 1]);
+
+        info.fill(0xa7);
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    std::ptr::null(),
+                    secret.len(),
+                    expected_note.as_ptr(),
+                    expected_note.len(),
+                    info.as_mut_ptr(),
+                    info.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    secret.as_ptr(),
+                    secret.len(),
+                    std::ptr::null(),
+                    expected_note.len(),
+                    info.as_mut_ptr(),
+                    info.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_note_info(
+                    secret.as_ptr(),
+                    secret.len(),
+                    expected_note.as_ptr(),
+                    expected_note.len(),
+                    std::ptr::null_mut(),
+                    info.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(info, [0xa7; 88]);
     }
 
     #[test]

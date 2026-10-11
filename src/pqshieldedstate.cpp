@@ -129,6 +129,28 @@ PoolState RequirePool(const CCoinsView& view)
         throw std::ios_base::failure("missing active shielded pool; reindex required");
     return LoadPool(view);
 }
+NoteState LookupNote(const CCoinsView& view, const Digest& commitment, const Digest& nullifier)
+{
+    if (!Canonical(commitment) || !Canonical(nullifier))
+        throw std::ios_base::failure("noncanonical shielded note identifier");
+    const auto pool = LoadPool(view);
+    NoteState state;
+    const auto position = Read(view, DigestKey('c', commitment));
+    if (position) {
+        CDataStream s(*position, SER_DISK, 0);
+        uint32_t index; s >> index;
+        if (!s.empty() || index >= pool.frontier.Count())
+            throw std::ios_base::failure("invalid shielded commitment position");
+        state.position = index;
+    }
+    const auto marker = Read(view, DigestKey('n', nullifier));
+    if (marker) {
+        if (*marker != Bytes{1} || !state.position)
+            throw std::ios_base::failure("invalid shielded note nullifier marker");
+        state.spent = true;
+    }
+    return state;
+}
 bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo)
 {
     if (!Active(params, height)) return true;

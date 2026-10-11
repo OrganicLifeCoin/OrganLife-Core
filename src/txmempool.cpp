@@ -998,6 +998,11 @@ bool CTxMemPool::CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& 
     if (!pqshielded::DecodePayload(tx, payload)) { reason = "bad-shielded-experiment-carrier"; return false; }
     return pqshielded::PreparePoolTransition(coins, payload.statement, changes, reason);
 }
+CTransactionRef CTxMemPool::GetPQShieldedPending() const
+{
+    LOCK(cs);
+    return pqShieldedPending ? get(*pqShieldedPending) : nullptr;
+}
 void CTxMemPool::removeInvalidPQShielded(const CCoinsViewCache& coins, int height)
 {
     LOCK(cs);

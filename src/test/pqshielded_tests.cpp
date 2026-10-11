@@ -76,6 +76,49 @@ pqshielded::Bytes PoolStatement(const pqshielded::PoolState& pool, uint8_t actio
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqshielded_tests, ShieldedSetup)
+BOOST_AUTO_TEST_CASE(owned_note_public_state_tracks_undo_and_rejects_corruption)
+{
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    const auto statement = PoolStatement({}, 0, 101, 0, 1, 0, 1);
+    pqshielded::PublicStatement public_data;
+    BOOST_REQUIRE(pqshielded::DecodePublicStatement(statement, public_data));
+    const auto commitment = public_data.commitments[0];
+    pqshielded::Digest nullifier; nullifier.fill(3);
+    BOOST_CHECK(!pqshielded::LookupNote(view, commitment, nullifier).position);
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo deposit_undo;
+    std::string reason;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, statement, changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, deposit_undo));
+    auto state = pqshielded::LookupNote(view, commitment, nullifier);
+    BOOST_REQUIRE(state.position);
+    BOOST_CHECK_EQUAL(*state.position, 0U);
+    BOOST_CHECK(!state.spent);
+    CDataStream nkey(SER_DISK, 0), ckey(SER_DISK, 0);
+    nkey << uint8_t{'n'} << nullifier;
+    ckey << uint8_t{'c'} << commitment;
+    const pqshielded::Bytes nk(nkey.begin(), nkey.end()), ck(ckey.begin(), ckey.end());
+    pqshielded::RecordUndo spend_undo;
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, {{nk, pqshielded::Bytes{1}}}, spend_undo));
+    BOOST_CHECK(pqshielded::LookupNote(view, commitment, nullifier).spent);
+    BOOST_REQUIRE(pqshielded::RestoreChanges(view, spend_undo));
+    BOOST_CHECK(!pqshielded::LookupNote(view, commitment, nullifier).spent);
+    view.SetPQShieldedRecord(nk, pqshielded::Bytes{2});
+    BOOST_CHECK_THROW(pqshielded::LookupNote(view, commitment, nullifier), std::ios_base::failure);
+    view.SetPQShieldedRecord(nk, nullopt);
+    for (const auto& bad : {pqshielded::Bytes{0,0,0}, pqshielded::Bytes{1,0,0,0}, pqshielded::Bytes{0,0,0,0,0}}) {
+        view.SetPQShieldedRecord(ck, bad);
+        BOOST_CHECK_THROW(pqshielded::LookupNote(view, commitment, nullifier), std::ios_base::failure);
+    }
+    view.SetPQShieldedRecord(ck, pqshielded::Bytes{0,0,0,0});
+    BOOST_REQUIRE(pqshielded::RestoreChanges(view, deposit_undo));
+    state = pqshielded::LookupNote(view, commitment, nullifier);
+    BOOST_CHECK(!state.position);
+    BOOST_CHECK(!state.spent);
+    view.SetPQShieldedRecord(nk, pqshielded::Bytes{1});
+    BOOST_CHECK_THROW(pqshielded::LookupNote(view, commitment, nullifier), std::ios_base::failure);
+}
 BOOST_AUTO_TEST_CASE(local_activation_structure_and_fee_accounting)
 {
     std::string reason;

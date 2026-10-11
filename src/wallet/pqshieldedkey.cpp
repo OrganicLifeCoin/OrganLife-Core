@@ -9,6 +9,9 @@
 #include <olc_pqsh_experiment.h>
 #include <sodium.h>
 #include <algorithm>
+#include <crypto/common.h>
+#include <pqshielded.h>
+#include <validation.h>
 
 namespace pqshwallet {
 static_assert(SECRET_SIZE == OLC_PQSH_RECEIVER_SECRET_BYTES && RECIPIENT_SIZE == OLC_PQSH_RECEIVER_BYTES,
@@ -164,5 +167,131 @@ bool CWallet::LoadPQShieldedReceiver(const uint256& genesis, const uint256& id, 
         (record.version == 1 && !SetCrypted())) return false;
     m_pq_shielded_receivers.emplace(id, record);
     return true;
+}
+
+bool CWallet::FindPQShieldedNotes(const CTransaction& tx, std::vector<pqshwallet::Note>& notes, std::string& reason) const
+{
+    notes.clear(); reason.clear();
+    LOCK2(cs_wallet, cs_KeyStore);
+    const auto fail = [&](const char* message) { reason = message; return false; };
+    if (Params().NetworkIDString() != CBaseChainParams::REGTEST)
+        return fail("Shielded note recovery is experimental and regtest-only");
+    if (IsCrypted() && (IsLocked() || fWalletUnlockStaking))
+        return fail("Shielded note recovery requires full wallet unlock; rescan after unlocking");
+    if (!pqshielded::IsExperiment(tx)) return true;
+    pqshielded::Payload payload;
+    pqshielded::PublicStatement statement;
+    if (!pqshielded::DecodePayload(tx, payload) || !pqshielded::DecodePublicStatement(payload.statement, statement))
+        return fail("Invalid shielded note transaction");
+    std::vector<pqshwallet::Note> recovered;
+    std::set<uint32_t> outputs;
+    const auto& genesis = Params().GetConsensus().hashGenesisBlock;
+    for (const auto& entry : m_pq_shielded_receivers) {
+        pqshwallet::Secret secret;
+        if (entry.second.version != (IsCrypted() ? 1 : 0) ||
+            !pqshwallet::Read(entry.second, vMasterKey, genesis, secret))
+            return fail("Could not read shielded receiver");
+        for (uint32_t i = 0; i < statement.commitments.size(); ++i) {
+            pqshwallet::Note note;
+            note.plaintext.resize(OLC_PQSH_NOTE_BYTES);
+            if (olc_pqsh_recover_output(secret.data(), secret.size(), payload.statement.data(), payload.statement.size(),
+                                      i, note.plaintext.data(), note.plaintext.size()) != 1) continue;
+            pqshwallet::Secret info(OLC_PQSH_NOTE_INFO_BYTES);
+            if (olc_pqsh_note_info(secret.data(), secret.size(), note.plaintext.data(), note.plaintext.size(),
+                                 info.data(), info.size()) != 1 || !outputs.insert(i).second)
+                return fail("Invalid owned shielded note");
+            note.outpoint = COutPoint(tx.GetHash(), i);
+            note.recipient = entry.second.recipient;
+            const auto value = ReadLE64(info.data());
+            if (!value || value > uint64_t(pqshielded::MAX_AMOUNT)) return fail("Invalid shielded note value");
+            note.value = value;
+            for (size_t j = 0; j < 5; ++j) {
+                note.commitment[j] = ReadLE64(info.data() + 8 + j * 8);
+                note.nullifier[j] = ReadLE64(info.data() + 48 + j * 8);
+            }
+            if (note.commitment != statement.commitments[i]) return fail("Shielded note commitment mismatch");
+            recovered.push_back(std::move(note));
+        }
+    }
+    notes = std::move(recovered);
+    return true;
+}
+
+bool CWallet::GetPQShieldedNotes(const CCoinsView& view, std::vector<pqshwallet::Note>& notes, std::string& reason) const
+{
+    AssertLockHeld(cs_main);
+    LOCK2(cs_wallet, cs_KeyStore);
+    notes.clear(); reason.clear();
+    // Check the unlock gate even when the wallet has no transactions.
+    std::vector<pqshwallet::Note> recovered;
+    if (!FindPQShieldedNotes(CTransaction{}, recovered, reason)) return false;
+    try {
+        if (pqshielded::Active(Params(), chainActive.Height())) pqshielded::RequirePool(view);
+        std::set<pqshielded::Digest> pending_nullifiers;
+        if (const auto pending = mempool.GetPQShieldedPending()) {
+            pqshielded::Payload payload;
+            pqshielded::PublicStatement statement;
+            if (!pqshielded::DecodePayload(*pending, payload) || !pqshielded::DecodePublicStatement(payload.statement, statement))
+                throw std::ios_base::failure("invalid pending shielded transaction");
+            pending_nullifiers.insert(statement.nullifiers.begin(), statement.nullifiers.end());
+        }
+        std::vector<pqshwallet::Note> result;
+        std::map<pqshielded::Digest, size_t> commitments;
+        for (const auto& entry : mapWallet) {
+            const auto& wtx = entry.second;
+            if (!pqshielded::IsExperiment(*wtx.tx) || wtx.isAbandoned() || wtx.isConflicted()) continue;
+            if (!FindPQShieldedNotes(*wtx.tx, recovered, reason)) return false;
+            const auto* block = LookupBlockIndex(wtx.m_confirm.hashBlock);
+            const bool confirmed = wtx.isConfirmed() && block && chainActive.Contains(block) &&
+                                   block->nHeight == wtx.m_confirm.block_height;
+            for (auto& note : recovered) {
+                const auto state = pqshielded::LookupNote(view, note.commitment, note.nullifier);
+                if (confirmed && !state.position)
+                    throw std::ios_base::failure("confirmed shielded note missing from public pool");
+                // A competing proof may carry the same note under another txid.
+                // Pool membership alone cannot confirm that competing transaction.
+                note.position = confirmed ? state.position : nullopt;
+                note.spent = state.spent;
+                note.pending_spend = pending_nullifiers.count(note.nullifier) != 0;
+                const auto old = commitments.find(note.commitment);
+                if (old != commitments.end()) {
+                    auto& previous = result[old->second];
+                    if (previous.position && note.position)
+                        throw std::ios_base::failure("duplicate confirmed shielded note");
+                    if (!previous.position && note.position) previous = std::move(note);
+                } else {
+                    commitments.emplace(note.commitment, result.size());
+                    result.push_back(std::move(note));
+                }
+            }
+        }
+        notes = std::move(result);
+        return true;
+    } catch (const std::exception& e) {
+        reason = e.what();
+        return false;
+    }
+}
+
+bool CWallet::InvolvesPQShielded(const CTransaction& tx) const
+{
+    if (!pqshielded::IsExperiment(tx)) return false;
+    LOCK2(cs_wallet, cs_KeyStore);
+    if (m_pq_shielded_receivers.empty()) return false;
+    std::vector<pqshwallet::Note> notes;
+    std::string reason;
+    if (!FindPQShieldedNotes(tx, notes, reason)) return false;
+    if (!notes.empty()) return true;
+    pqshielded::Payload payload;
+    pqshielded::PublicStatement statement;
+    if (!pqshielded::DecodePayload(tx, payload) || !pqshielded::DecodePublicStatement(payload.statement, statement)) return false;
+    if (statement.nullifiers.empty()) return false;
+    for (const auto& entry : mapWallet) {
+        if (!pqshielded::IsExperiment(*entry.second.tx)) continue;
+        if (!FindPQShieldedNotes(*entry.second.tx, notes, reason)) return false;
+        for (const auto& note : notes)
+            if (std::find(statement.nullifiers.begin(), statement.nullifiers.end(), note.nullifier) != statement.nullifiers.end()) return true;
+    }
+    return false;
 }
 #endif

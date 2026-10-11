@@ -11,6 +11,7 @@
 #define OLC_PQSH_RECEIVER_SECRET_BYTES 104u
 #define OLC_PQSH_RECEIVER_BYTES 1224u
 #define OLC_PQSH_NOTE_BYTES 88u
+#define OLC_PQSH_NOTE_INFO_BYTES 88u
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,6 +42,17 @@ int32_t olc_pqsh_receiver_public(const uint8_t* secret, size_t secret_len,
 int32_t olc_pqsh_recover_output(const uint8_t* secret, size_t secret_len,
                                 const uint8_t* statement, size_t statement_len,
                                 uint32_t index, uint8_t* note, size_t note_len);
+
+// Derive confidential wallet metadata for a canonical note owned by secret.
+// Note bytes are value (LE u64), randomness (5 LE u64 field words), then
+// owner_lock (5 LE u64 field words). Info bytes are value (LE u64), commitment
+// (5 LE u64 field words), then nullifier (5 LE u64 field words). This does not
+// prove payment validity or authorize spending. Exact fixed lengths are required;
+// pointers must reference valid non-overlapping buffers. Failure leaves info
+// unchanged. Null pointers and panics return 0.
+int32_t olc_pqsh_note_info(const uint8_t* secret, size_t secret_len,
+                           const uint8_t* note, size_t note_len,
+                           uint8_t* info, size_t info_len);
 
 #ifdef __cplusplus
 }

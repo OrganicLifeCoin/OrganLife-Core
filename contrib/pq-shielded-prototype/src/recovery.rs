@@ -17,6 +17,7 @@ pub const ENVELOPE_BYTES: usize = 1204;
 pub const SECRET_BYTES: usize = 104;
 pub const RECIPIENT_BYTES: usize = 1224;
 pub const NOTE_BYTES: usize = 88;
+pub const NOTE_INFO_BYTES: usize = 88;
 const OWNER_SECRET_BYTES: usize = 40;
 const KEM_BYTES: usize = 1088;
 const NONCE_BYTES: usize = 12;
@@ -133,6 +134,33 @@ pub fn encode_recovered_note(note: &Note) -> Zeroizing<[u8; NOTE_BYTES]> {
     let mut bytes = Zeroizing::new([0; NOTE_BYTES]);
     bytes.copy_from_slice(&encoded);
     bytes
+}
+
+/// Return confidential wallet metadata for a canonical note owned by this receiver.
+/// The output is value followed by the five-word commitment and nullifier.
+pub fn note_info(
+    receiver: &Receiver,
+    bytes: &[u8],
+) -> Result<Zeroizing<[u8; NOTE_INFO_BYTES]>, &'static str> {
+    let note = decode_note(bytes)?;
+    if note.owner_lock != owner_lock(receiver.owner_secret()) {
+        return Err("recovered note is not owned by receiver");
+    }
+
+    let mut info = Zeroizing::new([0_u8; NOTE_INFO_BYTES]);
+    info[..8].copy_from_slice(&note.value.to_le_bytes());
+    for (i, word) in note.commitment().values().iter().enumerate() {
+        info[8 + i * 8..16 + i * 8].copy_from_slice(&word.value().to_le_bytes());
+    }
+    for (i, word) in note
+        .nullifier(receiver.owner_secret())
+        .values()
+        .iter()
+        .enumerate()
+    {
+        info[48 + i * 8..56 + i * 8].copy_from_slice(&word.value().to_le_bytes());
+    }
+    Ok(info)
 }
 
 fn decode_note(bytes: &[u8]) -> Result<Note, &'static str> {
@@ -325,6 +353,22 @@ mod tests {
             .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn decode_note_rejects_noncanonical_randomness_and_owner_lock_words() {
+        let mut canonical = [0_u8; NOTE_BYTES];
+        canonical[..8].copy_from_slice(&1_u64.to_le_bytes());
+        assert!(decode_note(&canonical).is_ok());
+
+        for offset in [48, 8, 16, 24, 32, 40, 56, 64, 72, 80] {
+            let mut malformed = canonical;
+            malformed[offset..offset + 8].copy_from_slice(&BFieldElement::P.to_le_bytes());
+            assert!(
+                decode_note(&malformed).is_err(),
+                "decode_note accepted noncanonical field word at byte offset {offset}"
+            );
+        }
     }
 
     #[test]

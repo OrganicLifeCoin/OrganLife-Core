@@ -121,6 +121,12 @@ struct PoolState {
 };
 PoolState LoadPool(const CCoinsView& view);
 PoolState RequirePool(const CCoinsView& view);
+struct NoteState {
+    Optional<uint32_t> position;
+    bool spent{false};
+};
+// Trusted public pool only; throws on corrupt positions/markers.
+NoteState LookupNote(const CCoinsView& view, const Digest& commitment, const Digest& nullifier);
 bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo);
 bool SaveBlockUndo(CCoinsViewCache& view, const uint256& hash, const RecordUndo& undo);
 bool UndoBlock(CCoinsViewCache& view, const uint256& hash);
