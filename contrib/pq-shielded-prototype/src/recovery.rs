@@ -33,6 +33,30 @@ pub struct Recipient {
     pub encapsulation_key: EncapsulationKey768,
 }
 
+impl Recipient {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() != RECIPIENT_BYTES {
+            return Err("invalid recipient size");
+        }
+        let mut words = [BFieldElement::new(0); 5];
+        for (i, word) in words.iter_mut().enumerate() {
+            let value = u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+            if value >= BFieldElement::P {
+                return Err("noncanonical recipient owner lock");
+            }
+            *word = BFieldElement::new(value);
+        }
+        let encoded = bytes[OWNER_SECRET_BYTES..]
+            .try_into()
+            .map_err(|_| "invalid encapsulation key size")?;
+        Ok(Self {
+            owner_lock: Digest::new(words),
+            encapsulation_key: EncapsulationKey768::new(&encoded)
+                .map_err(|_| "invalid encapsulation key")?,
+        })
+    }
+}
+
 impl Receiver {
     pub fn generate() -> Self {
         Self {
@@ -114,6 +138,24 @@ impl Receiver {
             secret: self.owner_secret(),
             index,
             path: tree.path(index)?,
+        })
+    }
+
+    pub(crate) fn spend_recovered(
+        &self,
+        bytes: &[u8],
+        index: u32,
+        path: [Digest; crate::payment::TREE_DEPTH],
+    ) -> Result<Spend, &'static str> {
+        let note = decode_note(bytes)?;
+        if note.owner_lock != owner_lock(self.owner_secret()) {
+            return Err("recovered note is not owned by receiver");
+        }
+        Ok(Spend {
+            note,
+            secret: self.owner_secret(),
+            index,
+            path,
         })
     }
 }

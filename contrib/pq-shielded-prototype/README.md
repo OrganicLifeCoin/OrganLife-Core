@@ -21,7 +21,7 @@ authenticate deposits against real UTXOs or award fees to real stakers.
 Use Rust 1.89 or newer. Run these commands from this directory:
 
 ```sh
-cargo +1.89.0 test --locked --release
+RAYON_NUM_THREADS=4 cargo +1.89.0 test --locked --release -- --test-threads=1
 cargo +1.89.0 run --locked --release -- payment-demo
 cargo +1.89.0 fmt --check
 cargo +1.89.0 clippy --locked --release --all-targets -- -D warnings
@@ -33,7 +33,8 @@ withdrawal. It recovers notes from the final proof-bound effects before client
 acceptance. It prints public proof sizes and timing metrics, not keys or openings.
 The remaining fake pool balance is 9 base units, not 9 OLC.
 
-The tests exercise native proofs, invalid witnesses, replay rejection and
+Run the resource-heavy proof suite serially, including its deliberate busy-job
+test. The tests exercise native proofs, invalid witnesses, replay rejection and
 unchanged state after failed acceptance. Recovery tests reject wrong receivers,
 altered envelopes, invalid fields and forged authenticated note openings.
 Published vectors cover HKDF-SHA256, AES-256-GCM and ML-KEM-768 decapsulation.
@@ -261,7 +262,8 @@ proof, chain membership, confirmations or whether the note has been spent.
 Do not credit a balance or authorize a spend from recovery alone. The internal
 note-info interface checks canonical ownership before deriving value, commitment
 and nullifier; its result is confidential wallet data, not an address export.
-There is no receiver RPC, address export, GUI control or private wallet prover.
+There is no receiver RPC, address export, GUI control or native wallet proving
+worker. The internal construction primitive below is not a usable wallet.
 
 ### Experimental wallet note inventory
 
@@ -291,6 +293,46 @@ of silently ignoring them. Do not open these disposable wallets with older
 binaries. Encryption does not remove earlier unencrypted wallet backups.
 Zeroizing receiver storage and temporary seeds do not harden all VM witness
 copies or certify the cryptographic composition.
+
+### Experimental private-payment builder
+
+The internal Rust builder and `olc_pqsh_prove_payment` C interface construct a
+payment from owned private notes, exact depth-32 membership paths and public
+receiver tuples. They check canonical fields, recipient keys, ownership,
+membership, unique inputs, action shape and fee-inclusive value conservation
+before proving. New output notes and authenticated recovery envelopes use fresh
+randomness. The result is only a bounded public statement and a locally verified
+native proof, not a signed or accepted node transaction.
+
+The private request is at most 9,600 bytes and is not a network or file format.
+It has the marker `OLCSHW00`, action byte, root (five LE u64 field words), occupied
+LE u32, deposit/withdrawal/fee LE u64, base-effects length LE u32 and those bytes,
+then an input count byte and input records, then an output count byte and output
+records. Each input is receiver secret (104 bytes), note (88 bytes), index
+LE u32 and 32 sibling digests (five LE u64 field words each). Each output is the
+1224-byte receiver tuple followed by a positive LE u64 value. At most two inputs
+and two outputs are allowed; trailing bytes and noncanonical values are rejected.
+Base effects plus framing and all recovery envelopes must fit 4,096 bytes.
+
+The C interface requires exactly 4,375-byte statement and 1-MiB proof capacities,
+plus separate output lengths. Valid aligned buffers must not overlap, and the
+request must remain immutable throughout the call. Failure
+leaves every output and length unchanged, including when another native proof
+job is busy. It contains Rust unwinding, not allocation aborts. The request copy
+is zeroizing, but callers must clear their original private request too; typed
+note, digest and VM witness copies still need secret-lifetime qualification.
+There is deliberately no CLI or RPC that reads, writes or logs private requests.
+
+Construction is synchronous and resource-heavy. Future native integration must
+run it on a worker outside wallet/chain locks, then revalidate the current pool,
+tip, note reservations, fees and funding before signing/committing or relay.
+The ABI serializes native proof jobs with a nonblocking process-local lock;
+the internal Rust entry point leaves serialization to its caller. It does not
+check current chain membership, spent state, transparent funding or recipient
+acceptance. Tests with randomly generated receivers exercise deposit, transfer
+with change, and withdrawal, including recovery and spending with restored
+receiver secrets in the offline pool. They are not native wallet restore/rescan
+qualification, platform/resource qualification or a privacy certificate.
 
 ## Integration limits
 

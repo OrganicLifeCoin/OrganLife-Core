@@ -8,6 +8,7 @@
 
 #define OLC_PQSH_EXPERIMENT_MAX_STATEMENT_BYTES 4375u
 #define OLC_PQSH_EXPERIMENT_MAX_PROOF_BYTES (1024u * 1024u)
+#define OLC_PQSH_EXPERIMENT_MAX_REQUEST_BYTES 9600u
 #define OLC_PQSH_RECEIVER_SECRET_BYTES 104u
 #define OLC_PQSH_RECEIVER_BYTES 1224u
 #define OLC_PQSH_NOTE_BYTES 88u
@@ -25,6 +26,24 @@ extern "C" {
 // valid and immutable during the call. Null/empty/oversized buffers return 0.
 int32_t olc_pqsh_verify_experiment(const uint8_t* statement, size_t statement_len,
                                 const uint8_t* proof, size_t proof_len);
+
+// Offline regtest experiment only. Synchronously builds and locally verifies a
+// bounded proof from the private request, returning its canonical public
+// statement and proof. One proof job may run per process; a concurrent call
+// returns 0. This is expensive synchronous work: any future caller must run it
+// on a worker outside wallet and chain locks, then revalidate wallet/chain state
+// before signing or relaying anything. The caller must clear its original
+// private request after this call. Request length must be 1..MAX_REQUEST_BYTES;
+// statement and proof capacities must equal their constants exactly. All
+// pointers must be valid, suitably aligned, and non-overlapping for the call;
+// the request must remain readable and immutable for its entire duration.
+// Failure returns 0 and leaves both output buffers and lengths unchanged.
+// Panics are caught; allocation failure may abort the process. No native caller
+// is enabled by this declaration.
+int32_t olc_pqsh_prove_payment(const uint8_t* request, size_t request_len,
+                               uint8_t* statement, size_t statement_capacity,
+                               size_t* statement_len, uint8_t* proof,
+                               size_t proof_capacity, size_t* proof_len);
 
 // Offline wallet recovery only: these functions do not verify a payment proof
 // or authorize spending. Secret bytes are five canonical little-endian u64

@@ -676,7 +676,7 @@ pub fn payment_demo() -> Result<u64, &'static str> {
     Ok(pool.balance)
 }
 
-fn encrypt_outputs(
+pub(crate) fn encrypt_outputs(
     payment: &mut Payment,
     notes: &[Note],
     recipients: &[crate::recovery::Recipient],

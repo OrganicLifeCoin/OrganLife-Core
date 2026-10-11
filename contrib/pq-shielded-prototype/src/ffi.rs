@@ -8,6 +8,9 @@ pub const RECEIVER_SECRET_BYTES: usize = crate::recovery::SECRET_BYTES;
 pub const RECEIVER_BYTES: usize = crate::recovery::RECIPIENT_BYTES;
 pub const NOTE_BYTES: usize = crate::recovery::NOTE_BYTES;
 pub const NOTE_INFO_BYTES: usize = crate::recovery::NOTE_INFO_BYTES;
+pub const MAX_REQUEST_BYTES: usize = crate::builder::MAX_REQUEST_BYTES;
+
+static PROVE_REQUEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Generate a recoverable receiver secret and its fixed public tuple.
 ///
@@ -276,6 +279,64 @@ pub fn decode_statement(bytes: &[u8]) -> Result<Payment, &'static str> {
     Ok(payment)
 }
 
+/// Build a locally verified bounded proof for the offline experiment.
+///
+/// # Safety
+/// All pointers must reference valid, aligned buffers of their declared sizes
+/// for the duration of the call. Buffers must not overlap, and the request must
+/// remain readable and immutable throughout the call.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_prove_payment(
+    request: *const u8,
+    request_len: usize,
+    statement: *mut u8,
+    statement_capacity: usize,
+    statement_len: *mut usize,
+    proof: *mut u8,
+    proof_capacity: usize,
+    proof_len: *mut usize,
+) -> i32 {
+    if request.is_null()
+        || request_len == 0
+        || request_len > MAX_REQUEST_BYTES
+        || statement.is_null()
+        || statement_capacity != MAX_STATEMENT_BYTES
+        || statement_len.is_null()
+        || proof.is_null()
+        || proof_capacity != crate::MAX_PROOF_FILE_BYTES
+        || proof_len.is_null()
+    {
+        return 0;
+    }
+    let Ok(_guard) = PROVE_REQUEST_LOCK.try_lock() else {
+        return 0;
+    };
+    let built = std::panic::catch_unwind(|| {
+        // Caller guarantees a readable bounded request. The builder makes the
+        // zeroizing private copy before parsing.
+        let bytes = unsafe { std::slice::from_raw_parts(request, request_len) };
+        crate::builder::prove_request(bytes)
+    });
+    let Ok(Ok((public_statement, proof_bytes))) = built else {
+        return 0;
+    };
+    if public_statement.is_empty()
+        || public_statement.len() > MAX_STATEMENT_BYTES
+        || proof_bytes.is_empty()
+        || proof_bytes.len() > crate::MAX_PROOF_FILE_BYTES
+    {
+        return 0;
+    }
+    // The caller guarantees valid, aligned, non-overlapping output buffers.
+    unsafe {
+        std::ptr::copy_nonoverlapping(public_statement.as_ptr(), statement, public_statement.len());
+        std::ptr::copy_nonoverlapping(proof_bytes.as_ptr(), proof, proof_bytes.len());
+        *statement_len = public_statement.len();
+        *proof_len = proof_bytes.len();
+    }
+    1
+}
+
 /// Prove only the known public test witnesses, with caller-supplied effects.
 pub fn prove_bound_fixture(statement: &[u8]) -> Result<triton_vm::prelude::Proof, &'static str> {
     let payment = decode_statement(statement)?;
@@ -387,6 +448,281 @@ mod tests {
     use crate::payment::{public_lifecycle_fixtures, public_payment_fixture, Note, MAX_MONEY};
     use crate::recovery::{encode_recovered_note, recover, seal, Receiver};
     use triton_vm::prelude::BFieldElement;
+
+    fn prove_payment_abi(
+        request: &[u8],
+        statement: &mut [u8],
+        statement_capacity: usize,
+        statement_len: &mut usize,
+        proof: &mut [u8],
+        proof_capacity: usize,
+        proof_len: &mut usize,
+    ) -> i32 {
+        unsafe {
+            olc_pqsh_prove_payment(
+                request.as_ptr(),
+                request.len(),
+                statement.as_mut_ptr(),
+                statement_capacity,
+                statement_len,
+                proof.as_mut_ptr(),
+                proof_capacity,
+                proof_len,
+            )
+        }
+    }
+
+    fn valid_private_deposit_request() -> Vec<u8> {
+        let receiver = Receiver::generate();
+        let mut bytes = b"OLCSHW00".to_vec();
+        bytes.push(0); // Deposit; a canonical offline root and occupied count.
+        bytes.extend([0_u8; 44]);
+        for amount in [101_u64, 0, 1] {
+            bytes.extend(amount.to_le_bytes());
+        }
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend([0, 1]); // No private inputs, one private output.
+        bytes.extend(receiver.recipient_bytes());
+        bytes.extend(100_u64.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn prove_payment_abi_rejects_null_empty_and_oversized_request_without_writes() {
+        let request = vec![0x41; crate::builder::MAX_REQUEST_BYTES + 1];
+        let mut statement = vec![0x52; MAX_STATEMENT_BYTES];
+        let mut proof = vec![0x63; crate::MAX_PROOF_FILE_BYTES];
+        let mut statement_len = 0x1234;
+        let mut proof_len = 0x5678;
+        let original_statement = statement.clone();
+        let original_proof = proof.clone();
+
+        let valid_request = valid_private_deposit_request();
+        let call = |request: *const u8,
+                    request_len: usize,
+                    statement: &mut [u8],
+                    statement_len: &mut usize,
+                    proof: &mut [u8],
+                    proof_len: &mut usize| unsafe {
+            olc_pqsh_prove_payment(
+                request,
+                request_len,
+                statement.as_mut_ptr(),
+                statement.len(),
+                statement_len,
+                proof.as_mut_ptr(),
+                proof.len(),
+                proof_len,
+            )
+        };
+        let call_with_pointers = |request: *const u8,
+                                  statement: *mut u8,
+                                  statement_len: *mut usize,
+                                  proof: *mut u8,
+                                  proof_len: *mut usize| unsafe {
+            olc_pqsh_prove_payment(
+                request,
+                valid_request.len(),
+                statement,
+                MAX_STATEMENT_BYTES,
+                statement_len,
+                proof,
+                crate::MAX_PROOF_FILE_BYTES,
+                proof_len,
+            )
+        };
+
+        assert_eq!(
+            call(
+                std::ptr::null(),
+                1,
+                &mut statement,
+                &mut statement_len,
+                &mut proof,
+                &mut proof_len,
+            ),
+            0
+        );
+        assert_eq!(
+            call(
+                request.as_ptr(),
+                0,
+                &mut statement,
+                &mut statement_len,
+                &mut proof,
+                &mut proof_len,
+            ),
+            0
+        );
+        for (request, statement, statement_len_ptr, proof_ptr, proof_len_ptr) in [
+            (
+                valid_request.as_ptr(),
+                std::ptr::null_mut(),
+                &mut statement_len as *mut usize,
+                proof.as_mut_ptr(),
+                &mut proof_len as *mut usize,
+            ),
+            (
+                valid_request.as_ptr(),
+                statement.as_mut_ptr(),
+                std::ptr::null_mut(),
+                proof.as_mut_ptr(),
+                &mut proof_len as *mut usize,
+            ),
+            (
+                valid_request.as_ptr(),
+                statement.as_mut_ptr(),
+                &mut statement_len as *mut usize,
+                std::ptr::null_mut(),
+                &mut proof_len as *mut usize,
+            ),
+            (
+                valid_request.as_ptr(),
+                statement.as_mut_ptr(),
+                &mut statement_len as *mut usize,
+                proof.as_mut_ptr(),
+                std::ptr::null_mut(),
+            ),
+        ] {
+            assert_eq!(
+                call_with_pointers(
+                    request,
+                    statement,
+                    statement_len_ptr,
+                    proof_ptr,
+                    proof_len_ptr
+                ),
+                0
+            );
+        }
+        // The ABI must reject from the length before attempting to read input.
+        assert_eq!(
+            call(
+                request.as_ptr(),
+                request.len(),
+                &mut statement,
+                &mut statement_len,
+                &mut proof,
+                &mut proof_len,
+            ),
+            0
+        );
+        assert_eq!(statement, original_statement);
+        assert_eq!(proof, original_proof);
+        assert_eq!(statement_len, 0x1234);
+        assert_eq!(proof_len, 0x5678);
+    }
+
+    #[test]
+    fn prove_payment_abi_requires_exact_capacities_without_writes() {
+        let request = valid_private_deposit_request();
+        for (statement_capacity, proof_capacity, statement_backing, proof_backing) in [
+            (
+                MAX_STATEMENT_BYTES - 1,
+                crate::MAX_PROOF_FILE_BYTES,
+                MAX_STATEMENT_BYTES,
+                crate::MAX_PROOF_FILE_BYTES,
+            ),
+            (
+                MAX_STATEMENT_BYTES + 1,
+                crate::MAX_PROOF_FILE_BYTES,
+                MAX_STATEMENT_BYTES + 1,
+                crate::MAX_PROOF_FILE_BYTES,
+            ),
+            (
+                MAX_STATEMENT_BYTES,
+                crate::MAX_PROOF_FILE_BYTES - 1,
+                MAX_STATEMENT_BYTES,
+                crate::MAX_PROOF_FILE_BYTES,
+            ),
+            (
+                MAX_STATEMENT_BYTES,
+                crate::MAX_PROOF_FILE_BYTES + 1,
+                MAX_STATEMENT_BYTES,
+                crate::MAX_PROOF_FILE_BYTES + 1,
+            ),
+        ] {
+            let mut statement = vec![0x52; statement_backing];
+            let mut proof = vec![0x63; proof_backing];
+            let original_statement = statement.clone();
+            let original_proof = proof.clone();
+            let mut statement_len = 0x1234;
+            let mut proof_len = 0x5678;
+            assert_eq!(
+                prove_payment_abi(
+                    &request,
+                    &mut statement,
+                    statement_capacity,
+                    &mut statement_len,
+                    &mut proof,
+                    proof_capacity,
+                    &mut proof_len,
+                ),
+                0
+            );
+            assert_eq!(statement, original_statement);
+            assert_eq!(proof, original_proof);
+            assert_eq!(statement_len, 0x1234);
+            assert_eq!(proof_len, 0x5678);
+        }
+    }
+
+    #[test]
+    fn prove_payment_abi_malformed_request_preserves_output_and_length_markers() {
+        let request = [0x41];
+        let mut statement = vec![0x52; MAX_STATEMENT_BYTES];
+        let mut proof = vec![0x63; crate::MAX_PROOF_FILE_BYTES];
+        let original_statement = statement.clone();
+        let original_proof = proof.clone();
+        let mut statement_len = 0x1234;
+        let mut proof_len = 0x5678;
+
+        assert_eq!(
+            prove_payment_abi(
+                &request,
+                &mut statement,
+                MAX_STATEMENT_BYTES,
+                &mut statement_len,
+                &mut proof,
+                crate::MAX_PROOF_FILE_BYTES,
+                &mut proof_len,
+            ),
+            0
+        );
+        assert_eq!(statement, original_statement);
+        assert_eq!(proof, original_proof);
+        assert_eq!(statement_len, 0x1234);
+        assert_eq!(proof_len, 0x5678);
+    }
+
+    #[test]
+    fn prove_payment_abi_rejects_busy_prover_without_writes() {
+        let _guard = PROVE_REQUEST_LOCK.lock().unwrap();
+        let request = valid_private_deposit_request();
+        let mut statement = vec![0x52; MAX_STATEMENT_BYTES];
+        let mut proof = vec![0x63; crate::MAX_PROOF_FILE_BYTES];
+        let original_statement = statement.clone();
+        let original_proof = proof.clone();
+        let mut statement_len = 0x1234;
+        let mut proof_len = 0x5678;
+
+        assert_eq!(
+            prove_payment_abi(
+                &request,
+                &mut statement,
+                MAX_STATEMENT_BYTES,
+                &mut statement_len,
+                &mut proof,
+                crate::MAX_PROOF_FILE_BYTES,
+                &mut proof_len,
+            ),
+            0
+        );
+        assert_eq!(statement, original_statement);
+        assert_eq!(proof, original_proof);
+        assert_eq!(statement_len, 0x1234);
+        assert_eq!(proof_len, 0x5678);
+    }
 
     #[test]
     fn receiver_generate_and_derive_preserve_fixed_tuple() {
