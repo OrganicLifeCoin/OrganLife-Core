@@ -405,6 +405,9 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool stakingOnly)
                 continue;
             if (Unlock(vMasterKey)) {
                 fWalletUnlockStaking = stakingOnly;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+                if (stakingOnly) CancelPQShieldedProof();
+#endif
                 return true;
             }
         }
@@ -414,6 +417,10 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool stakingOnly)
 
 bool CWallet::Lock()
 {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    LOCK(cs_wallet);
+    CancelPQShieldedProof();
+#endif
     if (!SetCrypted())
         return false;
 
@@ -4626,6 +4633,10 @@ CWallet::CWallet(std::string name, std::unique_ptr<WalletDatabase> database) : m
 
 CWallet::~CWallet()
 {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    // Unload/shutdown joins value-owned proof work before destroying wallet state.
+    m_pq_shielded_job.reset();
+#endif
     delete encrypted_batch;
     delete pStakerStatus;
 }

@@ -304,8 +304,19 @@ Native tests use these snapshots to prove a real offline transfer with change
 and a two-input withdrawal outside wallet/chain locks, including restored receipt
 database state. The initial trusted deposit fixture is synthetic: this is not
 node funding, relay, full restored-wallet chain-rescan or usable-wallet approval.
-The nonblocking worker, in-flight job reservations and post-proof revalidation,
-funding/signing/commit path and UI remain unfinished.
+Internal native preparation now runs the prover on a value-owned background
+request, without wallet or chain pointers. One job per wallet reserves selected
+notes; polling and cancellation do not wait for the synchronous prover. Cancellation
+discards publication, but its secure request remains in memory until proving ends;
+wallet unload/shutdown joins the worker. Ready proofs retain their reservation
+until explicit cancellation or future signing/commit integration.
+
+Handoff rechecks full unlock, chain-confirmed ownership and note positions,
+spent/pending nullifiers, the retained root, pool balance/conflicts, exact funding
+outputs and maturity/ownership, requested public fields and final transaction
+effects. The result is an unsigned preparation only, never broadcast. Automatic
+coin selection, signing/commit/relay, real restored-wallet chain rescan/spending
+qualification, address codec and UI remain unfinished.
 
 Normal builds of this branch reject experimental receiver key records instead
 of silently ignoring them. Do not open these disposable wallets with older
@@ -342,9 +353,10 @@ is zeroizing, but callers must clear their original private request too; typed
 note, digest and VM witness copies still need secret-lifetime qualification.
 There is deliberately no CLI or RPC that reads, writes or logs private requests.
 
-Construction is synchronous and resource-heavy. Future native integration must
-run it on a worker outside wallet/chain locks, then revalidate the current pool,
-tip, note reservations, fees and funding before signing/committing or relay.
+Construction is synchronous and resource-heavy. The optional native wallet caller
+runs it on a worker outside wallet/chain locks, then revalidates the current pool,
+tip, note reservations, fees and funding before returning an unsigned preparation.
+Future signing/commit integration must repeat these checks atomically with handoff.
 The ABI serializes native proof jobs with a nonblocking process-local lock;
 the internal Rust entry point leaves serialization to its caller. It does not
 check current chain membership, spent state, transparent funding or recipient

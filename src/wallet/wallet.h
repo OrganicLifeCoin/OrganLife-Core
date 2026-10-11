@@ -595,6 +595,7 @@ private:
     std::map<pq::KeyID, pqwallet::OperatorRecovery> m_pq_operator_recovery GUARDED_BY(cs_KeyStore);
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     std::map<uint256, pqshwallet::Record> m_pq_shielded_receivers GUARDED_BY(cs_KeyStore);
+    std::unique_ptr<pqshwallet::ProofJob> m_pq_shielded_job GUARDED_BY(cs_wallet);
 #endif
     bool PreparePQOperatorExport(const mldsa44::PublicKey& public_key, pqwallet::Record& record,
                                  pqwallet::SecureBytes& wrapping, std::string& reason);
@@ -742,6 +743,12 @@ public:
     // Internal snapshot under cs_main; proving and later state revalidation belong outside this call.
     bool GetPQShieldedSpends(const CCoinsView& view, const std::vector<COutPoint>& selected,
                             std::vector<pqshwallet::Spend>& spends, std::string& reason) const;
+    // Internal unsigned preparation only; caller holds cs_main. No commit or relay.
+    bool StartPQShieldedProof(const CCoinsViewCache& view, const CMutableTransaction& transaction,
+                             const std::vector<COutPoint>& selected, const std::vector<pqshwallet::Output>& outputs,
+                             CAmount fee, std::string& reason);
+    bool CollectPQShieldedProof(const CCoinsViewCache& view, CTransactionRef& transaction, std::string& reason);
+    void CancelPQShieldedProof();
     bool InvolvesPQShielded(const CTransaction& tx) const;
 #endif
     // Create or retry a pending, controller-local operator recovery key. Public

@@ -8,6 +8,8 @@
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
 #include <primitives/transaction.h>
 #include <pqshieldedstate.h>
+#include <pqshielded.h>
+#include <future>
 #endif
 
 namespace pqshwallet {
@@ -54,13 +56,30 @@ struct Note {
     CAmount value{0};
     pqshielded::Digest commitment{}, nullifier{};
     Optional<uint32_t> position;
-    bool spent{false}, pending_spend{false};
+    bool spent{false}, pending_spend{false}, proving{false};
 };
 struct Spend {
     Note note;
     Secret secret;
     pqshielded::MembershipWitness witness;
 };
+struct Output { Recipient recipient{}; CAmount value{0}; };
+struct ProofJob {
+    struct Reservation { COutPoint outpoint; pqshielded::Digest commitment{}, nullifier{}; uint32_t index{}; };
+    CMutableTransaction transaction;
+    std::vector<CTxOut> prevouts;
+    std::vector<Reservation> reservations;
+    uint256 genesis;
+    pqshielded::PublicStatement expected; // Compare output count, not fresh commitment digests.
+    bool cancelled{false};
+    std::future<pqshielded::Payload> future;
+    Optional<pqshielded::Payload> ready;
+};
+bool MatchesRequest(const pqshielded::PublicStatement& expected, const pqshielded::PublicStatement& actual);
+bool EncodeRequest(uint8_t action, const pqshielded::Digest& root, uint32_t occupied,
+                   CAmount deposit, CAmount withdrawal, CAmount fee, const pqshielded::Bytes& effects,
+                   const std::vector<Spend>& spends, const std::vector<Output>& outputs,
+                   Secret& request, std::string& reason);
 uint256 ID(const Recipient& recipient, const uint256& genesis);
 bool Generate(Secret& secret, Recipient& recipient);
 bool Store(const Secret& secret, const Secret& master, const uint256& genesis, bool encrypt, Record& record);

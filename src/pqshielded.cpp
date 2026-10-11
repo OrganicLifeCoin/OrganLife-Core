@@ -167,38 +167,52 @@ CAmount ValueBalance(const CTransaction& tx)
         throw std::runtime_error("invalid experimental shielded value balance");
     return p.withdrawal + p.fee - p.deposit;
 }
+bool BaseEffects(const CTransaction& tx, const std::vector<CTxOut>& prevouts, const CChainParams& params,
+                 uint8_t action, Bytes& effects, CAmount& deposit, CAmount& withdrawal, std::string& reason)
+{
+    effects.clear(); deposit = 0; withdrawal = 0; reason.clear();
+    if (params.NetworkIDString() != "regtest") return Fail(reason, "shielded-experiment-regtest-only");
+    if (action > 2 || tx.nVersion != 3 || tx.nType != CTransaction::PQ || tx.sapData || tx.IsCoinBase() || tx.IsCoinStake() ||
+        tx.vin.size() > 2 || tx.vout.size() > 2 || prevouts.size() != tx.vin.size() ||
+        tx.GetTotalSize() > MAX_CARRIER + 1024) return Fail(reason, "bad-shielded-experiment-transaction");
+    CAmount input_value, output_value;
+    if (!Sum(prevouts, input_value) || !Sum(tx.vout, output_value)) return Fail(reason, "bad-shielded-experiment-amount");
+    if ((action == 0 && (tx.vin.empty() || input_value <= output_value)) ||
+        (action != 0 && !tx.vin.empty()) || (action == 1 && !tx.vout.empty()))
+        return Fail(reason, "bad-shielded-experiment-funding");
+    std::set<COutPoint> seen;
+    CDataStream base(SER_NETWORK, 0);
+    base << params.GetConsensus().hashGenesisBlock << tx.nVersion << tx.nType << uint8_t{1} << MODE << action;
+    WriteCompactSize(base, tx.vin.size());
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        if (tx.vin[i].prevout.IsNull() || !tx.vin[i].scriptSig.empty() || !seen.insert(tx.vin[i].prevout).second)
+            return Fail(reason, "bad-shielded-experiment-input");
+        base << tx.vin[i].prevout << tx.vin[i].nSequence << prevouts[i];
+    }
+    base << tx.vout << tx.nLockTime;
+    if (base.size() > 4096 - 8) return Fail(reason, "bad-shielded-experiment-effects-size");
+    effects.assign(base.begin(), base.end());
+    deposit = action == 0 ? input_value - output_value : 0;
+    withdrawal = action == 2 ? output_value : 0;
+    return true;
+}
 bool BindStatement(const CTransaction& tx, const std::vector<CTxOut>& prevouts, const CChainParams& params,
                    const std::vector<unsigned char>& statement, std::vector<unsigned char>& bound,
                    CAmount& value_balance, std::string& reason)
 {
     bound.clear(); value_balance = 0; reason.clear();
-    if (params.NetworkIDString() != "regtest") return Fail(reason, "shielded-experiment-regtest-only");
-    if (tx.nVersion != 3 || tx.nType != CTransaction::PQ || tx.sapData || tx.IsCoinBase() || tx.IsCoinStake() ||
-        tx.vin.size() > 2 || tx.vout.size() > 2 || prevouts.size() != tx.vin.size() ||
-        tx.GetTotalSize() > MAX_CARRIER + 1024) return Fail(reason, "bad-shielded-experiment-transaction");
     try {
         PublicFields fields;
         if (!ReadStatement(statement, fields)) return Fail(reason, "bad-shielded-experiment-statement");
         const auto& p = fields.statement;
-        CAmount input_value, output_value;
-        if (!Sum(prevouts, input_value) || !Sum(tx.vout, output_value)) return Fail(reason, "bad-shielded-experiment-amount");
-        if ((p.action == 0 && (tx.vin.empty() || input_value <= output_value || p.deposit != input_value - output_value)) ||
-            (p.action != 0 && !tx.vin.empty()) ||
-            (p.action == 1 && !tx.vout.empty()) || (p.action == 2 && p.withdrawal != output_value))
+        Bytes base;
+        CAmount deposit, withdrawal;
+        if (!BaseEffects(tx, prevouts, params, p.action, base, deposit, withdrawal, reason)) return false;
+        if (p.deposit != deposit || p.withdrawal != withdrawal)
             return Fail(reason, "bad-shielded-experiment-funding");
-        std::set<COutPoint> seen;
-        CDataStream base(SER_NETWORK, 0);
-        base << params.GetConsensus().hashGenesisBlock << tx.nVersion << tx.nType << uint8_t{1} << MODE << p.action;
-        WriteCompactSize(base, tx.vin.size());
-        for (size_t i = 0; i < tx.vin.size(); ++i) {
-            if (tx.vin[i].prevout.IsNull() || !tx.vin[i].scriptSig.empty() || !seen.insert(tx.vin[i].prevout).second)
-                return Fail(reason, "bad-shielded-experiment-input");
-            base << tx.vin[i].prevout << tx.vin[i].nSequence << prevouts[i];
-        }
-        base << tx.vout << tx.nLockTime;
         CDataStream effects(SER_NETWORK, 0);
         effects << uint32_t(base.size());
-        effects.write(base.data(), base.size());
+        effects.write(reinterpret_cast<const char*>(base.data()), base.size());
         effects << uint32_t(p.commitments.size());
         if (!fields.envelopes.empty()) effects.write(reinterpret_cast<const char*>(fields.envelopes.data()), fields.envelopes.size());
         if (effects.size() > 4096) return Fail(reason, "bad-shielded-experiment-effects-size");

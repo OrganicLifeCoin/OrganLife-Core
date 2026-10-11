@@ -40,6 +40,10 @@ bool FundingCoins(const CCoinsViewCache& view, const CTransaction& tx,
 
 std::vector<unsigned char> EncodePayload(const Payload& payload);
 bool DecodePayload(const CTransaction& tx, Payload& payload);
+// Shared public-effects encoding for private preparation and final binding.
+bool BaseEffects(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
+                 const CChainParams& params, uint8_t action, Bytes& effects,
+                 CAmount& deposit, CAmount& withdrawal, std::string& reason);
 // prevouts must come from the trusted UTXO view, in complete input order.
 // Replaces the statement's base effects with actual transaction effects.
 bool BindStatement(const CTransaction& tx, const std::vector<CTxOut>& prevouts,

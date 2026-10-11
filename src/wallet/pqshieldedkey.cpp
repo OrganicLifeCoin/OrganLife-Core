@@ -9,9 +9,12 @@
 #include <olc_pqsh_experiment.h>
 #include <sodium.h>
 #include <algorithm>
+#include <chrono>
 #include <crypto/common.h>
 #include <pqshielded.h>
 #include <validation.h>
+
+extern "C" int32_t librustzcash_pqsh_tree_hash(uint8_t, const uint64_t*, const uint64_t*, uint64_t*);
 
 namespace pqshwallet {
 static_assert(SECRET_SIZE == OLC_PQSH_RECEIVER_SECRET_BYTES && RECIPIENT_SIZE == OLC_PQSH_RECEIVER_BYTES,
@@ -39,6 +42,90 @@ uint256 ID(const Recipient& recipient, const uint256& genesis)
     return SerializeHash(std::make_pair(std::string("OLC/PQSH/receiver-id/v0"), std::make_pair(genesis, recipient)));
 }
 
+bool EncodeRequest(uint8_t action, const pqshielded::Digest& root, uint32_t occupied,
+                   CAmount deposit, CAmount withdrawal, CAmount fee, const pqshielded::Bytes& effects,
+                   const std::vector<Spend>& spends, const std::vector<Output>& outputs,
+                   Secret& request, std::string& reason)
+{
+    Secret{}.swap(request); reason.clear();
+    const auto fail = [&](const char* message) { reason = message; return false; };
+    if (action > 2 || !pqshielded::Canonical(root) || spends.size() > 2 || outputs.size() > 2 ||
+        (action == 0 ? (!spends.empty() || outputs.empty()) : spends.empty()) || (action == 1 && outputs.empty()) ||
+        deposit < 0 || withdrawal < 0 || fee < 0 || deposit > pqshielded::MAX_AMOUNT ||
+        withdrawal > pqshielded::MAX_AMOUNT || fee > pqshielded::MAX_AMOUNT ||
+        (action == 0) != (deposit > 0) || (action == 2) != (withdrawal > 0) ||
+        effects.size() > 4096 || 8 + effects.size() + outputs.size() * pqshielded::ENVELOPE_SIZE > 4096)
+        return fail("Invalid bounded shielded request");
+    CAmount available = deposit, required = withdrawal;
+    const auto add = [](CAmount& sum, CAmount value) {
+        if (value < 0 || value > pqshielded::MAX_AMOUNT - sum) return false;
+        sum += value; return true;
+    };
+    if (!add(required, fee)) return fail("Shielded request amount overflow");
+    std::set<pqshielded::Digest> nullifiers;
+    for (const auto& spend : spends) {
+        if (spend.secret.size() != SECRET_SIZE || spend.note.plaintext.size() != OLC_PQSH_NOTE_BYTES ||
+            spend.witness.root != root || spend.witness.occupied != occupied || spend.witness.index >= occupied ||
+            !spend.note.position || *spend.note.position != spend.witness.index || spend.note.spent || spend.note.pending_spend ||
+            !nullifiers.insert(spend.note.nullifier).second || !add(available, spend.note.value))
+            return fail("Invalid shielded request input");
+        Recipient recipient{};
+        Secret info(OLC_PQSH_NOTE_INFO_BYTES);
+        if (olc_pqsh_receiver_public(spend.secret.data(), spend.secret.size(), recipient.data(), recipient.size()) != 1 ||
+            recipient != spend.note.recipient ||
+            olc_pqsh_note_info(spend.secret.data(), spend.secret.size(), spend.note.plaintext.data(), spend.note.plaintext.size(),
+                              info.data(), info.size()) != 1 || ReadLE64(info.data()) != uint64_t(spend.note.value))
+            return fail("Invalid owned shielded request input");
+        for (size_t i = 0; i < 5; ++i)
+            if (ReadLE64(info.data() + 8 + i * 8) != spend.note.commitment[i] ||
+                ReadLE64(info.data() + 48 + i * 8) != spend.note.nullifier[i])
+                return fail("Shielded request input metadata mismatch");
+        pqshielded::Digest leaf{}, next{};
+        if (librustzcash_pqsh_tree_hash(1, spend.note.commitment.data(), nullptr, leaf.data()) != 1)
+            return fail("Invalid shielded request commitment");
+        for (size_t level = 0; level < 32; ++level) {
+            const auto& sibling = spend.witness.path[level];
+            const bool right = (spend.witness.index >> level) & 1;
+            if (!pqshielded::Canonical(sibling) || librustzcash_pqsh_tree_hash(2,
+                    (right ? sibling : leaf).data(), (right ? leaf : sibling).data(), next.data()) != 1)
+                return fail("Invalid shielded request path");
+            leaf = next;
+        }
+        if (leaf != root) return fail("Shielded request membership mismatch");
+    }
+    for (const auto& output : outputs) {
+        pqshielded::Digest owner{};
+        for (size_t i = 0; i < 5; ++i) owner[i] = ReadLE64(output.recipient.data() + i * 8);
+        if (output.value <= 0 || !add(required, output.value) || !pqshielded::Canonical(owner))
+            return fail("Invalid shielded request output");
+    }
+    if (available != required) return fail("Shielded request does not conserve value");
+    Secret encoded{'O','L','C','S','H','W','0','0'};
+    encoded.reserve(OLC_PQSH_EXPERIMENT_MAX_REQUEST_BYTES);
+    const auto number = [&](uint64_t value, size_t size) {
+        const auto offset = encoded.size(); encoded.resize(offset + size);
+        if (size == 4) WriteLE32(encoded.data() + offset, value);
+        else WriteLE64(encoded.data() + offset, value);
+    };
+    const auto digest = [&](const pqshielded::Digest& value) { for (auto word : value) number(word, 8); };
+    encoded.push_back(action); digest(root); number(occupied,4);
+    number(deposit,8); number(withdrawal,8); number(fee,8); number(effects.size(),4);
+    encoded.insert(encoded.end(), effects.begin(), effects.end()); encoded.push_back(spends.size());
+    for (const auto& spend : spends) {
+        encoded.insert(encoded.end(), spend.secret.begin(), spend.secret.end());
+        encoded.insert(encoded.end(), spend.note.plaintext.begin(), spend.note.plaintext.end());
+        number(spend.witness.index,4);
+        for (const auto& sibling : spend.witness.path) digest(sibling);
+    }
+    encoded.push_back(outputs.size());
+    for (const auto& output : outputs) {
+        encoded.insert(encoded.end(), output.recipient.begin(), output.recipient.end()); number(output.value,8);
+    }
+    if (encoded.size() > OLC_PQSH_EXPERIMENT_MAX_REQUEST_BYTES) return fail("Shielded request too large");
+    request = std::move(encoded);
+    return true;
+}
+
 bool Generate(Secret& secret, Recipient& recipient)
 {
     secret.clear(); recipient = {};
@@ -49,6 +136,13 @@ bool Generate(Secret& secret, Recipient& recipient)
     secret = std::move(result);
     recipient = public_result;
     return true;
+}
+
+bool MatchesRequest(const pqshielded::PublicStatement& expected, const pqshielded::PublicStatement& actual)
+{
+    return expected.action == actual.action && expected.root == actual.root && expected.occupied == actual.occupied &&
+        expected.deposit == actual.deposit && expected.withdrawal == actual.withdrawal && expected.fee == actual.fee &&
+        expected.nullifiers == actual.nullifiers && expected.commitments.size() == actual.commitments.size();
 }
 
 bool Store(const Secret& secret, const Secret& master, const uint256& genesis, bool encrypt, Record& record)
@@ -253,6 +347,9 @@ bool CWallet::GetPQShieldedNotes(const CCoinsView& view, std::vector<pqshwallet:
                 note.position = confirmed ? state.position : nullopt;
                 note.spent = state.spent;
                 note.pending_spend = pending_nullifiers.count(note.nullifier) != 0;
+                if (m_pq_shielded_job && !m_pq_shielded_job->cancelled)
+                    note.proving = std::any_of(m_pq_shielded_job->reservations.begin(), m_pq_shielded_job->reservations.end(),
+                        [&](const auto& reservation) { return reservation.nullifier == note.nullifier; });
                 const auto old = commitments.find(note.commitment);
                 if (old != commitments.end()) {
                     auto& previous = result[old->second];
@@ -290,7 +387,7 @@ bool CWallet::GetPQShieldedSpends(const CCoinsView& view, const std::vector<COut
         std::vector<pqshwallet::Spend> result;
         for (const auto& outpoint : selected) {
             const auto found = std::find_if(notes.begin(), notes.end(), [&](const auto& note) { return note.outpoint == outpoint; });
-            if (found == notes.end() || !found->position || found->spent || found->pending_spend)
+            if (found == notes.end() || !found->position || found->spent || found->pending_spend || found->proving)
                 return fail("Selected shielded note is not confirmed, owned and available");
             const auto witness = pqshielded::GetWitness(view, found->commitment, found->nullifier);
             if (!witness || witness->index != *found->position)
@@ -330,5 +427,143 @@ bool CWallet::InvolvesPQShielded(const CTransaction& tx) const
             if (std::find(statement.nullifiers.begin(), statement.nullifiers.end(), note.nullifier) != statement.nullifiers.end()) return true;
     }
     return false;
+}
+
+bool CWallet::StartPQShieldedProof(const CCoinsViewCache& view, const CMutableTransaction& transaction,
+                                 const std::vector<COutPoint>& selected, const std::vector<pqshwallet::Output>& outputs,
+                                 CAmount fee, std::string& reason)
+{
+    AssertLockHeld(cs_main);
+    LOCK2(cs_wallet, cs_KeyStore);
+    reason.clear();
+    const auto fail = [&](const char* message) { reason = message; return false; };
+    if (m_pq_shielded_job) {
+        if (!m_pq_shielded_job->cancelled ||
+            (m_pq_shielded_job->future.valid() && m_pq_shielded_job->future.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+            return fail("A shielded proof job is already reserved");
+        m_pq_shielded_job.reset();
+    }
+    if (!pqshielded::Active(Params(), chainActive.Height()) || (IsCrypted() && (IsLocked() || fWalletUnlockStaking)))
+        return fail("Shielded proof preparation requires active regtest and full wallet unlock");
+    if (transaction.extraPayload) return fail("Shielded preparation requires an unsigned transaction skeleton");
+    try {
+        auto job = std::make_unique<pqshwallet::ProofJob>();
+        job->transaction = transaction;
+        job->genesis = Params().GetConsensus().hashGenesisBlock;
+        const CTransaction tx(transaction);
+        if (!pqshielded::FundingCoins(view, tx, Params(), chainActive.Height() + 1, job->prevouts, reason)) return false;
+        for (size_t i = 0; i < job->prevouts.size(); ++i) {
+            const auto& point = tx.vin[i].prevout;
+            pq::KeyID id;
+            mldsa44::Key key;
+            if (IsSpent(point) || IsLockedCoin(point.hash, point.n) || mempool.isSpent(point) ||
+                !pq::ExtractID(job->prevouts[i].scriptPubKey, id) || !GetPQKey(id, key, false))
+                return fail("Shielded funding is not owned and available");
+        }
+        const uint8_t action = !tx.vin.empty() ? 0 : (tx.vout.empty() ? 1 : 2);
+        pqshielded::Bytes effects;
+        CAmount deposit, withdrawal;
+        if (!pqshielded::BaseEffects(tx, job->prevouts, Params(), action, effects, deposit, withdrawal, reason)) return false;
+        std::vector<pqshwallet::Spend> spends;
+        if (!selected.empty() && !GetPQShieldedSpends(view, selected, spends, reason)) return false;
+        const auto pool = pqshielded::RequirePool(view);
+        pqshwallet::Secret request;
+        if (!pqshwallet::EncodeRequest(action, pool.frontier.Root(), pool.frontier.Count(), deposit, withdrawal, fee,
+                                      effects, spends, outputs, request, reason)) return false;
+        for (const auto& spend : spends)
+            job->reservations.push_back({spend.note.outpoint, spend.note.commitment, spend.note.nullifier, spend.witness.index});
+        job->expected.action = action; job->expected.root = pool.frontier.Root(); job->expected.occupied = pool.frontier.Count();
+        job->expected.deposit = deposit; job->expected.withdrawal = withdrawal; job->expected.fee = fee;
+        for (const auto& spend : spends) job->expected.nullifiers.push_back(spend.note.nullifier);
+        job->expected.commitments.resize(outputs.size());
+        // Worker owns only secure request bytes; never wallet, chain or caller pointers.
+        job->future = std::async(std::launch::async, [request = std::move(request)]() mutable {
+            pqshielded::Payload result;
+            try {
+                result.statement.resize(pqshielded::MAX_STATEMENT); result.proof.resize(pqshielded::MAX_PROOF);
+                size_t statement_size = 0, proof_size = 0;
+                if (olc_pqsh_prove_payment(request.data(), request.size(), result.statement.data(), result.statement.size(),
+                        &statement_size, result.proof.data(), result.proof.size(), &proof_size) != 1 ||
+                    !statement_size || statement_size > result.statement.size() || !proof_size || proof_size > result.proof.size())
+                    result = {};
+                else { result.statement.resize(statement_size); result.proof.resize(proof_size); }
+            } catch (...) { result = {}; }
+            pqshwallet::Secret{}.swap(request);
+            return result;
+        });
+        m_pq_shielded_job = std::move(job);
+        return true;
+    } catch (const std::exception&) { return fail("Could not prepare shielded proof job"); }
+}
+bool CWallet::CollectPQShieldedProof(const CCoinsViewCache& view, CTransactionRef& transaction, std::string& reason)
+{
+    AssertLockHeld(cs_main);
+    LOCK2(cs_wallet, cs_KeyStore);
+    transaction.reset(); reason.clear();
+    const auto fail = [&](const char* message) { reason = message; return false; };
+    if (!m_pq_shielded_job) return fail("No shielded proof job");
+    auto& job = *m_pq_shielded_job;
+    const bool running = job.future.valid() && job.future.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    if (running) return fail(job.cancelled ? "Shielded proof cancelled; worker is still running" : "Shielded proof is still running");
+    const auto reject = [&](const char* message) { m_pq_shielded_job.reset(); return fail(message); };
+    if (job.cancelled) return reject("Shielded proof cancelled");
+    if (!pqshielded::Active(Params(), chainActive.Height()) || job.genesis != Params().GetConsensus().hashGenesisBlock ||
+        (IsCrypted() && (IsLocked() || fWalletUnlockStaking))) return reject("Shielded wallet state changed; prepare again");
+    try {
+        if (!job.ready) job.ready = job.future.get();
+        if (job.ready->statement.empty() || job.ready->proof.empty()) return reject("Shielded proof failed or the prover was busy");
+        pqshielded::PublicStatement statement;
+        if (!pqshielded::DecodePublicStatement(job.ready->statement, statement) || !pqshwallet::MatchesRequest(job.expected, statement))
+            return reject("Invalid prepared shielded statement");
+        std::vector<pqshwallet::Note> notes;
+        if (!GetPQShieldedNotes(view, notes, reason)) { m_pq_shielded_job.reset(); return false; }
+        for (size_t i = 0; i < job.reservations.size(); ++i) {
+            const auto& reserved = job.reservations[i];
+            const auto found = std::find_if(notes.begin(), notes.end(), [&](const auto& note) { return note.outpoint == reserved.outpoint; });
+            if (found == notes.end() || !found->position || *found->position != reserved.index || found->spent || found->pending_spend ||
+                found->commitment != reserved.commitment || found->nullifier != reserved.nullifier || statement.nullifiers[i] != reserved.nullifier)
+                return reject("Selected shielded note changed; prepare again");
+        }
+        pqshielded::RequirePool(view);
+        CMutableTransaction prepared = job.transaction;
+        auto payload = *job.ready;
+        payload.authorizations.resize(prepared.vin.size());
+        prepared.extraPayload = pqshielded::EncodePayload(payload);
+        const auto tx = MakeTransactionRef(prepared);
+        std::vector<CTxOut> current;
+        if (!pqshielded::FundingCoins(view, *tx, Params(), chainActive.Height() + 1, current, reason) || current != job.prevouts) {
+            m_pq_shielded_job.reset(); return fail("Shielded funding changed; prepare again");
+        }
+        for (size_t i = 0; i < current.size(); ++i) {
+            const auto& point = tx->vin[i].prevout;
+            pq::KeyID id; mldsa44::Key key;
+            if (IsSpent(point) || IsLockedCoin(point.hash, point.n) || mempool.isSpent(point) ||
+                !pq::ExtractID(current[i].scriptPubKey, id) || !GetPQKey(id, key, false))
+                return reject("Shielded funding is no longer owned and available");
+        }
+        pqshielded::Bytes bound;
+        CAmount balance;
+        pqshielded::RecordChanges changes;
+        if (!pqshielded::CheckStructure(*tx, Params(), reason) ||
+            !pqshielded::BindStatement(*tx, current, Params(), payload.statement, bound, balance, reason) || bound != payload.statement ||
+            !pqshielded::PreparePoolTransition(view, payload.statement, changes, reason)) {
+            m_pq_shielded_job.reset();
+            if (reason.empty()) reason = "Shielded effects changed; prepare again";
+            return false;
+        }
+        transaction = tx;
+        return true;
+    } catch (const std::exception&) { return reject("Shielded proof revalidation failed; prepare again"); }
+}
+void CWallet::CancelPQShieldedProof()
+{
+    LOCK(cs_wallet);
+    // Cancellation cannot interrupt the synchronous ABI or erase its live buffer.
+    if (m_pq_shielded_job) {
+        m_pq_shielded_job->cancelled = true;
+        if (!m_pq_shielded_job->future.valid() ||
+            m_pq_shielded_job->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+            m_pq_shielded_job.reset();
+    }
 }
 #endif
