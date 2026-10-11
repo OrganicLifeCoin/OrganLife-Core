@@ -191,6 +191,14 @@ The optional node build has a fixed-size depth-32 commitment frontier. Its hash
 bridge uses the same Tip5 tree functions as the Rust prototype and rejects
 noncanonical field words. Native tests compare roots with Rust fixtures.
 
+Appending notes also stores their public leaf hashes and newly completed subtree
+hashes in the same atomic batch and undo journal. It does not store historical
+tree snapshots or private witnesses. Current-root membership paths read completed
+subtrees and combine the partial right edge with deterministic empty hashes.
+The selected leaf and reconstructed root must match; missing or damaged nodes
+fail closed. Disposable databases created before this index need reindex before
+wallet spending can prepare membership paths.
+
 Bounded public shielded records use the existing coin-view cache and chainstate
 database, not a separate database or all-history snapshot store. Records and the
 consistent best-block marker share the final LevelDB batch. Damaged records raise
@@ -287,6 +295,17 @@ restoration, unlock/replay, competing receipts and synthetic pool/pending/rollba
 mechanics. Their public-fake wallet fixture has no valid payment proof. This is
 not end-to-end chain-rescan qualification or a restored-wallet spending test.
 There is still no usable shielded wallet balance, address or Send/Receive UI.
+
+An internal full-unlock method can prepare up to two distinct selected spend
+snapshots in selection order. It requires active regtest, current-chain confirmed
+ownership, unspent/nonpending notes and trusted current-root membership paths.
+Secure receiver/note buffers are ephemeral; no private witness file is written.
+Native tests use these snapshots to prove a real offline transfer with change
+and a two-input withdrawal outside wallet/chain locks, including restored receipt
+database state. The initial trusted deposit fixture is synthetic: this is not
+node funding, relay, full restored-wallet chain-rescan or usable-wallet approval.
+The nonblocking worker, in-flight job reservations and post-proof revalidation,
+funding/signing/commit path and UI remain unfinished.
 
 Normal builds of this branch reject experimental receiver key records instead
 of silently ignoring them. Do not open these disposable wallets with older

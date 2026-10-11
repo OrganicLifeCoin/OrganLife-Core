@@ -739,6 +739,9 @@ public:
     bool LoadPQShieldedReceiver(const uint256& genesis, const uint256& id, const pqshwallet::Record& record);
     bool FindPQShieldedNotes(const CTransaction& tx, std::vector<pqshwallet::Note>& notes, std::string& reason) const;
     bool GetPQShieldedNotes(const CCoinsView& view, std::vector<pqshwallet::Note>& notes, std::string& reason) const;
+    // Internal snapshot under cs_main; proving and later state revalidation belong outside this call.
+    bool GetPQShieldedSpends(const CCoinsView& view, const std::vector<COutPoint>& selected,
+                            std::vector<pqshwallet::Spend>& spends, std::string& reason) const;
     bool InvolvesPQShielded(const CTransaction& tx) const;
 #endif
     // Create or retry a pending, controller-local operator recovery key. Public

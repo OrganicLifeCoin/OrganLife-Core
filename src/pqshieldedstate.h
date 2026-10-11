@@ -27,7 +27,7 @@ class Frontier {
 public:
     uint32_t Count() const { return count; }
     Digest Root() const;
-    bool Append(const Digest& commitment);
+    bool Append(const Digest& commitment, RecordChanges* nodes = nullptr);
 
     template <typename Stream> void Serialize(Stream& s) const { s << count << branches; }
     template <typename Stream> void Unserialize(Stream& s) {
@@ -127,6 +127,13 @@ struct NoteState {
 };
 // Trusted public pool only; throws on corrupt positions/markers.
 NoteState LookupNote(const CCoinsView& view, const Digest& commitment, const Digest& nullifier);
+struct MembershipWitness {
+    Digest root{};
+    uint32_t occupied{}, index{};
+    std::array<Digest, 32> path{};
+};
+// Trusted current pool only. Missing/corrupt tree records require reindex.
+Optional<MembershipWitness> GetWitness(const CCoinsView& view, const Digest& commitment, const Digest& nullifier);
 bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo);
 bool SaveBlockUndo(CCoinsViewCache& view, const uint256& hash, const RecordUndo& undo);
 bool UndoBlock(CCoinsViewCache& view, const uint256& hash);

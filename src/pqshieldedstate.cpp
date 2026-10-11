@@ -23,6 +23,16 @@ Digest Hash(uint8_t kind, const Digest& left = {}, const Digest& right = {})
         throw std::runtime_error("experimental shielded tree hash failed");
     return result;
 }
+const std::array<Digest, 33>& EmptyRoots()
+{
+    static const auto roots = [] {
+        std::array<Digest, 33> result;
+        result[0] = Hash(0);
+        for (size_t level = 0; level < 32; ++level) result[level + 1] = Hash(2, result[level], result[level]);
+        return result;
+    }();
+    return roots;
+}
 Optional<Bytes> Read(const CCoinsView& view, const Bytes& key)
 {
     Bytes value;
@@ -36,6 +46,27 @@ Bytes DigestKey(unsigned char kind, const Digest& digest)
     CDataStream s(SER_DISK, 0); s << kind << digest;
     return {s.begin(), s.end()};
 }
+Bytes TreeKey(uint8_t level, uint32_t index)
+{
+    CDataStream s(SER_DISK, 0); s << uint8_t{'t'} << level << index;
+    return {s.begin(), s.end()};
+}
+Digest Subtree(const CCoinsView& view, uint8_t level, uint32_t index, uint32_t occupied)
+{
+    const uint64_t start = uint64_t(index) << level;
+    const uint64_t width = uint64_t{1} << level;
+    if (start >= occupied) return EmptyRoots()[level];
+    if (start + width <= occupied) {
+        const auto bytes = Read(view, TreeKey(level, index));
+        if (!bytes || bytes->size() != 40)
+            throw std::ios_base::failure("missing or malformed shielded tree node; reindex required");
+        CDataStream s(*bytes, SER_DISK, 0);
+        Digest digest; s >> digest;
+        if (!Canonical(digest)) throw std::ios_base::failure("noncanonical shielded tree node; reindex required");
+        return digest;
+    }
+    return Hash(2, Subtree(view, level - 1, index * 2, occupied), Subtree(view, level - 1, index * 2 + 1, occupied));
+}
 bool Matches(const CCoinsView& view, const RecordUndo& undo)
 {
     if (!undo.Valid()) return false;
@@ -45,22 +76,21 @@ bool Matches(const CCoinsView& view, const RecordUndo& undo)
 } // namespace
 Digest Frontier::Root() const
 {
-    static const auto empty = [] {
-        std::array<Digest, 33> roots;
-        roots[0] = Hash(0);
-        for (size_t level = 0; level < 32; ++level) roots[level + 1] = Hash(2, roots[level], roots[level]);
-        return roots;
-    }();
+    const auto& empty = EmptyRoots();
     Digest root = empty[0];
     for (size_t level = 0; level < 32; ++level)
         root = (count & (uint32_t{1} << level)) ? Hash(2, branches[level], root) : Hash(2, root, empty[level]);
     return root;
 }
-bool Frontier::Append(const Digest& commitment)
+bool Frontier::Append(const Digest& commitment, RecordChanges* nodes)
 {
     if (count == UINT32_MAX || !Canonical(commitment)) return false;
     Digest current = Hash(1, commitment);
     for (size_t level = 0; level < 32; ++level) {
+        if (nodes) {
+            CDataStream s(SER_DISK, 0); s << current;
+            (*nodes)[TreeKey(level, count >> level)] = Bytes(s.begin(), s.end());
+        }
         if (!(count & (uint32_t{1} << level))) {
             branches[level] = current;
             ++count;
@@ -151,6 +181,25 @@ NoteState LookupNote(const CCoinsView& view, const Digest& commitment, const Dig
     }
     return state;
 }
+Optional<MembershipWitness> GetWitness(const CCoinsView& view, const Digest& commitment, const Digest& nullifier)
+{
+    const auto state = LookupNote(view, commitment, nullifier);
+    if (!state.position || state.spent) return nullopt;
+    const auto pool = RequirePool(view);
+    MembershipWitness result;
+    result.root = pool.frontier.Root();
+    result.occupied = pool.frontier.Count();
+    result.index = *state.position;
+    auto root = Hash(1, commitment);
+    if (root != Subtree(view, 0, result.index, result.occupied))
+        throw std::ios_base::failure("shielded commitment leaf mismatch; reindex required");
+    for (uint8_t level = 0; level < 32; ++level) {
+        result.path[level] = Subtree(view, level, (result.index >> level) ^ 1, result.occupied);
+        root = (result.index >> level) & 1 ? Hash(2, result.path[level], root) : Hash(2, root, result.path[level]);
+    }
+    if (root != result.root) throw std::ios_base::failure("shielded membership root mismatch; reindex required");
+    return result;
+}
 bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo)
 {
     if (!Active(params, height)) return true;
@@ -225,8 +274,11 @@ bool PreparePoolTransition(const CCoinsView& view, const Bytes& statement,
         }
         CDataStream s(SER_DISK, 0); s << pool.frontier.Count();
         prepared[key] = Bytes(s.begin(), s.end());
-        if (!pool.frontier.Append(cm)) return fail("bad-shielded-tree-full");
+        if (!pool.frontier.Append(cm, &prepared)) return fail("bad-shielded-tree-full");
     }
+    for (const auto& change : prepared)
+        if (change.first[0] == 't' && Read(view, change.first))
+            throw std::ios_base::failure("pre-existing shielded append node; reindex required");
     if (!p.commitments.empty()) {
         pool.anchors.push_back({pool.frontier.Root(), pool.frontier.Count()});
         if (pool.anchors.size() > MAX_ANCHORS) pool.anchors.erase(pool.anchors.begin());

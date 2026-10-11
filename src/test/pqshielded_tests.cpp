@@ -12,6 +12,8 @@
 #include <evo/specialtx_validation.h>
 #include <boost/test/unit_test.hpp>
 
+extern "C" int32_t librustzcash_pqsh_tree_hash(uint8_t, const uint64_t*, const uint64_t*, uint64_t*);
+
 namespace {
 struct ShieldedSetup : BasicTestingSetup { ShieldedSetup() : BasicTestingSetup(CBaseChainParams::REGTEST) {} };
 struct ShieldedRecordDB : CCoinsViewDB {
@@ -28,6 +30,24 @@ struct ShieldedViewHeight {
     }
     ~ShieldedViewHeight() { mapBlockIndex.erase(hash); }
 };
+pqshielded::Bytes TreeKey(uint8_t level, uint32_t index)
+{
+    CDataStream key(SER_DISK, 0); key << uint8_t{'t'} << level << index;
+    return {key.begin(), key.end()};
+}
+pqshielded::Digest TreeHash(uint8_t kind, const pqshielded::Digest& left = {}, const pqshielded::Digest& right = {})
+{
+    pqshielded::Digest result{};
+    BOOST_REQUIRE_EQUAL(librustzcash_pqsh_tree_hash(kind, left.data(), right.data(), result.data()), 1);
+    return result;
+}
+void CheckWitness(const pqshielded::MembershipWitness& witness, const pqshielded::Digest& commitment)
+{
+    auto root = TreeHash(1, commitment);
+    for (size_t level = 0; level < witness.path.size(); ++level)
+        root = (witness.index >> level) & 1 ? TreeHash(2, witness.path[level], root) : TreeHash(2, root, witness.path[level]);
+    BOOST_CHECK(root == witness.root);
+}
 
 // Public test fields only; cryptographic witnesses are in the Rust fixture.
 std::vector<unsigned char> Statement(uint8_t action, CAmount deposit, CAmount withdrawal,
@@ -76,6 +96,148 @@ pqshielded::Bytes PoolStatement(const pqshielded::PoolState& pool, uint8_t actio
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqshielded_tests, ShieldedSetup)
+BOOST_AUTO_TEST_CASE(membership_witnesses_cover_partial_subtrees_undo_and_reopen)
+{
+    SetDataDir("pqshielded-witness-records");
+    ClearDatadirCache();
+    std::vector<pqshielded::Digest> commitments;
+    pqshielded::Digest nullifier{};
+    pqshielded::RecordUndo last_undo;
+    const auto tip = uint256S("01");
+    {
+        CCoinsViewDB database(1 << 20);
+        CCoinsViewCache view(&database);
+        view.SetBestBlock(tip);
+        for (uint64_t count = 1; count <= 65; ++count) {
+            pqshielded::RecordChanges changes;
+            pqshielded::RecordUndo undo;
+            std::string reason;
+            const auto statement = PoolStatement(pqshielded::LoadPool(view), 0, 101, 0, 1, 0, 1, count);
+            BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, statement, changes, reason));
+            BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+            pqshielded::Digest commitment; commitment.fill(count);
+            commitments.push_back(commitment);
+            const auto pool = pqshielded::RequirePool(view);
+            for (uint32_t index = 0; index < commitments.size(); ++index) {
+                const auto witness = pqshielded::GetWitness(view, commitments[index], nullifier);
+                BOOST_REQUIRE(witness);
+                BOOST_CHECK_EQUAL(witness->index, index);
+                BOOST_CHECK_EQUAL(witness->occupied, count);
+                BOOST_CHECK(witness->root == pool.frontier.Root());
+                CheckWitness(*witness, commitments[index]);
+            }
+            last_undo = std::move(undo);
+        }
+        BOOST_REQUIRE(view.Flush());
+    }
+    {
+        CCoinsViewDB database(1 << 20);
+        CCoinsViewCache view(&database);
+        BOOST_CHECK(view.GetBestBlock() == tip);
+        auto witness = pqshielded::GetWitness(view, commitments[0], nullifier);
+        BOOST_REQUIRE(witness);
+        CheckWitness(*witness, commitments[0]);
+        BOOST_REQUIRE(pqshielded::RestoreChanges(view, last_undo));
+        BOOST_CHECK(!pqshielded::GetWitness(view, commitments.back(), nullifier));
+        BOOST_REQUIRE(pqshielded::GetWitness(view, commitments[63], nullifier));
+        pqshielded::Bytes removed;
+        BOOST_CHECK(!view.GetPQShieldedRecord(TreeKey(0, 64), removed));
+        pqshielded::RecordChanges changes;
+        pqshielded::RecordUndo undo;
+        std::string reason;
+        BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(pqshielded::RequirePool(view), 0, 101, 0, 1, 0, 1, 66), changes, reason));
+        BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+        commitments.back().fill(66);
+        witness = pqshielded::GetWitness(view, commitments.back(), nullifier);
+        BOOST_REQUIRE(witness);
+        CheckWitness(*witness, commitments.back());
+        BOOST_REQUIRE(view.Flush());
+    }
+}
+BOOST_AUTO_TEST_CASE(membership_witnesses_fail_closed_on_corruption_and_spends)
+{
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    pqshielded::Digest cm{}, nf{}; cm.fill(2); nf.fill(3);
+    std::string reason;
+    BOOST_CHECK(!pqshielded::GetWitness(view, cm, nf));
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement({}, 0, 101, 0, 1, 0, 2), changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    BOOST_REQUIRE(pqshielded::GetWitness(view, cm, nf));
+    pqshielded::Bytes original;
+    BOOST_REQUIRE(view.GetPQShieldedRecord(TreeKey(0, 1), original));
+    auto noncanonical = original; std::fill_n(noncanonical.begin(), 8, 255);
+    auto mismatch = original; mismatch[0] ^= 1;
+    for (const auto& bad : {pqshielded::Bytes(39), pqshielded::Bytes(41), noncanonical, mismatch}) {
+        view.SetPQShieldedRecord(TreeKey(0, 1), bad);
+        BOOST_CHECK_THROW(pqshielded::GetWitness(view, cm, nf), std::ios_base::failure);
+    }
+    view.SetPQShieldedRecord(TreeKey(0, 1), nullopt);
+    BOOST_CHECK_THROW(pqshielded::GetWitness(view, cm, nf), std::ios_base::failure);
+    view.SetPQShieldedRecord(TreeKey(0, 1), original);
+    pqshielded::Bytes leaf;
+    BOOST_REQUIRE(view.GetPQShieldedRecord(TreeKey(0, 0), leaf));
+    view.SetPQShieldedRecord(TreeKey(0, 0), original);
+    BOOST_CHECK_THROW(pqshielded::GetWitness(view, cm, nf), std::ios_base::failure);
+    view.SetPQShieldedRecord(TreeKey(0, 0), leaf);
+    CDataStream nkey(SER_DISK, 0); nkey << uint8_t{'n'} << nf;
+    const pqshielded::Bytes spent_key(nkey.begin(), nkey.end());
+    view.SetPQShieldedRecord(spent_key, pqshielded::Bytes{1});
+    BOOST_CHECK(!pqshielded::GetWitness(view, cm, nf));
+    view.SetPQShieldedRecord(spent_key, nullopt);
+    // Completed subtree records are append-only until exact undo restores them.
+    view.SetPQShieldedRecord(TreeKey(0, 2), leaf);
+    BOOST_CHECK_THROW(pqshielded::PreparePoolTransition(view, PoolStatement(pqshielded::RequirePool(view), 0, 101, 0, 1, 0, 1, 4), changes, reason), std::ios_base::failure);
+    BOOST_CHECK(changes.empty());
+}
+BOOST_AUTO_TEST_CASE(completed_tree_nodes_keep_worst_case_block_undo_bounded)
+{
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    pqshielded::PoolState pool;
+    pool.balance = 100;
+    CDataStream frontier(SER_DISK, 0); frontier << uint32_t{0x7fffffff};
+    for (uint64_t level = 0; level < 32; ++level) {
+        pqshielded::Digest digest; digest.fill(level + 1); frontier << digest;
+    }
+    frontier >> pool.frontier;
+    pool.anchors.clear();
+    for (uint32_t i = 1; i < pqshielded::MAX_ANCHORS; ++i) {
+        pqshielded::Digest root; root.fill(i);
+        pool.anchors.push_back({root, i});
+    }
+    pool.anchors.push_back({pool.frontier.Root(), pool.frontier.Count()});
+    CDataStream encoded(SER_DISK, 0); encoded << pool;
+    view.SetPQShieldedRecord({'s'}, pqshielded::Bytes(encoded.begin(), encoded.end()));
+    view.SetPQShieldedRecord({'i'}, pqshielded::Bytes{1});
+    // Synthetic completed prefix permits high-bit path tests without billions of leaves.
+    for (uint8_t level = 0; level < 31; ++level) {
+        pqshielded::Digest branch; branch.fill(level + 1);
+        CDataStream node(SER_DISK, 0); node << branch;
+        view.SetPQShieldedRecord(TreeKey(level, (pool.frontier.Count() >> level) ^ 1), pqshielded::Bytes(node.begin(), node.end()));
+    }
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    std::string reason;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(pool, 1, 0, 0, 1, 2, 2, 1000), changes, reason));
+    BOOST_CHECK_EQUAL(std::count_if(changes.begin(), changes.end(), [](const auto& change) { return change.first[0] == 't'; }), 33);
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    for (uint32_t offset = 0; offset < 2; ++offset) {
+        pqshielded::Digest commitment{}, nullifier{}; commitment.fill(1002 + offset);
+        const auto witness = pqshielded::GetWitness(view, commitment, nullifier);
+        BOOST_REQUIRE(witness);
+        BOOST_CHECK_EQUAL(witness->index, 0x7fffffffU + offset);
+        BOOST_CHECK_EQUAL(witness->occupied, 0x80000001U);
+        CheckWitness(*witness, commitment);
+    }
+    CDataStream serialized(SER_DISK, 0); serialized << undo;
+    BOOST_CHECK_LE(serialized.size(), pqshielded::MAX_RECORD_VALUE);
+    BOOST_REQUIRE(pqshielded::SaveBlockUndo(view, uint256S("f00"), undo));
+    BOOST_REQUIRE(pqshielded::UndoBlock(view, uint256S("f00")));
+    BOOST_CHECK(pqshielded::RequirePool(view).frontier.Root() == pool.frontier.Root());
+}
 BOOST_AUTO_TEST_CASE(owned_note_public_state_tracks_undo_and_rejects_corruption)
 {
     CCoinsView base;

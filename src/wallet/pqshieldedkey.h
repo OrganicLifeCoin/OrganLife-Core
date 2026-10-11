@@ -56,6 +56,11 @@ struct Note {
     Optional<uint32_t> position;
     bool spent{false}, pending_spend{false};
 };
+struct Spend {
+    Note note;
+    Secret secret;
+    pqshielded::MembershipWitness witness;
+};
 uint256 ID(const Recipient& recipient, const uint256& genesis);
 bool Generate(Secret& secret, Recipient& recipient);
 bool Store(const Secret& secret, const Secret& master, const uint256& genesis, bool encrypt, Record& record);

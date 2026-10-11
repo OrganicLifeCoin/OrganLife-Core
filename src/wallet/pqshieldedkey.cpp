@@ -273,6 +273,43 @@ bool CWallet::GetPQShieldedNotes(const CCoinsView& view, std::vector<pqshwallet:
     }
 }
 
+bool CWallet::GetPQShieldedSpends(const CCoinsView& view, const std::vector<COutPoint>& selected,
+                                std::vector<pqshwallet::Spend>& spends, std::string& reason) const
+{
+    AssertLockHeld(cs_main);
+    LOCK2(cs_wallet, cs_KeyStore);
+    spends.clear(); reason.clear();
+    const auto fail = [&](const char* message) { reason = message; return false; };
+    if (!pqshielded::Active(Params(), chainActive.Height()))
+        return fail("Shielded spending is experimental and requires active regtest");
+    if (selected.empty() || selected.size() > 2 || std::set<COutPoint>(selected.begin(), selected.end()).size() != selected.size())
+        return fail("Select one or two distinct shielded notes");
+    std::vector<pqshwallet::Note> notes;
+    if (!GetPQShieldedNotes(view, notes, reason)) return false;
+    try {
+        std::vector<pqshwallet::Spend> result;
+        for (const auto& outpoint : selected) {
+            const auto found = std::find_if(notes.begin(), notes.end(), [&](const auto& note) { return note.outpoint == outpoint; });
+            if (found == notes.end() || !found->position || found->spent || found->pending_spend)
+                return fail("Selected shielded note is not confirmed, owned and available");
+            const auto witness = pqshielded::GetWitness(view, found->commitment, found->nullifier);
+            if (!witness || witness->index != *found->position)
+                return fail("Selected shielded note has no current membership witness");
+            pqshwallet::Spend spend;
+            if (!GetPQShieldedSecret(found->recipient, spend.secret))
+                return fail("Could not read shielded spending receiver");
+            spend.note = *found;
+            spend.witness = *witness;
+            result.push_back(std::move(spend));
+        }
+        spends = std::move(result);
+        return true;
+    } catch (const std::exception& e) {
+        reason = e.what();
+        return false;
+    }
+}
+
 bool CWallet::InvolvesPQShielded(const CTransaction& tx) const
 {
     if (!pqshielded::IsExperiment(tx)) return false;

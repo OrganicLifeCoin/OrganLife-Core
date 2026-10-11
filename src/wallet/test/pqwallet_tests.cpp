@@ -16,6 +16,7 @@
 #include <streams.h>
 #include <wallet/test/pqshielded_fixture.h>
 #include <crypto/common.h>
+#include <olc_pqsh_experiment.h>
 #endif
 #include <rpc/server.h>
 #include <script/sign.h>
@@ -89,6 +90,19 @@ void CheckWrongNetworkLoad(CWallet& wallet, const std::string& other_network)
     SelectParams(network);
 }
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+struct ShieldedActiveTip {
+    CBlockIndex tip;
+    CBlockIndex* previous{chainActive.Tip()};
+    const uint256 hash{uint256S("abc42")};
+    ShieldedActiveTip() {
+        tip.nHeight = pqshielded::ACTIVATION_HEIGHT;
+        tip.pprev = previous;
+        tip.phashBlock = &hash;
+        BOOST_REQUIRE(mapBlockIndex.emplace(hash, &tip).second);
+        chainActive.SetTip(&tip);
+    }
+    ~ShieldedActiveTip() { chainActive.SetTip(previous); mapBlockIndex.erase(hash); }
+};
 CTransactionRef ShieldedFixtureTransaction()
 {
     // Authenticated note envelope only; this synthetic callback fixture has no valid proof.
@@ -181,6 +195,211 @@ BOOST_AUTO_TEST_CASE(shielded_receiver_key_records_are_never_ignored)
 }
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+BOOST_AUTO_TEST_CASE(shielded_spend_snapshots_require_current_owned_unspent_unlocked_notes)
+{
+    LOCK(cs_main);
+    LoadShieldedFixtureReceiver(m_wallet);
+    const auto tx = ShieldedFixtureTransaction();
+    const COutPoint owned(tx->GetHash(), 0);
+    std::vector<pqshwallet::Spend> spends;
+    std::string reason;
+    m_wallet.TransactionAddedToMempool(tx);
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    ShieldedActiveTip active;
+    pqshielded::Payload payload;
+    BOOST_REQUIRE(pqshielded::DecodePayload(*tx, payload));
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(*pcoinsTip, payload.statement, changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(*pcoinsTip, changes, undo));
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    m_wallet.SetLastBlockProcessed(&active.tip);
+    BOOST_REQUIRE(m_wallet.AddToWalletIfInvolvingMe(tx, {CWalletTx::CONFIRMED, active.tip.nHeight, active.hash, 0}, true));
+    BOOST_REQUIRE_MESSAGE(m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason), reason);
+    BOOST_REQUIRE_EQUAL(spends.size(), 1U);
+    BOOST_CHECK(spends[0].note.outpoint == owned);
+    BOOST_CHECK(spends[0].note.plaintext == pqshwallet::Secret(pqshfixture::NOTE.begin(), pqshfixture::NOTE.end()));
+    BOOST_CHECK(spends[0].secret == pqshwallet::Secret(pqshfixture::RECEIVER_SECRET.begin(), pqshfixture::RECEIVER_SECRET.end()));
+    BOOST_CHECK_EQUAL(spends[0].witness.index, 0U);
+    BOOST_CHECK_EQUAL(spends[0].witness.occupied, 1U);
+    BOOST_CHECK(spends[0].witness.root == pqshielded::RequirePool(*pcoinsTip).frontier.Root());
+    for (const auto& selection : {std::vector<COutPoint>{}, std::vector<COutPoint>{owned, owned},
+                                 std::vector<COutPoint>{owned, owned, owned},
+                                 std::vector<COutPoint>{COutPoint(uint256S("bad"), 0)}}) {
+        BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, selection, spends, reason));
+        BOOST_CHECK(spends.empty());
+    }
+    EncryptTestWallet(m_wallet);
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE, true));
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE));
+    BOOST_REQUIRE(m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    BOOST_CHECK(spends.empty());
+    SelectParams(CBaseChainParams::REGTEST);
+    {
+        CWallet restored("shielded-spend-restored", WalletDatabase::CreateDummy());
+        BOOST_REQUIRE_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&restored), DB_LOAD_OK);
+        BOOST_REQUIRE(restored.Unlock(PASSPHRASE));
+        restored.SetLastBlockProcessed(&active.tip);
+        BOOST_REQUIRE(restored.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+        BOOST_CHECK_EQUAL(spends[0].note.value, 100);
+    }
+    CDataStream nkey(SER_DISK, 0); nkey << uint8_t{'n'} << spends[0].note.nullifier;
+    const pqshielded::Bytes spent_key(nkey.begin(), nkey.end());
+    pcoinsTip->SetPQShieldedRecord(spent_key, pqshielded::Bytes{1});
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    BOOST_CHECK(spends.empty());
+    pcoinsTip->SetPQShieldedRecord(spent_key, nullopt);
+    // Synthetic pending withdrawal exercises the same public mempool reservation.
+    CDataStream statement(SER_NETWORK, 0);
+    statement.write(reinterpret_cast<const char*>(payload.statement.data()), 44);
+    statement << uint8_t{2} << uint8_t{1} << uint8_t{0};
+    const auto pool = pqshielded::RequirePool(*pcoinsTip);
+    BOOST_REQUIRE(m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    statement << pool.frontier.Root() << pool.frontier.Count() << uint64_t{0} << uint64_t{99} << uint64_t{1} << spends[0].note.nullifier;
+    statement << uint32_t{8} << uint32_t{0} << uint32_t{0};
+    pqshielded::Payload pending;
+    pending.statement.assign(statement.begin(), statement.end()); pending.proof = {1};
+    CMutableTransaction withdrawal;
+    withdrawal.nVersion = 3; withdrawal.nType = CTransaction::PQ; withdrawal.sapData = nullopt;
+    withdrawal.extraPayload = pqshielded::EncodePayload(pending);
+    pq::KeyID destination{};
+    withdrawal.vout.emplace_back(99, pq::GetScript(destination));
+    const auto spender = MakeTransactionRef(withdrawal);
+    TestMemPoolEntryHelper entry;
+    BOOST_REQUIRE(mempool.addUnchecked(spender->GetHash(), entry.Fee(1).FromTx(*spender)));
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    BOOST_CHECK(spends.empty());
+    mempool.removeRecursive(*spender, MemPoolRemovalReason::REORG);
+    BOOST_REQUIRE(m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    CDataStream tree_key(SER_DISK, 0); tree_key << uint8_t{'t'} << uint8_t{0} << uint32_t{0};
+    const pqshielded::Bytes key(tree_key.begin(), tree_key.end());
+    pqshielded::Bytes original;
+    BOOST_REQUIRE(pcoinsTip->GetPQShieldedRecord(key, original));
+    pcoinsTip->SetPQShieldedRecord(key, pqshielded::Bytes(39));
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    BOOST_CHECK(spends.empty());
+    pcoinsTip->SetPQShieldedRecord(key, original);
+    BOOST_REQUIRE(pqshielded::RestoreChanges(*pcoinsTip, undo));
+    BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, {owned}, spends, reason));
+    BOOST_CHECK(spends.empty());
+}
+BOOST_AUTO_TEST_CASE(shielded_native_wallet_snapshot_proves_real_offline_transfer_and_change)
+{
+    // Synthetic trusted deposit receipt/pool, not node funding or chain admission.
+    std::vector<pqshwallet::Spend> spends;
+    pqshwallet::Recipient recipient{};
+    std::string reason;
+    ShieldedActiveTip active;
+    {
+        LOCK(cs_main);
+        LoadShieldedFixtureReceiver(m_wallet);
+        BOOST_REQUIRE(m_wallet.GeneratePQShieldedReceiver(recipient, reason));
+        const auto tx = ShieldedFixtureTransaction();
+        pqshielded::Payload payload;
+        BOOST_REQUIRE(pqshielded::DecodePayload(*tx, payload));
+        pqshielded::RecordChanges changes;
+        pqshielded::RecordUndo undo;
+        BOOST_REQUIRE(pqshielded::PreparePoolTransition(*pcoinsTip, payload.statement, changes, reason));
+        BOOST_REQUIRE(pqshielded::ApplyChanges(*pcoinsTip, changes, undo));
+        m_wallet.SetLastBlockProcessed(&active.tip);
+        BOOST_REQUIRE(m_wallet.AddToWalletIfInvolvingMe(tx, {CWalletTx::CONFIRMED, active.tip.nHeight, active.hash, 0}, true));
+        BOOST_REQUIRE(m_wallet.GetPQShieldedSpends(*pcoinsTip, {COutPoint(tx->GetHash(), 0)}, spends, reason));
+    }
+    pqshwallet::Secret request{'O','L','C','S','H','W','0','0'};
+    const auto append = [&](uint64_t value, size_t size) {
+        const auto offset = request.size(); request.resize(offset + size);
+        if (size == 4) WriteLE32(request.data() + offset, value);
+        else WriteLE64(request.data() + offset, value);
+    };
+    const auto digest = [&](const pqshielded::Digest& value) { for (auto word : value) append(word, 8); };
+    request.push_back(1); digest(spends[0].witness.root); append(spends[0].witness.occupied, 4);
+    append(0, 8); append(0, 8); append(1, 8); append(0, 4);
+    request.push_back(1);
+    request.insert(request.end(), spends[0].secret.begin(), spends[0].secret.end());
+    request.insert(request.end(), spends[0].note.plaintext.begin(), spends[0].note.plaintext.end());
+    append(spends[0].witness.index, 4);
+    for (const auto& sibling : spends[0].witness.path) digest(sibling);
+    request.push_back(2);
+    request.insert(request.end(), recipient.begin(), recipient.end()); append(90, 8);
+    const auto change = spends[0].note.recipient;
+    request.insert(request.end(), change.begin(), change.end()); append(9, 8);
+    pqshielded::Payload payment;
+    payment.statement.resize(OLC_PQSH_EXPERIMENT_MAX_STATEMENT_BYTES);
+    payment.proof.resize(OLC_PQSH_EXPERIMENT_MAX_PROOF_BYTES);
+    size_t statement_size = 0, proof_size = 0;
+    // Expensive proof generation runs without wallet or chain locks.
+    BOOST_REQUIRE_EQUAL(olc_pqsh_prove_payment(request.data(), request.size(), payment.statement.data(), payment.statement.size(),
+                                            &statement_size, payment.proof.data(), payment.proof.size(), &proof_size), 1);
+    payment.statement.resize(statement_size); payment.proof.resize(proof_size);
+    BOOST_REQUIRE_EQUAL(olc_pqsh_verify_experiment(payment.statement.data(), payment.statement.size(), payment.proof.data(), payment.proof.size()), 1);
+    request.clear(); spends.clear();
+    CMutableTransaction transfer;
+    transfer.nVersion = 3; transfer.nType = CTransaction::PQ; transfer.sapData = nullopt;
+    transfer.extraPayload = pqshielded::EncodePayload(payment);
+    const auto tx = MakeTransactionRef(transfer);
+    {
+        LOCK(cs_main);
+        std::vector<pqshwallet::Note> notes;
+        BOOST_REQUIRE(m_wallet.FindPQShieldedNotes(*tx, notes, reason));
+        BOOST_REQUIRE_EQUAL(notes.size(), 2U);
+        BOOST_CHECK_EQUAL(notes[0].value + notes[1].value, 99);
+        pqshielded::RecordChanges changes;
+        pqshielded::RecordUndo undo;
+        BOOST_REQUIRE(pqshielded::PreparePoolTransition(*pcoinsTip, payment.statement, changes, reason));
+        BOOST_REQUIRE(pqshielded::ApplyChanges(*pcoinsTip, changes, undo));
+        BOOST_REQUIRE(m_wallet.AddToWalletIfInvolvingMe(tx, {CWalletTx::CONFIRMED, active.tip.nHeight, active.hash, 0}, true));
+        const std::vector<COutPoint> reverse{COutPoint(tx->GetHash(), 1), COutPoint(tx->GetHash(), 0)};
+        BOOST_REQUIRE(m_wallet.GetPQShieldedSpends(*pcoinsTip, reverse, spends, reason));
+        BOOST_REQUIRE_EQUAL(spends.size(), 2U);
+        BOOST_CHECK_EQUAL(spends[0].note.value, 9);
+        BOOST_CHECK_EQUAL(spends[1].note.value, 90);
+        BOOST_CHECK_EQUAL(spends[0].witness.index, 2U);
+        BOOST_CHECK_EQUAL(spends[1].witness.index, 1U);
+        BOOST_CHECK(spends[0].witness.root == spends[1].witness.root);
+        CWallet restored("shielded-transfer-restored", WalletDatabase::CreateDummy());
+        BOOST_REQUIRE_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&restored), DB_LOAD_OK);
+        restored.SetLastBlockProcessed(&active.tip);
+        BOOST_REQUIRE(restored.GetPQShieldedSpends(*pcoinsTip, reverse, spends, reason));
+        BOOST_CHECK_EQUAL(spends[0].note.value + spends[1].note.value, 99);
+    }
+    // Prove both selected positions, including the partial right-edge subtree.
+    request = pqshwallet::Secret{'O','L','C','S','H','W','0','0'};
+    request.push_back(2); digest(spends[0].witness.root); append(spends[0].witness.occupied, 4);
+    append(0, 8); append(98, 8); append(1, 8); append(0, 4); request.push_back(2);
+    for (const auto& spend : spends) {
+        request.insert(request.end(), spend.secret.begin(), spend.secret.end());
+        request.insert(request.end(), spend.note.plaintext.begin(), spend.note.plaintext.end());
+        append(spend.witness.index, 4);
+        for (const auto& sibling : spend.witness.path) digest(sibling);
+    }
+    request.push_back(0);
+    payment.statement.resize(OLC_PQSH_EXPERIMENT_MAX_STATEMENT_BYTES);
+    payment.proof.resize(OLC_PQSH_EXPERIMENT_MAX_PROOF_BYTES);
+    BOOST_REQUIRE_EQUAL(olc_pqsh_prove_payment(request.data(), request.size(), payment.statement.data(), payment.statement.size(),
+                                            &statement_size, payment.proof.data(), payment.proof.size(), &proof_size), 1);
+    payment.statement.resize(statement_size); payment.proof.resize(proof_size);
+    BOOST_REQUIRE_EQUAL(olc_pqsh_verify_experiment(payment.statement.data(), payment.statement.size(), payment.proof.data(), payment.proof.size()), 1);
+    pqshwallet::Secret{}.swap(request);
+    {
+        LOCK(cs_main);
+        const std::vector<COutPoint> selected{spends[0].note.outpoint, spends[1].note.outpoint};
+        pqshielded::RecordChanges changes;
+        pqshielded::RecordUndo undo;
+        BOOST_REQUIRE(pqshielded::PreparePoolTransition(*pcoinsTip, payment.statement, changes, reason));
+        BOOST_REQUIRE(pqshielded::ApplyChanges(*pcoinsTip, changes, undo));
+        BOOST_CHECK_EQUAL(pqshielded::RequirePool(*pcoinsTip).balance, 0);
+        BOOST_CHECK(!m_wallet.GetPQShieldedSpends(*pcoinsTip, selected, spends, reason));
+        BOOST_CHECK(spends.empty());
+        BOOST_REQUIRE(pqshielded::RestoreChanges(*pcoinsTip, undo));
+        BOOST_REQUIRE(m_wallet.GetPQShieldedSpends(*pcoinsTip, selected, spends, reason));
+        BOOST_CHECK_EQUAL(spends[0].note.value + spends[1].note.value, 99);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(shielded_owned_envelopes_persist_in_existing_wallet_transactions)
 {
     const auto path = GetDataDir() / "shielded-notes";
