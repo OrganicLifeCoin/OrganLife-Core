@@ -7,19 +7,23 @@ use aes_gcm::{
 use hkdf::Hkdf;
 use ml_kem::{
     ml_kem_768::Ciphertext, Decapsulate, DecapsulationKey768, Encapsulate, EncapsulationKey768,
-    Kem, KeyExport, MlKem768,
+    Kem, KeyExport, MlKem768, Seed,
 };
 use sha2::Sha256;
 use triton_vm::prelude::*;
 use zeroize::Zeroizing;
 
 pub const ENVELOPE_BYTES: usize = 1204;
+pub const SECRET_BYTES: usize = 104;
+pub const RECIPIENT_BYTES: usize = 1224;
+pub const NOTE_BYTES: usize = 88;
+const OWNER_SECRET_BYTES: usize = 40;
 const KEM_BYTES: usize = 1088;
 const NONCE_BYTES: usize = 12;
 const SUITE: &[u8] = b"OLC-PQSH-note-MLKEM768-HKDFSHA256-AES256GCM-v0";
 
 pub struct Receiver {
-    owner_secret: Digest,
+    owner_secret: Zeroizing<[u64; 5]>,
     decapsulation_key: DecapsulationKey768,
 }
 
@@ -31,30 +35,91 @@ pub struct Recipient {
 impl Receiver {
     pub fn generate() -> Self {
         Self {
-            owner_secret: rand::random(),
+            owner_secret: Zeroizing::new(
+                rand::random::<Digest>().values().map(|word| word.value()),
+            ),
             decapsulation_key: MlKem768::generate_keypair().0,
         }
     }
 
     pub fn recipient(&self) -> Recipient {
         Recipient {
-            owner_lock: owner_lock(self.owner_secret),
+            owner_lock: owner_lock(self.owner_secret()),
             encapsulation_key: self.decapsulation_key.encapsulation_key().clone(),
         }
+    }
+
+    fn owner_secret(&self) -> Digest {
+        Digest::new(std::array::from_fn(|i| {
+            BFieldElement::new(self.owner_secret[i])
+        }))
+    }
+
+    /// Serialize only the fixed recoverable wallet secret representation.
+    pub fn secret_bytes(&self) -> Zeroizing<[u8; SECRET_BYTES]> {
+        let mut bytes = Zeroizing::new([0; SECRET_BYTES]);
+        for (i, word) in self.owner_secret.iter().enumerate() {
+            bytes[i * 8..(i + 1) * 8].copy_from_slice(&word.to_le_bytes());
+        }
+        let seed = Zeroizing::new(
+            self.decapsulation_key
+                .to_seed()
+                .expect("receiver keys are generated from a seed"),
+        );
+        bytes[OWNER_SECRET_BYTES..].copy_from_slice(seed.as_slice());
+        bytes
+    }
+
+    /// Restore a receiver from canonical owner-secret words and its ML-KEM seed.
+    pub fn from_secret_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() != SECRET_BYTES {
+            return Err("invalid receiver secret size");
+        }
+        let mut words = Zeroizing::new([0_u64; 5]);
+        for (i, word) in words.iter_mut().enumerate() {
+            let value = u64::from_le_bytes(
+                bytes[i * 8..(i + 1) * 8]
+                    .try_into()
+                    .expect("fixed-width owner secret word"),
+            );
+            if value >= BFieldElement::P {
+                return Err("noncanonical owner secret");
+            }
+            *word = value;
+        }
+        let seed = Zeroizing::new(
+            Seed::try_from(&bytes[OWNER_SECRET_BYTES..]).map_err(|_| "invalid ML-KEM seed size")?,
+        );
+        Ok(Self {
+            owner_secret: words,
+            decapsulation_key: DecapsulationKey768::from_seed(*seed),
+        })
+    }
+
+    pub fn recipient_bytes(&self) -> [u8; RECIPIENT_BYTES] {
+        let recipient = self.recipient();
+        let mut bytes = [0; RECIPIENT_BYTES];
+        for (i, word) in recipient.owner_lock.values().iter().enumerate() {
+            bytes[i * 8..(i + 1) * 8].copy_from_slice(&word.value().to_le_bytes());
+        }
+        let encoded_key = recipient.encapsulation_key.to_bytes();
+        bytes[OWNER_SECRET_BYTES..].copy_from_slice(encoded_key.as_slice());
+        bytes
     }
 
     pub fn spend(&self, note: Note, index: u32, tree: &NoteTree) -> Result<Spend, &'static str> {
         Ok(Spend {
             note,
-            secret: self.owner_secret,
+            secret: self.owner_secret(),
             index,
             path: tree.path(index)?,
         })
     }
 }
 
-fn encode_note(note: &Note) -> Vec<u8> {
-    let mut bytes = note.value.to_le_bytes().to_vec();
+fn encode_note(note: &Note) -> Zeroizing<Vec<u8>> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(NOTE_BYTES));
+    bytes.extend(note.value.to_le_bytes());
     for digest in [note.randomness, note.owner_lock] {
         for word in digest.values() {
             bytes.extend(word.value().to_le_bytes());
@@ -63,16 +128,25 @@ fn encode_note(note: &Note) -> Vec<u8> {
     bytes
 }
 
+pub fn encode_recovered_note(note: &Note) -> Zeroizing<[u8; NOTE_BYTES]> {
+    let encoded = encode_note(note);
+    let mut bytes = Zeroizing::new([0; NOTE_BYTES]);
+    bytes.copy_from_slice(&encoded);
+    bytes
+}
+
 fn decode_note(bytes: &[u8]) -> Result<Note, &'static str> {
     if bytes.len() != 88 {
         return Err("invalid recovered note");
     }
-    let words: Vec<_> = bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|chunk| u64::from_le_bytes(*chunk))
-        .collect();
+    let words = Zeroizing::new(
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| u64::from_le_bytes(*chunk))
+            .collect::<Vec<_>>(),
+    );
     if !(1..=MAX_MONEY).contains(&words[0])
         || words[1..].iter().any(|&word| word >= BFieldElement::P)
     {
@@ -151,7 +225,7 @@ pub fn seal(
     context: &[u8],
     index: u32,
 ) -> Result<Vec<u8>, &'static str> {
-    let plaintext = Zeroizing::new(encode_note(note));
+    let plaintext = encode_note(note);
     encrypt_record(&plaintext, recipient, note.commitment(), context, index)
 }
 
@@ -186,7 +260,7 @@ pub fn recover(
             .map_err(|_| "note recovery failed")?,
     );
     let note = decode_note(&plaintext)?;
-    if note.owner_lock != owner_lock(receiver.owner_secret) || note.commitment() != commitment {
+    if note.owner_lock != owner_lock(receiver.owner_secret()) || note.commitment() != commitment {
         return Err("recovered note is not owned or does not match commitment");
     }
     Ok(note)

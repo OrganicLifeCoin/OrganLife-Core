@@ -36,6 +36,7 @@ namespace DBKeys {
     const std::string MASTER_KEY{"mkey"};
     const std::string PQ_KEY{"pqkey44"};
     const std::string PQ_OPERATOR_RECOVERY{"pqoperatorrecovery44"};
+    const std::string PQ_SHIELDED_RECEIVER{"pqshreceiver0"};
     const std::string MINVERSION{"minversion"};
     const std::string NAME{"name"};
     const std::string ORDERPOSNEXT{"orderposnext"};
@@ -203,6 +204,19 @@ bool WalletBatch::ErasePQKey(const pq::KeyID& id)
 {
     return EraseIC(std::make_pair(DBKeys::PQ_KEY, id));
 }
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+bool WalletBatch::WritePQShieldedReceiver(const uint256& genesis, const uint256& id,
+                                         const pqshwallet::Record& record, bool overwrite)
+{
+    return WriteIC(std::make_pair(DBKeys::PQ_SHIELDED_RECEIVER, std::make_pair(genesis, id)), record, overwrite);
+}
+
+bool WalletBatch::ErasePQShieldedReceiver(const uint256& genesis, const uint256& id)
+{
+    return EraseIC(std::make_pair(DBKeys::PQ_SHIELDED_RECEIVER, std::make_pair(genesis, id)));
+}
+#endif
 
 bool WalletBatch::WritePQOperatorRecovery(const uint256& genesis, const pq::KeyID& id,
                                          const pqwallet::OperatorRecovery& recovery, bool overwrite)
@@ -500,6 +514,23 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
                 return false;
             }
             wss.fIsEncrypted = true;
+        } else if (strType == DBKeys::PQ_SHIELDED_RECEIVER) {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+            uint256 genesis, id;
+            pqshwallet::Record record;
+            ssKey >> genesis >> id;
+            ssValue >> record;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQShieldedReceiver(genesis, id, record)) {
+                strErr = "Error reading wallet database: shielded receiver corrupt or wrong chain";
+                return false;
+            }
+            wss.fHasEncryptedPQKeys |= record.version == 1;
+            wss.fHasPlainPQKeys |= record.version == 0;
+            wss.fIsEncrypted |= record.version == 1;
+#else
+            strErr = "Error reading wallet database: experimental shielded receivers require an experimental build";
+            return false;
+#endif
         } else if (strType == DBKeys::PQ_KEY) {
             pq::KeyID id;
             pqwallet::Record record;
@@ -674,6 +705,7 @@ bool WalletBatch::IsKeyType(const std::string& strType)
     return (strType == DBKeys::KEY ||
             strType == DBKeys::MASTER_KEY || strType == DBKeys::CRYPTED_KEY || strType == DBKeys::PQ_KEY ||
             strType == DBKeys::PQ_OPERATOR_RECOVERY ||
+            strType == DBKeys::PQ_SHIELDED_RECEIVER ||
             strType == DBKeys::SAP_KEY || strType == DBKeys::SAP_KEY_CRIPTED);
 }
 

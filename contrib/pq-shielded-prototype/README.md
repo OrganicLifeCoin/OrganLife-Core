@@ -238,6 +238,36 @@ unaudited](https://docs.rs/ml-kem/0.3.2/ml_kem/).
 The historical AES-GCM audit does not certify this version or this composition.
 Standard algorithms do not certify recipient anonymity or the complete payment system.
 
+### Experimental receiver custody
+
+The optional regtest wallet can now store real receiver secrets in its existing
+wallet database. A receiver uses five canonical owner-secret words and the
+64-byte ML-KEM seed. The public tuple contains the owner lock and the ML-KEM
+encapsulation key. These internal bytes are not a final receiving address.
+
+Unencrypted wallets store the secret with the existing secure allocator.
+Wallet encryption replaces it with a fixed-size XChaCha20-Poly1305 record in
+the same database transaction as the wallet master key. The storage key has a
+separate derivation domain; the authentication binds the record version, chain
+genesis and public receiver. Every decrypted or plain secret must reconstruct
+that receiver. Locked and staking-only wallets cannot create or read secrets.
+Configured automatic backups complete before a new receiver is returned;
+users can still disable automatic backups under the existing wallet policy.
+Restart, backup restore and passphrase changes have native wallet tests.
+
+The C recovery interface returns a note only after checking its authenticated
+envelope, exact output index, owner lock and commitment. It does not verify a
+proof, chain membership, confirmations or whether the note has been spent.
+Do not credit a balance or authorize a spend from recovery alone. Receiver
+storage is not wallet scanning, durable note storage or restored-wallet spending.
+There is no receiver RPC, address export, GUI control or private wallet prover.
+
+Normal builds of this branch reject experimental receiver key records instead
+of silently ignoring them. Do not open these disposable wallets with older
+binaries. Encryption does not remove earlier unencrypted wallet backups.
+Zeroizing receiver storage and temporary seeds do not harden all VM witness
+copies or certify the cryptographic composition.
+
 ## Integration limits
 
 Observed payment proofs contain approximately 0.77-0.88 MB of native data.
@@ -258,7 +288,8 @@ they do not establish wallet recovery. The VM also copies secret witnesses, so t
 key storage.
 
 Node integration requires an independently reviewed protocol and resource budget.
-Wallet recovery, backups, address formats and an isolated network require separate work.
+Wallet note storage, scanning, restored-wallet spending, address formats and
+public network qualification require separate work.
 Mac ARM64 and Linux x86-64 tests do not replace Linux ARM64 tests.
 There is no client-ready or value-bearing release from this experiment.
 

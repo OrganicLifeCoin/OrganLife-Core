@@ -11,6 +11,7 @@
 #include "wallet/db.h"
 #include "wallet/hdchain.h"
 #include "wallet/pqkey.h"
+#include "wallet/pqshieldedkey.h"
 #include "key.h"
 #include "keystore.h"
 #include "script/keyorigin.h"
@@ -155,6 +156,11 @@ public:
     bool WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey);
     bool WritePQKey(const pq::KeyID& id, const pqwallet::Record& record, bool overwrite = false);
     bool ErasePQKey(const pq::KeyID& id);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    bool WritePQShieldedReceiver(const uint256& genesis, const uint256& id,
+                                 const pqshwallet::Record& record, bool overwrite = false);
+    bool ErasePQShieldedReceiver(const uint256& genesis, const uint256& id);
+#endif
     bool WritePQOperatorRecovery(const uint256& genesis, const pq::KeyID& id,
                                  const pqwallet::OperatorRecovery& recovery, bool overwrite = false);
 

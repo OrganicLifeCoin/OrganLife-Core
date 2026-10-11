@@ -31,6 +31,7 @@
 #include "script/ismine.h"
 #include "wallet/scriptpubkeyman.h"
 #include "wallet/pqkey.h"
+#include "wallet/pqshieldedkey.h"
 #include "sapling/saplingscriptpubkeyman.h"
 #include "validation.h"
 #include "wallet/walletdb.h"
@@ -592,6 +593,9 @@ private:
 
     std::map<pq::KeyID, pqwallet::Record> m_pq_keys GUARDED_BY(cs_KeyStore);
     std::map<pq::KeyID, pqwallet::OperatorRecovery> m_pq_operator_recovery GUARDED_BY(cs_KeyStore);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    std::map<uint256, pqshwallet::Record> m_pq_shielded_receivers GUARDED_BY(cs_KeyStore);
+#endif
     bool PreparePQOperatorExport(const mldsa44::PublicKey& public_key, pqwallet::Record& record,
                                  pqwallet::SecureBytes& wrapping, std::string& reason);
     bool CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, uint8_t mode,
@@ -728,6 +732,12 @@ public:
     bool GetPQKey(const std::string& address, mldsa44::Key& key) const;
     bool GetPQKey(const pq::KeyID& id, mldsa44::Key& key, bool staking) const;
     bool LoadPQKey(const pq::KeyID& id, const pqwallet::Record& record);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    bool GeneratePQShieldedReceiver(pqshwallet::Recipient& recipient, std::string& reason);
+    std::vector<pqshwallet::Recipient> GetPQShieldedReceivers() const;
+    bool GetPQShieldedSecret(const pqshwallet::Recipient& recipient, pqshwallet::Secret& secret) const;
+    bool LoadPQShieldedReceiver(const uint256& genesis, const uint256& id, const pqshwallet::Record& record);
+#endif
     // Create or retry a pending, controller-local operator recovery key. Public
     // identity is returned only after an exclusive encrypted wallet snapshot.
     bool PreparePQOperator(const fs::path& backup, mldsa44::PublicKey& public_key, std::string& reason);

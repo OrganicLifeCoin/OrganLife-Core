@@ -435,6 +435,9 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
             return false;
 
         bool keyPass = mapCryptedKeys.empty() && m_pq_keys.empty() && m_pq_operator_recovery.empty();
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        keyPass &= m_pq_shielded_receivers.empty();
+#endif
         bool keyFail = false;
         CryptedKeyMap::const_iterator mi = mapCryptedKeys.begin();
         for (; mi != mapCryptedKeys.end(); ++mi) {
@@ -477,6 +480,15 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                     Params().NetworkIDString(), Params().GetConsensus().hashGenesisBlock, key)) return false;
             keyPass = true;
         }
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        for (const auto& entry : m_pq_shielded_receivers) {
+            pqshwallet::Secret secret;
+            if (entry.second.version != 1 ||
+                !pqshwallet::Read(entry.second, vMasterKeyIn, Params().GetConsensus().hashGenesisBlock, secret)) return false;
+            keyPass = true;
+        }
+#endif
 
         if (!keyPass) return false;
 
@@ -855,6 +867,17 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         LOCK(cs_KeyStore);
         std::map<pq::KeyID, pqwallet::Record> encrypted_pq_keys;
         std::map<pq::KeyID, pqwallet::OperatorRecovery> encrypted_operator_recovery;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        std::map<uint256, pqshwallet::Record> encrypted_shielded_receivers;
+        for (const auto& entry : m_pq_shielded_receivers) {
+            pqshwallet::Record record;
+            pqshwallet::Secret secret;
+            const auto& genesis = Params().GetConsensus().hashGenesisBlock;
+            if (entry.second.version != 0 || !pqshwallet::Read(entry.second, {}, genesis, secret) ||
+                !pqshwallet::Store(secret, vMasterKey, genesis, true, record)) return false;
+            encrypted_shielded_receivers.emplace(entry.first, std::move(record));
+        }
+#endif
         for (const auto& entry : m_pq_keys) {
             pqwallet::Record record;
             if (entry.second.version != 4 ||
@@ -902,7 +925,17 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 return false;
             }
         }
-
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        for (const auto& entry : encrypted_shielded_receivers) {
+            if (!encrypted_batch->WritePQShieldedReceiver(Params().GetConsensus().hashGenesisBlock,
+                                                          entry.first, entry.second, true)) {
+                encrypted_batch->TxnAbort();
+                delete encrypted_batch;
+                encrypted_batch = nullptr;
+                return false;
+            }
+        }
+#endif
 
         if (!EncryptKeys(vMasterKey) || (m_sspk_man->IsEnabled() && !m_sspk_man->EncryptSaplingKeys(vMasterKey))) {
             encrypted_batch->TxnAbort();
@@ -926,6 +959,9 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         mapMasterKeys.emplace(master_key_id, kMasterKey);
         m_pq_keys = std::move(encrypted_pq_keys);
         m_pq_operator_recovery = std::move(encrypted_operator_recovery);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        m_pq_shielded_receivers = std::move(encrypted_shielded_receivers);
+#endif
 
         delete encrypted_batch;
         encrypted_batch = nullptr;

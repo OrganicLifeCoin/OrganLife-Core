@@ -144,7 +144,247 @@ BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(pqwallet_tests, RegisteredWallet)
 
+BOOST_AUTO_TEST_CASE(shielded_receiver_key_records_are_never_ignored)
+{
+    BOOST_CHECK(WalletBatch::IsKeyType("pqshreceiver0"));
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Write(
+        std::make_pair(std::string("pqshreceiver0"), uint256S("01")), uint8_t{0}));
+    CWallet loaded("shielded-unsupported-key", WalletDatabase::CreateDummy());
+    BOOST_CHECK_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&loaded), DB_CORRUPT);
+}
+
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+BOOST_AUTO_TEST_CASE(shielded_receiver_plain_restart_and_backup_restore)
+{
+    const auto path = GetDataDir() / "shielded-receiver-plain";
+    const auto backup = GetDataDir() / "shielded-receiver-backup.dat";
+    pqshwallet::Recipient recipient{};
+    pqshwallet::Secret secret;
+    std::string reason;
+    {
+        DiskWallet original("shielded-receiver-plain", WalletDatabase::Create(path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(original.LoadWallet(first_run), DB_LOAD_OK);
+        BOOST_REQUIRE_MESSAGE(original.GeneratePQShieldedReceiver(recipient, reason), reason);
+        BOOST_REQUIRE(original.GetPQShieldedSecret(recipient, secret));
+        BOOST_REQUIRE_EQUAL(secret.size(), pqshwallet::SECRET_SIZE);
+        BOOST_REQUIRE(original.BackupWallet(backup.string(), true));
+    }
+    for (const auto& restored_path : {path, backup}) {
+        DiskWallet restored("shielded-restored", WalletDatabase::Create(restored_path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(restored.LoadWallet(first_run), DB_LOAD_OK);
+        BOOST_CHECK(!restored.IsCrypted());
+        BOOST_REQUIRE_EQUAL(restored.GetPQShieldedReceivers().size(), 1U);
+        BOOST_CHECK(restored.GetPQShieldedReceivers()[0] == recipient);
+        pqshwallet::Secret recovered;
+        BOOST_REQUIRE(restored.GetPQShieldedSecret(recipient, recovered));
+        BOOST_CHECK(recovered == secret);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(shielded_receiver_configured_backup_precedes_publication)
+{
+    struct RestoreSetting { ~RestoreSetting() { gArgs.ForceSetArg("-createwalletbackups", "0"); } } restore;
+    gArgs.ForceSetArg("-createwalletbackups", "2");
+    const auto path = GetDataDir() / "shielded-auto-backup";
+    pqshwallet::Recipient recipient{};
+    pqshwallet::Secret secret;
+    std::string reason;
+    {
+        DiskWallet original("shielded-auto-backup", WalletDatabase::Create(path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(original.LoadWallet(first_run), DB_LOAD_OK);
+        BOOST_REQUIRE(original.GeneratePQShieldedReceiver(recipient, reason));
+        BOOST_REQUIRE(original.GetPQShieldedSecret(recipient, secret));
+    }
+    std::vector<fs::path> backups;
+    const auto directory = GetDataDir() / "backups";
+    for (const auto& item : fs::directory_iterator(directory))
+        if (item.path().stem().string() == "shielded-auto-backup") backups.push_back(item.path());
+    BOOST_REQUIRE_EQUAL(backups.size(), 1U);
+    DiskWallet restored("shielded-auto-restored", WalletDatabase::Create(backups[0]));
+    bool first_run;
+    BOOST_REQUIRE_EQUAL(restored.LoadWallet(first_run), DB_LOAD_OK);
+    pqshwallet::Secret recovered;
+    BOOST_REQUIRE(restored.GetPQShieldedSecret(recipient, recovered));
+    BOOST_CHECK(recovered == secret);
+
+    // A regular file cannot be used as the configured automatic backup folder.
+    const auto saved = GetDataDir() / "shielded-saved-backups";
+    fs::rename(directory, saved);
+    struct RestoreDirectory {
+        fs::path original, saved;
+        ~RestoreDirectory() { fs::remove(original); fs::rename(saved, original); }
+    } restore_directory{directory, saved};
+    { std::ofstream file(directory.string()); file << "not a directory"; }
+    const auto count = m_wallet.GetPQShieldedReceivers().size();
+    BOOST_CHECK(!m_wallet.GeneratePQShieldedReceiver(recipient, reason));
+    BOOST_CHECK(recipient == pqshwallet::Recipient{});
+    BOOST_CHECK_EQUAL(m_wallet.GetPQShieldedReceivers().size(), count);
+    CWallet reloaded("shielded-failed-backup", WalletDatabase::CreateDummy());
+    BOOST_REQUIRE_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&reloaded), DB_LOAD_OK);
+    BOOST_CHECK_EQUAL(reloaded.GetPQShieldedReceivers().size(), count);
+}
+
+BOOST_AUTO_TEST_CASE(shielded_receiver_encryption_full_unlock_and_passphrase_restore)
+{
+    const auto path = GetDataDir() / "shielded-receiver-encrypted";
+    const auto backup = GetDataDir() / "shielded-receiver-encrypted-backup.dat";
+    pqshwallet::Recipient first{}, second{}, blocked{};
+    pqshwallet::Secret first_secret, second_secret;
+    std::string reason;
+    {
+        DiskWallet original("shielded-receiver-encrypted", WalletDatabase::Create(path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(original.LoadWallet(first_run), DB_LOAD_OK);
+        BOOST_REQUIRE_MESSAGE(original.GeneratePQShieldedReceiver(first, reason), reason);
+        BOOST_REQUIRE(original.GetPQShieldedSecret(first, first_secret));
+        BOOST_REQUIRE(original.EncryptWallet(PASSPHRASE));
+        BOOST_CHECK(!original.GetPQShieldedSecret(first, second_secret));
+        BOOST_CHECK(second_secret.empty());
+        BOOST_CHECK(!original.GeneratePQShieldedReceiver(blocked, reason));
+        BOOST_CHECK(blocked == pqshwallet::Recipient{});
+        BOOST_REQUIRE(original.Unlock(PASSPHRASE, true));
+        BOOST_CHECK(!original.GetPQShieldedSecret(first, second_secret));
+        BOOST_CHECK(!original.GeneratePQShieldedReceiver(blocked, reason));
+        BOOST_REQUIRE(original.Unlock(PASSPHRASE));
+        BOOST_REQUIRE_MESSAGE(original.GeneratePQShieldedReceiver(second, reason), reason);
+        BOOST_REQUIRE(original.GetPQShieldedSecret(second, second_secret));
+        BOOST_CHECK(first != second);
+        BOOST_CHECK_EQUAL(original.GetPQShieldedReceivers().size(), 2U);
+        BOOST_REQUIRE(original.ChangeWalletPassphrase(PASSPHRASE, NEW_PASSPHRASE));
+        BOOST_REQUIRE(original.Lock());
+        BOOST_CHECK(!original.Unlock(PASSPHRASE));
+        BOOST_REQUIRE(original.Unlock(NEW_PASSPHRASE));
+        pqshwallet::Secret recovered;
+        BOOST_REQUIRE(original.GetPQShieldedSecret(first, recovered));
+        BOOST_CHECK(recovered == first_secret);
+        BOOST_REQUIRE(original.BackupWallet(backup.string(), true));
+    }
+    for (const auto& restored_path : {path, backup}) {
+        DiskWallet restored("shielded-encrypted-restored", WalletDatabase::Create(restored_path));
+        bool first_run;
+        BOOST_REQUIRE_EQUAL(restored.LoadWallet(first_run), DB_LOAD_OK);
+        BOOST_CHECK(restored.IsLocked());
+        BOOST_REQUIRE_EQUAL(restored.GetPQShieldedReceivers().size(), 2U);
+        pqshwallet::Secret recovered;
+        BOOST_CHECK(!restored.GetPQShieldedSecret(first, recovered));
+        BOOST_CHECK(!restored.Unlock(PASSPHRASE));
+        BOOST_REQUIRE(restored.Unlock(NEW_PASSPHRASE));
+        BOOST_REQUIRE(restored.GetPQShieldedSecret(first, recovered));
+        BOOST_CHECK(recovered == first_secret);
+        BOOST_REQUIRE(restored.GetPQShieldedSecret(second, recovered));
+        BOOST_CHECK(recovered == second_secret);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(shielded_receiver_records_fail_closed_on_corruption_and_wrong_chain)
+{
+    pqshwallet::Secret secret, master(32, 7), recovered;
+    pqshwallet::Recipient recipient{};
+    BOOST_REQUIRE(pqshwallet::Generate(secret, recipient));
+    const auto genesis = Params().GetConsensus().hashGenesisBlock;
+    const auto id = pqshwallet::ID(recipient, genesis);
+    pqshwallet::Record plain, encrypted;
+    BOOST_REQUIRE(pqshwallet::Store(secret, {}, genesis, false, plain));
+    BOOST_REQUIRE(pqshwallet::Store(secret, master, genesis, true, encrypted));
+    BOOST_REQUIRE(pqshwallet::Read(encrypted, master, genesis, recovered));
+    BOOST_CHECK(recovered == secret);
+    BOOST_CHECK(encrypted.plaintext.bytes.empty());
+    CDataStream encoded(SER_DISK, 0);
+    encoded << encrypted;
+    BOOST_CHECK_EQUAL(encoded.size(), 1U + pqshwallet::RECIPIENT_SIZE + 24U + 120U);
+    BOOST_CHECK(std::search(encoded.begin(), encoded.end(), secret.begin(), secret.end()) == encoded.end());
+    BOOST_CHECK(!pqshwallet::Read(encrypted, pqshwallet::Secret(32, 8), genesis, recovered));
+    BOOST_CHECK(recovered.empty());
+    BOOST_CHECK(!pqshwallet::Read(encrypted, master, uint256S("01"), recovered));
+    for (int part = 0; part < 4; ++part) {
+        auto bad = encrypted;
+        if (part == 0) bad.recipient[0] ^= 1;
+        if (part == 1) bad.nonce[0] ^= 1;
+        if (part == 2) bad.ciphertext[0] ^= 1;
+        if (part == 3) bad.version = 2;
+        BOOST_CHECK(!pqshwallet::Read(bad, master, genesis, recovered));
+        BOOST_CHECK(recovered.empty());
+    }
+    auto bad_plain = plain;
+    bad_plain.plaintext.bytes[0] ^= 1;
+    BOOST_CHECK(!pqshwallet::Read(bad_plain, {}, genesis, recovered));
+    BOOST_CHECK(!m_wallet.LoadPQShieldedReceiver(genesis, uint256S("01"), plain));
+    BOOST_CHECK(!m_wallet.LoadPQShieldedReceiver(uint256S("01"), id, plain));
+    BOOST_CHECK(m_wallet.GetPQShieldedReceivers().empty());
+    const auto dbkey = std::make_pair(std::string("pqshreceiver0"), std::make_pair(genesis, id));
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Write(dbkey, plain));
+    CheckWrongNetworkLoad(m_wallet, CBaseChainParams::TESTNET);
+    {
+        CWallet loaded("shielded-plain-load", WalletDatabase::CreateDummy());
+        BOOST_REQUIRE_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&loaded), DB_LOAD_OK);
+        BOOST_REQUIRE(loaded.GetPQShieldedSecret(recipient, recovered));
+        BOOST_CHECK(recovered == secret);
+    }
+    BOOST_CHECK(WalletBatch::IsKeyType("pqshreceiver0"));
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Write(dbkey, bad_plain));
+    {
+        CWallet loaded("shielded-corrupt-plain-load", WalletDatabase::CreateDummy());
+        BOOST_CHECK_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&loaded), DB_CORRUPT);
+    }
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Write(dbkey, encrypted));
+    {
+        CWallet loaded("shielded-missing-master-load", WalletDatabase::CreateDummy());
+        BOOST_CHECK_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&loaded), DB_CORRUPT);
+    }
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Erase(dbkey));
+    BOOST_REQUIRE(m_wallet.EncryptWallet(PASSPHRASE));
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Write(dbkey, plain));
+    {
+        CWallet loaded("shielded-mixed-load", WalletDatabase::CreateDummy());
+        BOOST_CHECK_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&loaded), DB_CORRUPT);
+    }
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Erase(dbkey));
+    BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE));
+    std::string reason;
+    BOOST_REQUIRE(m_wallet.GeneratePQShieldedReceiver(recipient, reason));
+    const auto encrypted_key = std::make_pair(std::string("pqshreceiver0"),
+        std::make_pair(genesis, pqshwallet::ID(recipient, genesis)));
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Read(encrypted_key, encrypted));
+    for (int corruption = 0; corruption < 2; ++corruption) {
+        auto bad = encrypted;
+        if (corruption == 0) bad.nonce[0] ^= 1;
+        else bad.ciphertext[0] ^= 1;
+        BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Write(encrypted_key, bad));
+        CWallet loaded("shielded-corrupt-encrypted-load", WalletDatabase::CreateDummy());
+        BOOST_REQUIRE_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&loaded), DB_LOAD_OK);
+        BOOST_CHECK(!loaded.Unlock(PASSPHRASE));
+        BOOST_CHECK(loaded.IsLocked());
+        recovered.assign(pqshwallet::SECRET_SIZE, 1);
+        BOOST_CHECK(!loaded.GetPQShieldedSecret(recipient, recovered));
+        BOOST_CHECK(recovered.empty());
+    }
+    for (int malformed = 0; malformed < 4; ++malformed) {
+        {
+            BerkeleyBatch batch(m_wallet.GetDBHandle());
+            if (malformed == 0) BOOST_REQUIRE(batch.Write(encrypted_key, std::make_pair(encrypted, uint8_t{0})));
+            if (malformed == 1) BOOST_REQUIRE(batch.Write(encrypted_key, std::array<unsigned char, 1>{{2}}));
+            if (malformed == 2) BOOST_REQUIRE(batch.Write(encrypted_key, uint8_t{1}));
+            if (malformed == 3) {
+                BOOST_REQUIRE(batch.Erase(encrypted_key));
+                BOOST_REQUIRE(batch.Write(std::make_pair(encrypted_key, uint8_t{0}), encrypted));
+            }
+        }
+        CWallet loaded("shielded-malformed-load", WalletDatabase::CreateDummy());
+        BOOST_CHECK_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&loaded), DB_CORRUPT);
+    }
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Erase(std::make_pair(encrypted_key, uint8_t{0})));
+    BOOST_REQUIRE(BerkeleyBatch(m_wallet.GetDBHandle()).Write(encrypted_key, encrypted));
+    {
+        CWallet loaded("shielded-good-encrypted-load", WalletDatabase::CreateDummy());
+        BOOST_REQUIRE_EQUAL(WalletBatch(m_wallet.GetDBHandle()).LoadWallet(&loaded), DB_LOAD_OK);
+        BOOST_REQUIRE(loaded.Unlock(PASSPHRASE));
+        BOOST_REQUIRE(loaded.GetPQShieldedSecret(recipient, recovered));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(shielded_experiment_rpc_is_regtest_only_and_signing_requires_full_unlock)
 {
     std::string address;

@@ -27,6 +27,9 @@ BITCOIN_INCLUDES += -I$(srcdir)/secp256k1/include
 BITCOIN_INCLUDES += -I$(srcdir)/chiabls/src
 BITCOIN_INCLUDES += -I$(srcdir)/chiabls/contrib/relic/include
 BITCOIN_INCLUDES += -I$(builddir)/chiabls/contrib/relic/include
+if ENABLE_PQ_SHIELDED_EXPERIMENT
+BITCOIN_INCLUDES += -I$(top_srcdir)/contrib/pq-shielded-prototype/include
+endif
 BITCOIN_INCLUDES += $(UNIVALUE_CFLAGS)
 
 LIBBITCOIN_SERVER=libbitcoin_server.a
@@ -479,6 +482,8 @@ libbitcoin_wallet_a_SOURCES = \
   wallet/rpcwallet.cpp \
   wallet/hdchain.cpp \
   wallet/pqkey.h \
+  wallet/pqshieldedkey.h \
+  wallet/pqshieldedkey.cpp \
   wallet/pqwallet.cpp \
   wallet/scriptpubkeyman.cpp \
   destination_io.cpp \

@@ -4,6 +4,122 @@ use triton_vm::prelude::{BFieldElement, Digest};
 
 const MAGIC: &[u8; 8] = b"OLCSHLD0";
 pub const MAX_STATEMENT_BYTES: usize = 119 + 4 * 40 + 4096;
+pub const RECEIVER_SECRET_BYTES: usize = crate::recovery::SECRET_BYTES;
+pub const RECEIVER_BYTES: usize = crate::recovery::RECIPIENT_BYTES;
+pub const NOTE_BYTES: usize = crate::recovery::NOTE_BYTES;
+
+/// Generate a recoverable receiver secret and its fixed public tuple.
+///
+/// # Safety
+/// Each pointer must reference a buffer of the declared exact length. Buffers
+/// must be valid and non-overlapping for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_receiver_generate(
+    secret: *mut u8,
+    secret_len: usize,
+    recipient: *mut u8,
+    recipient_len: usize,
+) -> i32 {
+    if secret.is_null()
+        || recipient.is_null()
+        || secret_len != RECEIVER_SECRET_BYTES
+        || recipient_len != RECEIVER_BYTES
+    {
+        return 0;
+    }
+    let generated = std::panic::catch_unwind(|| {
+        let receiver = crate::recovery::Receiver::generate();
+        (receiver.secret_bytes(), receiver.recipient_bytes())
+    });
+    let Ok((secret_bytes, recipient_bytes)) = generated else {
+        return 0;
+    };
+    // Caller guarantees valid, non-overlapping writable output buffers.
+    unsafe {
+        std::ptr::copy_nonoverlapping(secret_bytes.as_ptr(), secret, RECEIVER_SECRET_BYTES);
+        std::ptr::copy_nonoverlapping(recipient_bytes.as_ptr(), recipient, RECEIVER_BYTES);
+    }
+    1
+}
+
+/// Derive the public receiver tuple from its fixed secret serialization.
+///
+/// # Safety
+/// Input and output pointers must reference buffers of the declared exact
+/// lengths, remain valid for this call, and not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_receiver_public(
+    secret: *const u8,
+    secret_len: usize,
+    recipient: *mut u8,
+    recipient_len: usize,
+) -> i32 {
+    if secret.is_null()
+        || recipient.is_null()
+        || secret_len != RECEIVER_SECRET_BYTES
+        || recipient_len != RECEIVER_BYTES
+    {
+        return 0;
+    }
+    let derived = std::panic::catch_unwind(|| {
+        // Caller guarantees a readable fixed-width input buffer.
+        let bytes = unsafe { std::slice::from_raw_parts(secret, secret_len) };
+        crate::recovery::Receiver::from_secret_bytes(bytes)
+            .map(|receiver| receiver.recipient_bytes())
+    });
+    let Ok(Ok(recipient_bytes)) = derived else {
+        return 0;
+    };
+    // Caller guarantees a valid writable output buffer.
+    unsafe { std::ptr::copy_nonoverlapping(recipient_bytes.as_ptr(), recipient, RECEIVER_BYTES) };
+    1
+}
+
+/// Recover one wallet note from a canonical public statement and exact index.
+/// This does not verify the payment proof or authorize spending.
+///
+/// # Safety
+/// Input and output pointers must reference valid buffers of the declared
+/// lengths, remain valid for this call, and not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_recover_output(
+    secret: *const u8,
+    secret_len: usize,
+    statement: *const u8,
+    statement_len: usize,
+    index: u32,
+    note: *mut u8,
+    note_len: usize,
+) -> i32 {
+    if secret.is_null()
+        || statement.is_null()
+        || note.is_null()
+        || secret_len != RECEIVER_SECRET_BYTES
+        || statement_len == 0
+        || statement_len > MAX_STATEMENT_BYTES
+        || note_len != NOTE_BYTES
+    {
+        return 0;
+    }
+    let recovered = std::panic::catch_unwind(|| {
+        // Caller guarantees readable fixed-width secret and bounded statement buffers.
+        let secret_bytes = unsafe { std::slice::from_raw_parts(secret, secret_len) };
+        let statement_bytes = unsafe { std::slice::from_raw_parts(statement, statement_len) };
+        let receiver = crate::recovery::Receiver::from_secret_bytes(secret_bytes).ok()?;
+        let payment = decode_statement(statement_bytes).ok()?;
+        let notes = crate::recovery::recover_outputs(&payment, &[(index, &receiver)]).ok()?;
+        if notes.len() != 1 {
+            return None;
+        }
+        Some(crate::recovery::encode_recovered_note(&notes[0]))
+    });
+    let Ok(Some(note_bytes)) = recovered else {
+        return 0;
+    };
+    // Caller guarantees a valid writable output buffer.
+    unsafe { std::ptr::copy_nonoverlapping(note_bytes.as_ptr(), note, NOTE_BYTES) };
+    1
+}
 
 fn check_statement(payment: &Payment) -> Result<(), &'static str> {
     payment.check_shape()?;
@@ -226,8 +342,366 @@ pub unsafe extern "C" fn olc_pqsh_tree_hash(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::payment::{public_payment_fixture, MAX_MONEY};
+    use crate::payment::{public_lifecycle_fixtures, public_payment_fixture, Note, MAX_MONEY};
+    use crate::recovery::{encode_recovered_note, seal, Receiver};
     use triton_vm::prelude::BFieldElement;
+
+    #[test]
+    fn receiver_generate_and_derive_preserve_fixed_tuple() {
+        let mut secret = [0xa5; RECEIVER_SECRET_BYTES];
+        let mut recipient = [0x5a; RECEIVER_BYTES];
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_generate(
+                    secret.as_mut_ptr(),
+                    secret.len(),
+                    recipient.as_mut_ptr(),
+                    recipient.len(),
+                )
+            },
+            1
+        );
+        assert_ne!(secret, [0xa5; RECEIVER_SECRET_BYTES]);
+        assert_ne!(recipient, [0x5a; RECEIVER_BYTES]);
+
+        let mut derived = [0; RECEIVER_BYTES];
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_public(
+                    secret.as_ptr(),
+                    secret.len(),
+                    derived.as_mut_ptr(),
+                    derived.len(),
+                )
+            },
+            1
+        );
+        assert_eq!(derived, recipient);
+        for word in 0..5 {
+            let mut invalid = secret;
+            invalid[word * 8..(word + 1) * 8].copy_from_slice(&BFieldElement::P.to_le_bytes());
+            let mut unchanged = [0x33; RECEIVER_BYTES];
+            assert_eq!(
+                unsafe {
+                    olc_pqsh_receiver_public(
+                        invalid.as_ptr(),
+                        invalid.len(),
+                        unchanged.as_mut_ptr(),
+                        unchanged.len(),
+                    )
+                },
+                0
+            );
+            assert_eq!(unchanged, [0x33; RECEIVER_BYTES]);
+        }
+    }
+
+    #[test]
+    fn receiver_abi_rejects_null_and_wrong_widths_without_writing() {
+        let mut secret = [0x71; RECEIVER_SECRET_BYTES];
+        let mut recipient = [0x29; RECEIVER_BYTES];
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_generate(
+                    secret.as_mut_ptr(),
+                    secret.len() - 1,
+                    recipient.as_mut_ptr(),
+                    recipient.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(secret, [0x71; RECEIVER_SECRET_BYTES]);
+        assert_eq!(recipient, [0x29; RECEIVER_BYTES]);
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_generate(
+                    std::ptr::null_mut(),
+                    secret.len(),
+                    recipient.as_mut_ptr(),
+                    recipient.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_generate(
+                    secret.as_mut_ptr(),
+                    secret.len(),
+                    recipient.as_mut_ptr(),
+                    recipient.len() - 1,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_public(
+                    secret.as_ptr(),
+                    secret.len() - 1,
+                    recipient.as_mut_ptr(),
+                    recipient.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_public(
+                    secret.as_ptr(),
+                    secret.len(),
+                    recipient.as_mut_ptr(),
+                    recipient.len() - 1,
+                )
+            },
+            0
+        );
+        assert_eq!(recipient, [0x29; RECEIVER_BYTES]);
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_public(
+                    std::ptr::null(),
+                    secret.len(),
+                    recipient.as_mut_ptr(),
+                    recipient.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_public(
+                    secret.as_ptr(),
+                    secret.len(),
+                    std::ptr::null_mut(),
+                    recipient.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(recipient, [0x29; RECEIVER_BYTES]);
+    }
+
+    #[test]
+    fn restored_receiver_recovers_only_the_matching_framed_output() {
+        let mut secret = [0; RECEIVER_SECRET_BYTES];
+        let mut recipient_bytes = [0; RECEIVER_BYTES];
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_generate(
+                    secret.as_mut_ptr(),
+                    secret.len(),
+                    recipient_bytes.as_mut_ptr(),
+                    recipient_bytes.len(),
+                )
+            },
+            1
+        );
+        let receiver = Receiver::from_secret_bytes(&secret).unwrap();
+        assert_eq!(receiver.recipient_bytes(), recipient_bytes);
+        let recipient = receiver.recipient();
+
+        let note = Note {
+            value: 100,
+            randomness: triton_vm::prelude::Digest::new([BFieldElement::new(42); 5]),
+            owner_lock: recipient.owner_lock,
+        };
+        let mut payment = public_lifecycle_fixtures().into_iter().next().unwrap().0;
+        let base_effects = b"receiver-restore-context";
+        payment.effects = base_effects.to_vec();
+        payment.commitments = vec![note.commitment()];
+        let context = payment.recovery_context();
+        let envelope = seal(&note, &recipient, &context, 0).unwrap();
+        payment.effects = (base_effects.len() as u32).to_le_bytes().to_vec();
+        payment.effects.extend(base_effects);
+        payment.effects.extend(1_u32.to_le_bytes());
+        payment.effects.extend(envelope);
+        let statement = encode_statement(&payment).unwrap();
+
+        let mut recovered = [0x9c; NOTE_BYTES];
+        assert_eq!(
+            unsafe {
+                olc_pqsh_recover_output(
+                    secret.as_ptr(),
+                    secret.len(),
+                    statement.as_ptr(),
+                    statement.len(),
+                    0,
+                    recovered.as_mut_ptr(),
+                    recovered.len(),
+                )
+            },
+            1
+        );
+        assert_eq!(recovered, *encode_recovered_note(&note));
+
+        let mut wrong_secret = [0; RECEIVER_SECRET_BYTES];
+        let mut wrong_recipient = [0; RECEIVER_BYTES];
+        assert_eq!(
+            unsafe {
+                olc_pqsh_receiver_generate(
+                    wrong_secret.as_mut_ptr(),
+                    wrong_secret.len(),
+                    wrong_recipient.as_mut_ptr(),
+                    wrong_recipient.len(),
+                )
+            },
+            1
+        );
+        let rejects = |key: &[u8], bytes: &[u8], index: u32| {
+            let mut output = [0x6d; NOTE_BYTES];
+            assert_eq!(
+                unsafe {
+                    olc_pqsh_recover_output(
+                        key.as_ptr(),
+                        key.len(),
+                        bytes.as_ptr(),
+                        bytes.len(),
+                        index,
+                        output.as_mut_ptr(),
+                        output.len(),
+                    )
+                },
+                0
+            );
+            assert_eq!(output, [0x6d; NOTE_BYTES]);
+        };
+        rejects(&wrong_secret, &statement, 0);
+        rejects(&secret, &statement, 1);
+        rejects(&secret, &statement[..statement.len() - 1], 0);
+        let mut trailing = statement.clone();
+        trailing.push(0);
+        rejects(&secret, &trailing, 0);
+        let mut changed_context = payment.clone();
+        changed_context.effects[4] ^= 1;
+        rejects(&secret, &encode_statement(&changed_context).unwrap(), 0);
+        let mut malformed_framing = payment.clone();
+        malformed_framing.effects[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        rejects(&secret, &encode_statement(&malformed_framing).unwrap(), 0);
+    }
+
+    #[test]
+    fn recover_output_rejects_bad_buffers_without_writes() {
+        let (payment, _, _) = public_payment_fixture();
+        let statement = encode_statement(&payment).unwrap();
+        let secret = [0_u8; RECEIVER_SECRET_BYTES];
+        let mut note = [0x44; NOTE_BYTES];
+        assert_eq!(
+            unsafe {
+                olc_pqsh_recover_output(
+                    secret.as_ptr(),
+                    secret.len(),
+                    statement.as_ptr(),
+                    statement.len(),
+                    0,
+                    note.as_mut_ptr(),
+                    note.len() - 1,
+                )
+            },
+            0
+        );
+        assert_eq!(note, [0x44; NOTE_BYTES]);
+        assert_eq!(
+            unsafe {
+                olc_pqsh_recover_output(
+                    secret.as_ptr(),
+                    secret.len() - 1,
+                    statement.as_ptr(),
+                    statement.len(),
+                    0,
+                    note.as_mut_ptr(),
+                    note.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_recover_output(
+                    std::ptr::null(),
+                    secret.len(),
+                    statement.as_ptr(),
+                    statement.len(),
+                    0,
+                    note.as_mut_ptr(),
+                    note.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_recover_output(
+                    secret.as_ptr(),
+                    secret.len(),
+                    std::ptr::null(),
+                    statement.len(),
+                    0,
+                    note.as_mut_ptr(),
+                    note.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                olc_pqsh_recover_output(
+                    secret.as_ptr(),
+                    secret.len(),
+                    statement.as_ptr(),
+                    statement.len(),
+                    0,
+                    std::ptr::null_mut(),
+                    note.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(note, [0x44; NOTE_BYTES]);
+    }
+
+    #[test]
+    fn recover_output_rejects_noncanonical_secret_for_an_otherwise_owned_output() {
+        // P normalizes to zero in BFieldElement::new; the receiver codec must
+        // reject it before recovery instead of silently normalizing a secret.
+        let mut secret = [0; RECEIVER_SECRET_BYTES];
+        let receiver = Receiver::from_secret_bytes(&secret).unwrap();
+        let recipient = receiver.recipient();
+        let note = Note {
+            value: 100,
+            randomness: Digest::new([BFieldElement::new(42); 5]),
+            owner_lock: recipient.owner_lock,
+        };
+        let mut payment = public_lifecycle_fixtures().into_iter().next().unwrap().0;
+        payment.effects = b"noncanonical-secret-regression".to_vec();
+        payment.commitments = vec![note.commitment()];
+        let envelope = seal(&note, &recipient, &payment.recovery_context(), 0).unwrap();
+        let base = payment.effects.clone();
+        payment.effects = (base.len() as u32).to_le_bytes().to_vec();
+        payment.effects.extend(base);
+        payment.effects.extend(1_u32.to_le_bytes());
+        payment.effects.extend(envelope);
+        let statement = encode_statement(&payment).unwrap();
+        let mut recovered = [0x44; NOTE_BYTES];
+        let call = |secret: &[u8], recovered: &mut [u8]| unsafe {
+            olc_pqsh_recover_output(
+                secret.as_ptr(),
+                secret.len(),
+                statement.as_ptr(),
+                statement.len(),
+                0,
+                recovered.as_mut_ptr(),
+                recovered.len(),
+            )
+        };
+        assert_eq!(call(&secret, &mut recovered), 1);
+        assert_eq!(recovered, *encode_recovered_note(&note));
+        secret[..8].copy_from_slice(&BFieldElement::P.to_le_bytes());
+        recovered.fill(0x44);
+        assert_eq!(call(&secret, &mut recovered), 0);
+        assert_eq!(recovered, [0x44; NOTE_BYTES]);
+    }
 
     #[test]
     fn tree_hash_bridge_matches_note_tree_and_rejects_noncanonical_words() {
