@@ -743,7 +743,7 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
     for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
         const CTransactionRef& tx = it->GetSharedTx();
         std::string pq_reason;
-        if (!CheckFinalTx(tx, flags) || !pq::CheckContext(*tx, Params(), nMemPoolHeight, pq_reason)) {
+        if (!CheckFinalTx(tx, flags) || !pq::CheckContext(*tx, Params(), nMemPoolHeight, pq_reason, ParentMedianTime(chainActive.Tip()))) {
             txToRemove.insert(it);
         } else if (it->GetSpendsCoinbaseOrCoinstake()) {
             for (const CTxIn& txin : tx->vin) {
@@ -988,11 +988,11 @@ bool CTxMemPool::CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& 
     LOCK(cs);
     if (!pqshielded::IsExperiment(tx)) return true;
     if (pqShieldedPending && *pqShieldedPending != tx.GetHash()) { reason = "shielded-experiment-mempool-full"; return false; }
-    if (!pqshielded::Active(Params(), height)) { reason = "bad-shielded-experiment-not-active"; return false; }
+    if (!pqshielded::Active(Params(), height, ParentMedianTime(chainActive.Tip()))) { reason = "bad-shielded-experiment-not-active"; return false; }
     if (!HasNoInputsOf(tx)) { reason = "shielded-experiment-unconfirmed-funding"; return false; }
     std::vector<CTxOut> prevouts;
     if (!pqshielded::FundingCoins(coins, tx, Params(), height, prevouts, reason)) return false;
-    if (height > pqshielded::ACTIVATION_HEIGHT) pqshielded::RequirePool(coins);
+    if (pqshielded::Active(Params(), height - 1, PreviousMedianTime(chainActive.Tip()))) pqshielded::RequirePool(coins);
     pqshielded::Payload payload;
     pqshielded::RecordChanges changes;
     if (!pqshielded::DecodePayload(tx, payload)) { reason = "bad-shielded-experiment-carrier"; return false; }

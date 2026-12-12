@@ -168,12 +168,12 @@ bool MasternodesActive(const CChainParams& params, int height)
     return params.SupportsPQ() && first > 0 && height >= first && PaymentsActive(params, first);
 }
 
-bool CheckContext(const CTransaction& tx, const CChainParams& params, int height, std::string& reason)
+bool CheckContext(const CTransaction& tx, const CChainParams& params, int height, std::string& reason, int64_t parent_mtp)
 {
     reason.clear();
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     if (pqshielded::IsExperiment(tx)) {
-        if (!pqshielded::Active(params, height)) return Fail(reason, "bad-shielded-experiment-not-active");
+        if (!pqshielded::Active(params, height, parent_mtp)) return Fail(reason, "bad-shielded-experiment-not-active");
         return pqshielded::CheckStructure(tx, params, reason);
     }
 #endif

@@ -31,6 +31,13 @@
 #include "sendconfirmdialog.h"
 
 #include <QVBoxLayout>
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <QTimer>
+#include <univalue.h>
+#include <validation.h>
+#include <wallet/rpcwallet.h>
+#include <wallet/wallet.h>
+#endif
 
 #include <algorithm>
 
@@ -39,6 +46,9 @@
 #define REQUEST_BROADCAST_TX 3
 
 namespace {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+constexpr CAmount SHIELDED_FEE = 2 * CENT;
+#endif
 void showSendBlockingError(PWidget* widget, const QString& message)
 {
     widget->emitMessage(QObject::tr("Send Coins"),
@@ -278,9 +288,44 @@ void SendWidget::refreshAmounts()
     CAmount delegatedBalance = 0;
     QString titleTotalRemaining;
     if (Params().SupportsPQ()) {
-        totalAmount = walletModel->getUnlockedBalance(coinControlDialog->coinControl) - total;
-        titleTotalRemaining = coinControlDialog->coinControl->HasSelected()
-            ? tr("Selected coins remaining") : tr("Available remaining");
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        bool balanceKnown = true;
+        pqshwallet::Recipient receiver;
+        const bool privatePayment = pqshwallet::Available() && !entries.isEmpty() &&
+            (!isTransparent || pqshwallet::DecodeAddress(entries.first()->getAddress().toStdString(), receiver));
+        if (pqshwallet::Available()) {
+            ui->btnCoinControl->setVisible(!privatePayment || coinControlDialog->coinControl->HasSelected());
+            ui->btnChangeAddress->setVisible(!privatePayment || !coinControlDialog->coinControl->destPQChange.empty());
+        }
+        if (pqshwallet::Available() && !isCustomFeeSelected) {
+            ui->pushButtonFee->setEnabled(!privatePayment);
+            ui->pushButtonFee->setText(privatePayment ?
+                tr("Fee %1").arg(BitcoinUnits::formatWithUnit(nDisplayUnit, SHIELDED_FEE)) : tr("Customize Fee"));
+        }
+        if (!isTransparent && pqshwallet::Available()) {
+            LOCK(cs_main);
+            std::vector<pqshwallet::Note> notes;
+            std::string reason;
+            if (pcoinsTip && walletModel->getWallet()->GetPQShieldedNotes(*pcoinsTip, notes, reason)) {
+                for (const auto& note : notes)
+                    if (note.position && !note.spent && !note.pending_spend && !note.proving) totalAmount += note.value;
+                totalAmount -= total;
+                titleTotalRemaining = tr("Shielded remaining");
+            } else {
+                balanceKnown = false;
+                titleTotalRemaining = tr("Shielded balance unavailable");
+            }
+        } else
+#endif
+        {
+            totalAmount = walletModel->getUnlockedBalance(coinControlDialog->coinControl) - total;
+            titleTotalRemaining = coinControlDialog->coinControl->HasSelected()
+                ? tr("Selected coins remaining") : tr("Available remaining");
+        }
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (privatePayment && total > 0 && !entries.first()->getSubtractFeeFromAmount() &&
+            balanceKnown) totalAmount -= SHIELDED_FEE;
+#endif
     } else if (coinControlDialog->coinControl->HasSelected()) {
         // Set remaining balance to the sum of the coinControl selected inputs
         std::vector<OutPointWrapper> coins;
@@ -332,6 +377,9 @@ void SendWidget::loadClientModel()
     if (clientModel) {
         connect(clientModel, &ClientModel::numBlocksChanged, [this](){
             if (customFeeDialog) customFeeDialog->updateFee();
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+            if (pqshwallet::Available() && !isTransparent) tryRefreshAmounts();
+#endif
         });
     }
 }
@@ -341,12 +389,16 @@ void SendWidget::loadWalletModel()
     if (walletModel) {
         const bool pqMode = Params().SupportsPQ();
         pqBackupDirectory = pqMode ? PQWalletUI::backupDirectory(walletModel) : QString();
-        ui->pushLeft->setVisible(!pqMode);
-        ui->pushRight->setVisible(!pqMode);
+        bool showSources = !pqMode;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        showSources |= pqshwallet::Available();
+#endif
+        ui->pushLeft->setVisible(showSources);
+        ui->pushRight->setVisible(showSources);
         if (pqMode) {
             isTransparent = true;
             ui->pushLeft->setChecked(true);
-            ui->groupBox->hide();
+            ui->groupBox->setVisible(showSources);
         }
         ui->pushButtonAddRecipient->setVisible(!pqMode);
         ui->pushButtonFee->show();
@@ -381,6 +433,10 @@ void SendWidget::loadWalletModel()
         //ui->frameCoinControl->setVisible(model->getOptionsModel()->getCoinControlFeatures());
         //coinControlUpdateLabels();
         connect(walletModel, &WalletModel::balanceChanged, this, [this](){ tryRefreshAmounts(); });
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (pqshwallet::Available())
+            connect(walletModel, &WalletModel::encryptionStatusChanged, this, [this](){ tryRefreshAmounts(); });
+#endif
         tryRefreshAmounts();
     }
 }
@@ -553,6 +609,141 @@ void SendWidget::showHideCheckBoxDelegations(CAmount delegationBalance)
         );
 }
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+namespace {
+
+bool PreparePrivatePayment(CWallet& wallet, bool transparent, const std::string& address,
+                           CAmount amount, uint256& job, std::string& reason)
+{
+    LOCK2(cs_main, wallet.cs_wallet);
+    if (!pqshwallet::Available() || amount <= 0 || amount > pqshielded::MAX_AMOUNT - SHIELDED_FEE ||
+        SHIELDED_FEE > maxTxFee) {
+        reason = "Invalid shielded amount or wallet fee limit";
+        return false;
+    }
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.nType = CTransaction::PQ;
+    tx.sapData = nullopt;
+    std::vector<COutPoint> selected;
+    std::vector<pqshwallet::Output> outputs;
+    pqshwallet::Recipient receiver;
+    if (pqshwallet::DecodeAddress(address, receiver)) {
+        outputs.push_back({receiver, amount});
+    } else {
+        pq::KeyID id;
+        if (transparent || !pq::DecodeAddress(address, Params().NetworkIDString(), id)) {
+            reason = "Invalid withdrawal address";
+            return false;
+        }
+        tx.vout.emplace_back(amount, pq::GetScript(id));
+    }
+
+    CAmount remaining = amount + SHIELDED_FEE;
+    // The circuit accepts at most two inputs. Return change to a funded
+    // wallet key so there is no new change secret to back up.
+    if (transparent) {
+        const auto coins = wallet.GetPQUnspent();
+        std::vector<const COutput*> sorted;
+        for (const auto& coin : coins) sorted.push_back(&coin);
+        std::sort(sorted.begin(), sorted.end(), [](auto a, auto b) { return a->Value() > b->Value(); });
+        for (const auto* coin : sorted) {
+            tx.vin.emplace_back(coin->tx->GetHash(), coin->i);
+            remaining -= coin->Value();
+            if (remaining < 0) tx.vout.emplace_back(-remaining, coin->tx->tx->vout[coin->i].scriptPubKey);
+            if (remaining <= 0 || tx.vin.size() == 2) break;
+        }
+    } else {
+        std::vector<pqshwallet::Note> notes;
+        if (!wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason)) return false;
+        std::sort(notes.begin(), notes.end(), [](const auto& a, const auto& b) { return a.value > b.value; });
+        for (const auto& note : notes) {
+            if (!note.position || note.spent || note.pending_spend || note.proving) continue;
+            selected.push_back(note.outpoint);
+            remaining -= note.value;
+            if (remaining < 0) outputs.push_back({note.recipient, -remaining});
+            if (remaining <= 0 || selected.size() == 2) break;
+        }
+    }
+    if (remaining > 0) {
+        reason = "Insufficient confirmed funds in two inputs including the fee";
+        return false;
+    }
+    if (!wallet.StartPQShieldedProof(*pcoinsTip, tx, selected, outputs, SHIELDED_FEE, reason)) return false;
+    job = wallet.PQShieldedJobID();
+    return true;
+}
+} // namespace
+
+void SendWidget::sendPrivatePayment(const SendCoinsRecipient& recipient)
+{
+    QPointer<WalletModel> model(walletModel);
+    if (!model || isProcessing || ptrModelTx) return;
+    if (coinControlDialog->coinControl->HasSelected() || !coinControlDialog->coinControl->destPQChange.empty() ||
+        isCustomFeeSelected) {
+        showSendBlockingError(this, tr("Clear coin selection, custom change and custom fees before a shielded payment."));
+        return;
+    }
+    const bool transparent = isTransparent;
+    const auto address = recipient.address;
+    const auto amount = recipient.amount - (recipient.fSubtractFee ? SHIELDED_FEE : 0);
+    if (amount <= 0 || amount > pqshielded::MAX_AMOUNT - SHIELDED_FEE) {
+        showSendBlockingError(this, tr("Check the amount and the shielded fee."));
+        return;
+    }
+    const auto destination = address.size() > 100 ? address.left(40) + "…" + address.right(24) : address;
+    if (!ask(tr("Confirm shielded payment"),
+             tr("Send %1 to %2?\nFee: %3\nTotal: %4")
+                 .arg(BitcoinUnits::formatWithUnit(nDisplayUnit, amount), destination,
+                      BitcoinUnits::formatWithUnit(nDisplayUnit, SHIELDED_FEE),
+                      BitcoinUnits::formatWithUnit(nDisplayUnit, amount + SHIELDED_FEE))) ||
+        !model || model != walletModel) return;
+    auto unlock = model->requestUnlock();
+    if (!model || model != walletModel || !unlock.isValid()) return;
+
+    uint256 job;
+    std::string reason;
+    if (!PreparePrivatePayment(*model->getWallet(), transparent, address.toStdString(), amount, job, reason)) {
+        showSendBlockingError(this, QString::fromStdString(reason));
+        return;
+    }
+    LoadingDialog progress(window, tr("Preparing shielded payment"));
+    QTimer poll;
+    bool submitted = false;
+    QString error;
+    connect(&poll, &QTimer::timeout, &progress, [&]() {
+        if (!model || model != walletModel) { progress.reject(); return; }
+        try {
+            SubmitShieldedPayment(model->getWallet(), job);
+            submitted = true;
+            progress.accept();
+        } catch (const UniValue& e) {
+            const auto message = e["message"].get_str();
+            if (message == "Shielded proof is still running") return;
+            error = QString::fromStdString(message);
+            progress.reject();
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+            progress.reject();
+        }
+    });
+    poll.start(250);
+    progress.exec();
+    poll.stop();
+    if (model) {
+        LOCK(model->getWallet()->cs_wallet);
+        if (model->getWallet()->PQShieldedJobID() == job) model->getWallet()->CancelPQShieldedProof();
+    }
+    if (!model || model != walletModel) return;
+    if (!error.isEmpty()) showSendBlockingError(this, error);
+    else if (submitted) {
+        clearAll(false);
+        inform(tr("Transaction sent"));
+    }
+    tryRefreshAmounts();
+}
+#endif
+
 void SendWidget::onSendClicked()
 {
     if (!walletModel || !walletModel->getOptionsModel()) {
@@ -594,6 +785,14 @@ void SendWidget::onSendClicked()
         return;
     }
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    pqshwallet::Recipient receiver;
+    if (pqshwallet::Available() && recipients.size() == 1 &&
+        (!isTransparent || pqshwallet::DecodeAddress(recipients.first().address.toStdString(), receiver))) {
+        sendPrivatePayment(recipients.first());
+        return;
+    }
+#endif
     ProcessSend(recipients, hasShieldedOutput);
 }
 

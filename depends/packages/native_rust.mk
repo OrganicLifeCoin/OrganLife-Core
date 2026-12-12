@@ -1,20 +1,20 @@
 package=native_rust
-$(package)_version=1.69.0
+$(package)_version=1.91.1
 $(package)_download_path=https://static.rust-lang.org/dist
 $(package)_file_name_x86_64_linux=rust-$($(package)_version)-x86_64-unknown-linux-gnu.tar.xz
-$(package)_sha256_hash_x86_64_linux=fe0d3eb8604a72cd70030b72b3199a2eb7ed2a427ac7462e959e93b367ff5855
+$(package)_sha256_hash_x86_64_linux=db178028da493a663b2e344a142076fb0f72adea4120043983f488de9cf95214
 $(package)_file_name_arm_linux=rust-$($(package)_version)-arm-unknown-linux-gnueabihf.tar.xz
-$(package)_sha256_hash_arm_linux=e756f90ddd3c591de79d256d476a93cd55847d9e3295854926ffa186af1c9c13
+$(package)_sha256_hash_arm_linux=172a27a8419abd24ab00df2cc1397f2f5ebeaf2520e58f499b5366f091965a74
 $(package)_file_name_armv7l_linux=rust-$($(package)_version)-armv7-unknown-linux-gnueabihf.tar.xz
-$(package)_sha256_hash_armv7l_linux=e756f90ddd3c591de79d256d476a93cd55847d9e3295854926ffa186af1c9c13
+$(package)_sha256_hash_armv7l_linux=3b35640a5f421e77fcba4d7a05ca92663c3d0517b7d0b2151d44df014196b352
 $(package)_file_name_aarch64_linux=rust-$($(package)_version)-aarch64-unknown-linux-gnu.tar.xz
-$(package)_sha256_hash_aarch64_linux=1d92fc3dd807c0182d0f87b90a9d5dac8be4164d3096634e2da23cc2a6c39792
+$(package)_sha256_hash_aarch64_linux=be340c296bd18ad50a8af4f6c22fc744018f269f94474bdaf705da946803d64a
 $(package)_file_name_x86_64_darwin=rust-$($(package)_version)-x86_64-apple-darwin.tar.xz
-$(package)_sha256_hash_x86_64_darwin=a000929ab82a55186b718c20e75780328e5edc9c08660bd38454ca8b468184b1
+$(package)_sha256_hash_x86_64_darwin=2ead2f853536d9a97d3b10e34f06beac37ce592d7eafb4516ad55e015e67c751
 $(package)_file_name_aarch64_darwin=rust-$($(package)_version)-aarch64-apple-darwin.tar.xz
-$(package)_sha256_hash_aarch64_darwin=88f9ac5000f2e5541ddafde10374c8933ccf1e40f1dcdc09b1a616fb30fb8712
+$(package)_sha256_hash_aarch64_darwin=5c8c9ed5bc7ad5e3910e8599fa7c51aa78709f78397ba9110614036b6f5bc193
 $(package)_file_name_x86_64_freebsd=rust-$($(package)_version)-x86_64-unknown-freebsd.tar.xz
-$(package)_sha256_hash_x86_64_freebsd=ac084c6e952c2f673d1115eac0e42a79fc2af0c78d5789aa8f3923c58588c512
+$(package)_sha256_hash_x86_64_freebsd=c3c6a4dbd13ceb40e067ee3b2b72c0ecebe8f41fcc2b91f89166819094e1de82
 
 # Mapping from GCC canonical hosts to Rust targets
 # If a mapping is not present, we assume they are identical, unless $host_os is
@@ -28,14 +28,14 @@ $(package)_rust_target_x86_64-pc-linux-gnu=x86_64-unknown-linux-gnu
 $(package)_rust_target_armv7l-unknown-linux-gnueabihf=arm-unknown-linux-gnueabihf
 
 # Mapping from Rust targets to SHA-256 hashes
-$(package)_rust_std_sha256_hash_arm-unknown-linux-gnueabihf=c2f4a3332dfe1520a3761a9d072b8edcb6b5c0a84b1b24c3a7ac621e86b4e13e
-$(package)_rust_std_sha256_hash_aarch64-unknown-linux-gnu=c3c5346b1e95ea9bd806b0dd9ff9aa618976fb38f4f3a615af4964bb4dd15633
-$(package)_rust_std_sha256_hash_i686-unknown-linux-gnu=bef330af5bfb381a01349186e05402983495a3e2d4d1c35723a8443039d19a2d
-$(package)_rust_std_sha256_hash_x86_64-unknown-linux-gnu=4c95739e6f0f1d4defd937f6d60360b566e051dfb2fa71879d0f9751392f3709
-$(package)_rust_std_sha256_hash_riscv64gc-unknown-linux-gnu=8c32a848e2688b2900c3e073da8814ce5649ce6e0362be30d53517d7a9ef21ff
-$(package)_rust_std_sha256_hash_x86_64-apple-darwin=20161f5c41856762d1ce946737feb833bb7acd2817a4068f4e3044b176e5f73c
-$(package)_rust_std_sha256_hash_aarch64-apple-darwin=fdb1f29341f51e8b119f69e98b657a12fa60f12edfccfa494ae282de0553d4fd
-$(package)_rust_std_sha256_hash_x86_64-pc-windows-gnu=aa1d30f2f66d0198ea304047262f9142c406618a35acc466c7ad2b2c1469435d
+$(package)_rust_std_sha256_hash_arm-unknown-linux-gnueabihf=6fb4a4126a5ddb14619929f56acbb2231760e7959805831d0718622cfc91a88b
+$(package)_rust_std_sha256_hash_aarch64-unknown-linux-gnu=6aed0726a0fe50cbd488f6c5dd7a053c17ff57b8b361d14bcd216ea9939fb531
+$(package)_rust_std_sha256_hash_i686-unknown-linux-gnu=ecc15f9c1e5d8850bdb32b15f8852995ef0c1fdf23b6ee0082195cf0341994d7
+$(package)_rust_std_sha256_hash_x86_64-unknown-linux-gnu=2023ed689529516d7bd5533738ca6d205b2561f8d51947dabeeb39dd51a024c9
+$(package)_rust_std_sha256_hash_riscv64gc-unknown-linux-gnu=d7334b49ef7db6e22e654d3857f8fed8b990d5cb03c82cb4ae7b02109d05021d
+$(package)_rust_std_sha256_hash_x86_64-apple-darwin=0b796716e7606a92e86da3c8953253e8088e816f16461b77fa537d21cc08f3f7
+$(package)_rust_std_sha256_hash_aarch64-apple-darwin=edf0e5053da34759bdbc1abc47dab7d9882c8b4c68b5fdbeb103b6a5a0d23a58
+$(package)_rust_std_sha256_hash_x86_64-pc-windows-gnu=6749f9e81ec39fb14ffc3fe10fe6e2644fed6852237659a8d030214410dcbc15
 
 define rust_target
 $(if $($(1)_rust_target_$(2)),$($(1)_rust_target_$(2)),$(if $(findstring darwin,$(3)),$(if $(findstring aarch64,$(host_arch)),aarch64-apple-darwin,x86_64-apple-darwin),$(2)))

@@ -1,7 +1,7 @@
 dnl require autoconf 2.60 (AS_ECHO/AS_ECHO_N)
 AC_PREREQ([2.60])
 define(_CLIENT_VERSION_MAJOR, 1)
-define(_CLIENT_VERSION_MINOR, 11)
+define(_CLIENT_VERSION_MINOR, 12)
 define(_CLIENT_VERSION_REVISION, 0)
 define(_CLIENT_VERSION_BUILD, 0)
 define(_CLIENT_VERSION_RC, 0)
@@ -109,14 +109,10 @@ AC_ARG_ENABLE([online-rust],
 AM_CONDITIONAL([ENABLE_ONLINE_RUST], [test "$enable_online_rust" != no])
 
 AC_ARG_ENABLE([pq-shielded-experiment],
-  [AS_HELP_STRING([--enable-pq-shielded-experiment],
-  [enable unaudited local regtest shielded payments (default no)])],
-  [enable_pq_shielded_experiment=$enableval],
-  [enable_pq_shielded_experiment=no])
-AM_CONDITIONAL([ENABLE_PQ_SHIELDED_EXPERIMENT], [test "$enable_pq_shielded_experiment" = yes])
-if test "$enable_pq_shielded_experiment" = yes; then
-  AC_DEFINE([ENABLE_PQ_SHIELDED_EXPERIMENT], [1], [Enable unaudited local regtest shielded experiment])
-fi
+  [AS_HELP_STRING([--enable-pq-shielded-experiment], [PQ shielded consensus support (required)])],
+  [AS_IF([test "x$enableval" != xyes], [AC_MSG_ERROR([PQ shielded consensus support is required])])])
+AM_CONDITIONAL([ENABLE_PQ_SHIELDED_EXPERIMENT], [true])
+AC_DEFINE([ENABLE_PQ_SHIELDED_EXPERIMENT], [1], [Enable PQ shielded consensus support])
 
 AC_ARG_WITH([params-dir],
   [AS_HELP_STRING([--with-params-dir=PARAMS_DIR],
@@ -1372,8 +1368,8 @@ AC_MSG_RESULT([$build_bitcoin_utils])
 
 AC_MSG_CHECKING([whether to build libraries])
 AM_CONDITIONAL([BUILD_BITCOIN_LIBS], [test x$build_bitcoin_libs = xyes])
-if test x$enable_pq_shielded_experiment = xyes && test x$build_bitcoin_libs = xyes; then
-  AC_MSG_ERROR([The experimental shielded node requires --without-libs; the script-only consensus ABI cannot verify PQ proofs.])
+if test x$build_bitcoin_libs = xyes; then
+  AC_MSG_ERROR([Use --without-libs; the script-only consensus ABI cannot verify PQ proofs.])
 fi
 if test x$build_bitcoin_libs = xyes; then
   AC_DEFINE([HAVE_CONSENSUS_LIB], [1], [Define this symbol if the consensus lib has been built])

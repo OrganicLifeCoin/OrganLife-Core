@@ -12,6 +12,22 @@ pub const MAX_REQUEST_BYTES: usize = crate::builder::MAX_REQUEST_BYTES;
 
 static PROVE_REQUEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Validate the canonical owner lock and ML-KEM public key.
+///
+/// # Safety
+/// The caller supplies a readable buffer of the declared length.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_receiver_valid(data: *const u8, len: usize) -> i32 {
+    if data.is_null() || len != RECEIVER_BYTES {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        i32::from(crate::recovery::Recipient::from_bytes(bytes).is_ok())
+    })
+    .unwrap_or(0)
+}
+
 /// Generate a recoverable receiver secret and its fixed public tuple.
 ///
 /// # Safety

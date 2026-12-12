@@ -134,7 +134,7 @@ struct MembershipWitness {
 };
 // Trusted current pool only. Missing/corrupt tree records require reindex.
 Optional<MembershipWitness> GetWitness(const CCoinsView& view, const Digest& commitment, const Digest& nullifier);
-bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo);
+bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo, int64_t parent_mtp = 0, int64_t grandparent_mtp = 0);
 bool SaveBlockUndo(CCoinsViewCache& view, const uint256& hash, const RecordUndo& undo);
 bool UndoBlock(CCoinsViewCache& view, const uint256& hash);
 // Pool checks ONLY. Apply the result only after funding and proof verification.

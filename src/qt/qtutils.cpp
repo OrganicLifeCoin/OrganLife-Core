@@ -980,12 +980,18 @@ QPixmap encodeToQrModern(const QString& str,
         return QPixmap();
     }
 
-    if (str.length() > MAX_URI_LENGTH) {
+    bool largeReceiver = false;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    // ML-KEM public receiver tuples exceed the byte capacity of level H.
+    largeReceiver = (str.startsWith("olcshreg1") || str.startsWith("olcshtest1") ||
+                     str.startsWith("olcsh1")) && str.length() <= 1720;
+#endif
+    if (!largeReceiver && str.length() > MAX_URI_LENGTH) {
         errorStr = "Resulting URI too long, try to reduce the text for label / message.";
         return QPixmap();
     }
 
-    QRcode* code = QRcode_encodeString(str.toUtf8().constData(), 0, QR_ECLEVEL_H, QR_MODE_8, 1);
+    QRcode* code = QRcode_encodeString(str.toUtf8().constData(), 0, largeReceiver ? QR_ECLEVEL_M : QR_ECLEVEL_H, QR_MODE_8, 1);
     if (!code) {
         errorStr = "Error encoding URI into QR Code.";
         return QPixmap();
@@ -1011,7 +1017,7 @@ QPixmap encodeToQrModern(const QString& str,
 
     // Classic square QR modules with slight gap for clean look
     // Using 92% fill for better visibility
-    qreal dotSize = scale * 0.92;
+    qreal dotSize = largeReceiver ? scale : scale * 0.92;
     qreal dotOffset = (scale - dotSize) / 2.0;
 
     unsigned char* p = code->data;

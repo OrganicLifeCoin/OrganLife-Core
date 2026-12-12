@@ -748,6 +748,7 @@ public:
                              const std::vector<COutPoint>& selected, const std::vector<pqshwallet::Output>& outputs,
                              CAmount fee, std::string& reason);
     bool CollectPQShieldedProof(const CCoinsViewCache& view, CTransactionRef& transaction, std::string& reason);
+    uint256 PQShieldedJobID() const;
     void CancelPQShieldedProof();
     bool InvolvesPQShielded(const CTransaction& tx) const;
 #endif

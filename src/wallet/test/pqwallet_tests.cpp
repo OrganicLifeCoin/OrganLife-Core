@@ -92,12 +92,18 @@ void CheckWrongNetworkLoad(CWallet& wallet, const std::string& other_network)
 }
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
 struct ShieldedActiveTip {
-    CBlockIndex tip;
+    CBlockIndex tip, parent;
     CBlockIndex* previous{chainActive.Tip()};
     const uint256 hash{uint256S("abc42")};
     ShieldedActiveTip() {
         tip.nHeight = pqshielded::ACTIVATION_HEIGHT;
         tip.pprev = previous;
+        if (!Params().IsRegTestNet()) {
+            parent.nHeight = tip.nHeight - 1;
+            parent.nTime = Params().NetworkIDString() == "main" ? pqshielded::MAINNET_MTP : pqshielded::TESTNET_MTP;
+            tip.pprev = &parent;
+            tip.nTime = parent.nTime + 1;
+        }
         tip.phashBlock = &hash;
         BOOST_REQUIRE(mapBlockIndex.emplace(hash, &tip).second);
         chainActive.SetTip(&tip);
@@ -159,10 +165,53 @@ bool WaitForShieldedPreparation(CWallet& wallet, CTransactionRef& tx, std::strin
     BOOST_FAIL("Shielded proof worker did not complete within test deadline");
     return false;
 }
+
+void CheckPublicShieldedDeposit(CWallet& wallet)
+{
+    ShieldedActiveTip active;
+    std::string reason, address;
+    pqshwallet::Recipient receiver;
+    pq::KeyID id;
+    pqshielded::RecordUndo undo;
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.nType = CTransaction::PQ;
+    tx.sapData = nullopt;
+    tx.vin.emplace_back(uint256S("abc987"), 0);
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE(wallet.GeneratePQShieldedReceiver(receiver, reason));
+        BOOST_REQUIRE(wallet.GeneratePQAddress(address));
+        BOOST_REQUIRE(pq::DecodeAddress(address, Params().NetworkIDString(), id));
+        pcoinsTip->AddCoin(tx.vin[0].prevout, Coin(CTxOut(COIN, pq::GetScript(id)), 1, false, false), false);
+        BOOST_REQUIRE(!wallet.StartPQShieldedProof(*pcoinsTip, tx, {}, {{receiver, COIN - 2*CENT}}, 2*CENT, reason));
+        BOOST_REQUIRE(pqshielded::BeginBlock(*pcoinsTip, Params(), active.tip.nHeight, undo, active.parent.nTime, 0));
+        BOOST_REQUIRE_MESSAGE(wallet.StartPQShieldedProof(*pcoinsTip, tx, {}, {{receiver, COIN - 2*CENT}}, 2*CENT, reason), reason);
+    }
+    CTransactionRef prepared;
+    BOOST_REQUIRE_MESSAGE(WaitForShieldedPreparation(wallet, prepared, reason), reason);
+    const auto signedHex = CallRPC("signshieldedexperiment " + EncodeHexTx(*prepared));
+    CMutableTransaction signedTx;
+    BOOST_REQUIRE(DecodeHexTx(signedTx, signedHex.get_str()));
+    CAmount balance = 0;
+    const std::vector<CTxOut> prevouts{CTxOut(COIN, pq::GetScript(id))};
+    const CTransaction payment(signedTx);
+    BOOST_REQUIRE_MESSAGE(pqshielded::VerifyExperiment(payment, prevouts, Params(), balance, reason), reason);
+    BOOST_CHECK_EQUAL(balance, 2*CENT - COIN);
+    BOOST_CHECK_LE(RelayFloor(payment, payment.GetTotalSize()), 2*CENT);
+    auto other = CreateChainParams(Params().NetworkIDString() == "main" ? "test" : "main");
+    BOOST_CHECK(!pqshielded::VerifyExperiment(payment, prevouts, *other, balance, reason));
+    wallet.CancelPQShieldedProof();
+    LOCK(cs_main);
+    BOOST_REQUIRE(pqshielded::RestoreChanges(*pcoinsTip, undo));
+}
 #endif
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqmainnet_wallet_tests, RegisteredMainnetWallet)
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+BOOST_AUTO_TEST_CASE(mainnet_shielded_deposit) { CheckPublicShieldedDeposit(m_wallet); }
+#endif
 
 BOOST_AUTO_TEST_CASE(mainnet_backed_addresses_and_operator_credentials)
 {
@@ -834,9 +883,13 @@ BOOST_AUTO_TEST_CASE(shielded_note_inventory_requires_full_unlock)
     BOOST_CHECK(!m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
     BOOST_REQUIRE(m_wallet.Unlock(PASSPHRASE, false));
     BOOST_REQUIRE_MESSAGE(m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason), reason);
+    pqshwallet::Recipient receiver;
+    BOOST_REQUIRE(m_wallet.GeneratePQShieldedReceiver(receiver, reason));
     const auto network = Params().NetworkIDString();
     SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK(m_wallet.GetPQShieldedReceivers().empty());
     BOOST_CHECK(!m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason));
+    BOOST_CHECK_EQUAL(reason, "Shielded receiver belongs to another network");
     SelectParams(network);
 }
 
@@ -1132,6 +1185,29 @@ BOOST_AUTO_TEST_CASE(shielded_receiver_encryption_full_unlock_and_passphrase_res
     }
 }
 
+BOOST_AUTO_TEST_CASE(shielded_addresses_are_network_bound)
+{
+    struct Restore { std::string network; ~Restore() { SelectParams(network); } } restore{Params().NetworkIDString()};
+    pqshwallet::Secret secret;
+    pqshwallet::Recipient receiver, decoded;
+    BOOST_REQUIRE(pqshwallet::Generate(secret, receiver));
+    for (const auto& network : {CBaseChainParams::TESTNET, CBaseChainParams::MAIN, CBaseChainParams::REGTEST}) {
+        SelectParams(network);
+        const auto address = pqshwallet::EncodeAddress(receiver);
+        BOOST_REQUIRE(pqshwallet::DecodeAddress(address, decoded));
+        BOOST_CHECK(decoded == receiver);
+        BOOST_CHECK(!pqshwallet::DecodeAddress(address + "1", decoded));
+        for (const auto& other : {CBaseChainParams::TESTNET, CBaseChainParams::MAIN, CBaseChainParams::REGTEST}) {
+            if (other == network) continue;
+            SelectParams(other);
+            BOOST_CHECK(!pqshwallet::DecodeAddress(address, decoded));
+            const auto prefix = pqshwallet::EncodeAddress(receiver);
+            BOOST_CHECK(!pqshwallet::DecodeAddress(prefix.substr(0, prefix.find('1') + 1) +
+                address.substr(address.find('1') + 1), decoded));
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(shielded_receiver_records_fail_closed_on_corruption_and_wrong_chain)
 {
     pqshwallet::Secret secret, master(32, 7), recovered;
@@ -1238,7 +1314,7 @@ BOOST_AUTO_TEST_CASE(shielded_receiver_records_fail_closed_on_corruption_and_wro
     }
 }
 
-BOOST_AUTO_TEST_CASE(shielded_experiment_rpc_is_regtest_only_and_signing_requires_full_unlock)
+BOOST_AUTO_TEST_CASE(shielded_rpc_rejects_malformed_input_and_signing_requires_full_unlock)
 {
     std::string address;
     BOOST_REQUIRE(m_wallet.GeneratePQAddress(address));
@@ -1289,9 +1365,9 @@ BOOST_AUTO_TEST_CASE(shielded_experiment_rpc_is_regtest_only_and_signing_require
     const auto network = Params().NetworkIDString();
     SelectParams(CBaseChainParams::TESTNET);
     BOOST_CHECK_EXCEPTION(CallRPC("bindshieldedexperiment 00"), std::runtime_error,
-        [](const std::runtime_error& e) { return std::string(e.what()).find("regtest-only") != std::string::npos; });
+        [](const std::runtime_error& e) { return std::string(e.what()).find("TX decode failed") != std::string::npos; });
     BOOST_CHECK_EXCEPTION(CallRPC("signshieldedexperiment 00"), std::runtime_error,
-        [](const std::runtime_error& e) { return std::string(e.what()).find("regtest-only") != std::string::npos; });
+        [](const std::runtime_error& e) { return std::string(e.what()).find("TX decode failed") != std::string::npos; });
     SelectParams(network);
 
     BOOST_REQUIRE(m_wallet.EncryptWallet(PASSPHRASE));
@@ -2361,6 +2437,9 @@ BOOST_AUTO_TEST_CASE(pq_transfer_uses_finalized_payload_and_full_size_fees)
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(pqwallet_testnet_tests, RegisteredTestnetWallet)
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+BOOST_AUTO_TEST_CASE(testnet_shielded_deposit) { CheckPublicShieldedDeposit(m_wallet); }
+#endif
 
 BOOST_AUTO_TEST_CASE(operator_controller_backup_export_and_reload_are_network_bound)
 {

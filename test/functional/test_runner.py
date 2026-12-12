@@ -299,6 +299,7 @@ NON_SCRIPTS = [
     # Optional experimental build and an explicitly supplied standalone prover.
     'feature_pq_shielded_experiment.py',
     'feature_pq_shielded_lifecycle.py',
+    'feature_pq_shielded_wallet.py',  # Optional node with native wallet proving.
     # These are python files that live in the functional tests directory, but are not test scripts.
     "combine_logs.py",
     "create_cache.py",

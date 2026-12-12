@@ -18,6 +18,7 @@ private Q_SLOTS:
     void seamlessWalletUsesStandardScreens();
     void actualWalletUnloadQuiescesModel();
     void balancePollingDoesNotInvertChainLock();
+    void shieldedReceiverAndSendEntry();
     void standardReceiveUsesPQAddressAndBackup();
     void standardSendUsesPQBackupAndHistory();
     void chartPeriodsExistBeforeFirstReward();

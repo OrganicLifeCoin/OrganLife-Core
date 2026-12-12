@@ -14,6 +14,7 @@
 #include "policy/policy.h"
 #include "pqaddress.h"
 #include "pqtransaction.h"
+#include <wallet/pqshieldedkey.h>
 #include "qtutils.h"
 #include "sendmemodialog.h"
 
@@ -65,6 +66,13 @@ SendMultiRow::SendMultiRow(OrganicLifeGUI* _window, PWidget *parent) :
 
     connect(ui->lineEditAmount, &QLineEdit::textChanged, this, &SendMultiRow::amountChanged);
     connect(ui->lineEditAddress, &QLineEdit::textChanged, [this](){addressChanged(ui->lineEditAddress->text());});
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshwallet::Available()) {
+        ui->lineEditAddress->setTextMargins(0, 0, 54, 0);
+        connect(ui->lineEditAddress, &QLineEdit::textChanged, this, &SendMultiRow::onValueChanged);
+        connect(ui->checkboxSubtractFeeFromAmount, &QCheckBox::toggled, this, &SendMultiRow::onValueChanged);
+    }
+#endif
     connect(btnContact, &QAction::triggered, [this](){Q_EMIT onContactsClicked(this);});
     connect(ui->btnMenu, &QPushButton::clicked, [this](){Q_EMIT onMenuClicked(this);});
     connect(ui->btnAddMemo, &QPushButton::clicked, this, &SendMultiRow::onMemoClicked);
@@ -116,7 +124,15 @@ bool SendMultiRow::addressChanged(const QString& str, bool fOnlyValidate)
     if (!str.isEmpty()) {
         QString trimmedStr = str.trimmed();
         bool isShielded = false;
-        const bool valid = walletModel->validateAddress(trimmedStr, this->onlyStakingAddressAccepted, isShielded);
+        bool valid = walletModel->validateAddress(trimmedStr, this->onlyStakingAddressAccepted, isShielded);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        pqshwallet::Recipient receiver;
+        if (!valid && !onlyStakingAddressAccepted && pqshwallet::DecodeAddress(trimmedStr.toStdString(), receiver))
+        {
+            valid = isShielded = true;
+            if (!fOnlyValidate) ui->lineEditAddress->setCursorPosition(0);
+        }
+#endif
         if (!valid) {
             // check URI
             SendCoinsRecipient rcp;
@@ -210,6 +226,10 @@ bool SendMultiRow::validate()
     bool isDust = false;
     if (retval && Params().SupportsPQ()) {
         pq::KeyID id;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        pqshwallet::Recipient receiver;
+        if (!pqshwallet::DecodeAddress(address.toStdString(), receiver))
+#endif
         isDust = !pq::DecodeAddress(address.toStdString(), Params().NetworkIDString(), id) ||
                  IsDust(CTxOut(value, pq::GetScript(id)), dustRelayFee);
     } else if (retval) {

@@ -374,7 +374,7 @@ bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     if (experimental) {
         CAmount balance;
-        if (!pqshielded::Active(params, height) ||
+        if (!pqshielded::Active(params, height, ParentMedianTime(LookupBlockIndex(view.GetBestBlock()))) ||
             !pqshielded::FundingCoins(view, tx, params, height, prevouts, reason) ||
             !pqshielded::VerifyExperiment(tx, prevouts, params, balance, reason)) return false;
     } else

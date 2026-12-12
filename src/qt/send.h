@@ -125,6 +125,7 @@ private:
     bool pqPreparationTracked{false};
     void resizeMenu();
     SendMultiRow* createEntry();
+    void sendPrivatePayment(const SendCoinsRecipient& recipient);
     void ProcessSend(QList<SendCoinsRecipient>& recipients, bool hasShieldedOutput,
                      const std::function<bool(QList<SendCoinsRecipient>&)>& func = nullptr);
     OperationResult prepareShielded(WalletModelTransaction* tx, bool fromTransparent);

@@ -599,8 +599,8 @@ UniValue sendrawtransaction(const JSONRPCRequest& request)
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
 static UniValue bindshieldedexperiment(const JSONRPCRequest& request)
 {
-    if (Params().NetworkIDString() != "regtest")
-        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Shielded experiment is regtest-only");
+    if (!Params().SupportsPQ())
+        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Unsupported shielded network");
     if (request.fHelp || request.params.size() != 1)
         throw std::runtime_error("bindshieldedexperiment \"hexstring\"\n"
             "Bind trusted funding effects into an experimental shielded transaction. Does not sign, accept or relay it.\n");
@@ -640,8 +640,8 @@ static UniValue bindshieldedexperiment(const JSONRPCRequest& request)
 
 static UniValue verifyshieldedexperiment(const JSONRPCRequest& request)
 {
-    if (Params().NetworkIDString() != "regtest")
-        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Shielded experiment is regtest-only");
+    if (!Params().SupportsPQ())
+        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Unsupported shielded network");
     if (request.fHelp || request.params.size() != 1)
         throw std::runtime_error("verifyshieldedexperiment \"hexstring\"\n"
             "Read-only unaudited proof, funding maturity and pool snapshot checks.\n"
@@ -665,7 +665,7 @@ static UniValue verifyshieldedexperiment(const JSONRPCRequest& request)
     {
         LOCK(cs_main);
         snapshot_tip = pcoinsTip->GetBestBlock();
-        pool_snapshot = pqshielded::Active(Params(), chainActive.Height()) ?
+        pool_snapshot = pqshielded::Active(Params(), chainActive.Height(), PreviousMedianTime(chainActive.Tip())) ?
             pqshielded::RequirePool(*pcoinsTip) : pqshielded::LoadPool(*pcoinsTip);
         funding_valid = pqshielded::FundingCoins(*pcoinsTip, tx, Params(), chainActive.Height() + 1, prevouts, reason);
         if (decoded) {
@@ -716,9 +716,9 @@ void RegisterRawTransactionRPCCommands(CRPCTable &tableRPC)
     for (unsigned int vcidx = 0; vcidx < ARRAYLEN(commands); vcidx++) {
         const std::string name = commands[vcidx].name;
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-        if (name == "bindshieldedexperiment" && Params().NetworkIDString() == "regtest")
+        if (name == "bindshieldedexperiment" && Params().SupportsPQ())
             tableRPC.appendCommand(commands[vcidx].name, &commands[vcidx]);
-        if (name == "verifyshieldedexperiment" && Params().NetworkIDString() == "regtest")
+        if (name == "verifyshieldedexperiment" && Params().SupportsPQ())
             tableRPC.appendCommand(commands[vcidx].name, &commands[vcidx]);
 #endif
         if (name == "decoderawtransaction" || name == "getrawtransaction" || name == "sendrawtransaction")

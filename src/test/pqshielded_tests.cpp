@@ -281,6 +281,47 @@ BOOST_AUTO_TEST_CASE(owned_note_public_state_tracks_undo_and_rejects_corruption)
     view.SetPQShieldedRecord(nk, pqshielded::Bytes{1});
     BOOST_CHECK_THROW(pqshielded::LookupNote(view, commitment, nullifier), std::ios_base::failure);
 }
+BOOST_AUTO_TEST_CASE(public_activation_follows_parent_median_and_reverses)
+{
+    constexpr int height = 100000;
+    for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
+        const auto params = CreateChainParams(network);
+        const int64_t start = network == CBaseChainParams::MAIN ? 1799452800 : 1797638400;
+        CBlockIndex history[12];
+        for (int i = 0; i < 12; ++i) {
+            history[i].pprev = i ? &history[i - 1] : nullptr;
+            history[i].nHeight = height - 12 + i;
+            history[i].nTime = start - 6 + i;
+        }
+        const auto before = ParentMedianTime(&history[10]);
+        const auto at = ParentMedianTime(&history[11]);
+        BOOST_REQUIRE_EQUAL(before, start - 1);
+        BOOST_REQUIRE_EQUAL(at, start);
+        BOOST_CHECK(!pqshielded::Active(*params, height, before));
+        BOOST_CHECK(pqshielded::Active(*params, height, at));
+        auto tx = Transaction(1, pq::KeyID{});
+        pqshielded::Payload payload;
+        payload.statement = Statement(1, 0, 0, 1, 1, 1);
+        payload.proof = {1};
+        tx.extraPayload = pqshielded::EncodePayload(payload);
+        std::string reason;
+        BOOST_CHECK(!pq::CheckContext(CTransaction(tx), *params, height, reason, before));
+        BOOST_CHECK_EQUAL(reason, "bad-shielded-experiment-not-active");
+        BOOST_REQUIRE(pq::CheckContext(CTransaction(tx), *params, height, reason, at));
+        CCoinsViewDB database(1 << 20, true);
+        CCoinsViewCache view(&database);
+        pqshielded::RecordUndo init, next;
+        BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height - 1, init, before, before - 1));
+        BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
+        BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height, init, at, before));
+        BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height + 1, next, at + 1, at));
+        BOOST_CHECK_EQUAL(pqshielded::RequirePool(view).frontier.Count(), 0U);
+        BOOST_REQUIRE(pqshielded::RestoreChanges(view, init));
+        BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
+        BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height, next, at, before));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(local_activation_structure_and_fee_accounting)
 {
     std::string reason;
@@ -312,7 +353,8 @@ BOOST_AUTO_TEST_CASE(local_activation_structure_and_fee_accounting)
         BOOST_CHECK(!transaction.IsShieldedTx()); // Sapling callers must not dereference absent data.
         for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
             auto params = CreateChainParams(network);
-            BOOST_CHECK(!pq::CheckStructure(transaction, *params, reason));
+            BOOST_CHECK(pq::CheckStructure(transaction, *params, reason));
+            BOOST_CHECK(pq::CheckContext(transaction, *params, 100000, reason, pqshielded::MAINNET_MTP));
             BOOST_CHECK(!pq::CheckContext(transaction, *params, 200, reason));
         }
         auto large = tx;
@@ -886,7 +928,8 @@ BOOST_AUTO_TEST_CASE(funding_contract_and_fail_closed_carrier)
     BOOST_CHECK(!pqshielded::BindStatement(CTransaction(tx), wrong_prev, Params(), statement, rebound, balance, reason));
     BOOST_CHECK_EQUAL(balance, 0);
     auto other = CreateChainParams(CBaseChainParams::TESTNET);
-    BOOST_CHECK(!pqshielded::BindStatement(CTransaction(tx), prev, *other, statement, rebound, balance, reason));
+    BOOST_REQUIRE(pqshielded::BindStatement(CTransaction(tx), prev, *other, statement, rebound, balance, reason));
+    BOOST_CHECK(rebound != bound);
     auto withdraw = Transaction(2, id);
     BOOST_REQUIRE(pqshielded::BindStatement(CTransaction(withdraw), {}, Params(), Statement(2, 0, 89, 1, 1, 0), bound, balance, reason));
     BOOST_CHECK_EQUAL(balance, 90);
@@ -924,7 +967,7 @@ BOOST_AUTO_TEST_CASE(funding_authentication_binds_complete_effects)
     BOOST_CHECK(!pqshielded::CheckFunding(CTransaction(tx), prev, Params(), decoded, balance, reason));
     BOOST_CHECK_EQUAL(balance, 0);
     std::vector<unsigned char> signature;
-    BOOST_REQUIRE(key.Sign(pqshielded::SignatureMessage(payload.statement, payload, 0), pqshielded::SignatureContext(), signature));
+    BOOST_REQUIRE(key.Sign(pqshielded::SignatureMessage(payload.statement, payload, 0), pqshielded::SignatureContext(Params()), signature));
     std::copy(signature.begin(), signature.end(), payload.authorizations[0].signature.begin());
     tx.extraPayload = pqshielded::EncodePayload(payload);
     BOOST_REQUIRE(pqshielded::CheckFunding(CTransaction(tx), prev, Params(), decoded, balance, reason));
@@ -937,7 +980,7 @@ BOOST_AUTO_TEST_CASE(funding_authentication_binds_complete_effects)
     BOOST_CHECK(!pqshielded::CheckFunding(CTransaction(malleated), prev, Params(), decoded, balance, reason));
     BOOST_CHECK_EQUAL(reason, "bad-shielded-experiment-signature");
     BOOST_CHECK_EQUAL(balance, 0);
-    BOOST_REQUIRE(key.Sign(pqshielded::SignatureMessage(replaced_proof.statement, replaced_proof, 0), pqshielded::SignatureContext(), signature));
+    BOOST_REQUIRE(key.Sign(pqshielded::SignatureMessage(replaced_proof.statement, replaced_proof, 0), pqshielded::SignatureContext(Params()), signature));
     std::copy(signature.begin(), signature.end(), replaced_proof.authorizations[0].signature.begin());
     malleated.extraPayload = pqshielded::EncodePayload(replaced_proof);
     BOOST_CHECK(pqshielded::CheckFunding(CTransaction(malleated), prev, Params(), decoded, balance, reason));

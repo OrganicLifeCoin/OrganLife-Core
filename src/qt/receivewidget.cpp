@@ -154,8 +154,12 @@ ReceiveWidget::ReceiveWidget(OrganicLifeGUI* parent) :
     connect(ui->pushRight,  &QPushButton::clicked, [this](){onTransparentSelected(false);});
 
     if (Params().SupportsPQ()) {
-        ui->pushLeft->hide();
-        ui->pushRight->hide();
+        bool showShielded = false;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        showShielded = pqshwallet::Available();
+#endif
+        ui->pushLeft->setVisible(showShielded);
+        ui->pushRight->setVisible(showShielded);
         ui->labelSubtitle2->hide();
         ui->labelSubtitle1->setText(tr("Share your address or create a payment request to receive OLC."));
         ui->pushButtonLabel->hide();
@@ -224,6 +228,14 @@ void ReceiveWidget::refreshPQAddresses()
     if (!pqAddresses) return;
     QStringList addresses;
     if (walletModel) {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (shieldedMode) {
+            for (const auto& receiver : walletModel->getWallet()->GetPQShieldedReceivers()) {
+                const auto text = QString::fromStdString(pqshwallet::EncodeAddress(receiver));
+                if (text.contains(ui->lineEditFilter->text(), Qt::CaseInsensitive)) addresses.append(text);
+            }
+        } else
+#endif
         for (const auto& address : walletModel->getWallet()->GetPQAddresses()) {
             const QString text = QString::fromStdString(address);
             if (text.contains(ui->lineEditFilter->text(), Qt::CaseInsensitive)) addresses.append(text);
@@ -249,7 +261,9 @@ void ReceiveWidget::refreshView(const QString& refreshAddress)
         if (Params().SupportsPQ()) {
             if (latestAddress.isEmpty() && walletModel) {
                 if (info && !info->address.isEmpty()) latestAddress = info->address;
-                else {
+                else if (shieldedMode) {
+                    if (pqAddresses && pqAddresses->rowCount()) latestAddress = pqAddresses->stringList().first();
+                } else {
                     const auto addresses = walletModel->getWallet()->GetPQAddresses();
                     if (!addresses.empty()) latestAddress = QString::fromStdString(*std::min_element(addresses.begin(), addresses.end()));
                 }
@@ -259,6 +273,7 @@ void ReceiveWidget::refreshView(const QString& refreshAddress)
         }
         if (latestAddress.isEmpty()) {
             ui->labelAddress->setText(tr("Create a new address to receive OLC"));
+            ui->labelAddress->setToolTip(QString());
             ui->labelQrImg->clear();
             if (info) info->address.clear();
             return;
@@ -303,14 +318,23 @@ void ReceiveWidget::updateLabel()
 void ReceiveWidget::updateQr(const QString& address)
 {
     info->address = address;
-    QString uri = GUIUtil::formatBitcoinURI(*info);
+    QString uri = shieldedMode && Params().SupportsPQ() ? address : GUIUtil::formatBitcoinURI(*info);
     ui->labelQrImg->setText("");
 
     QString error;
     // Keep a standard light quiet zone in both themes for reliable scanning.
     QPixmap pixmap = encodeToQrModern(uri, error, QColor("#172720"), Qt::white, 0, 4, 6);
     if (!pixmap.isNull()) {
-        ui->labelQrImg->setPixmap(pixmap.scaled(ui->labelQrImg->width(), ui->labelQrImg->height(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        if (shieldedMode && Params().SupportsPQ()) {
+            // Keep each QR module an integer number of display pixels.
+            const int modules = pixmap.width() / 6;
+            const int pixels = int(ui->labelQrImg->width() * devicePixelRatioF());
+            pixmap = pixmap.scaledToWidth(modules * std::max(1, pixels / modules), Qt::FastTransformation);
+            pixmap.setDevicePixelRatio(devicePixelRatioF());
+            ui->labelQrImg->setPixmap(pixmap);
+        } else {
+            ui->labelQrImg->setPixmap(pixmap.scaled(ui->labelQrImg->width(), ui->labelQrImg->height(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        }
     } else {
         ui->labelQrImg->setText(!error.isEmpty() ? error : "Error encoding address");
     }
@@ -368,6 +392,24 @@ void ReceiveWidget::onNewAddressClicked()
             inform(tr("Cannot create new address, wallet locked"));
             return;
         }
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (shieldedMode) {
+            pqshwallet::Recipient receiver;
+            std::string reason;
+            if (!operationWallet->getWallet()->GeneratePQShieldedReceiver(receiver, reason)) {
+                inform(QString::fromStdString(reason));
+                return;
+            }
+            if (!PQWalletUI::backupSnapshot(operationWallet, pqBackupDirectory)) {
+                inform(tr("Shielded key saved, but backup failed. Back up the wallet before using this address."));
+                return;
+            }
+            refreshPQAddresses();
+            refreshView(QString::fromStdString(pqshwallet::EncodeAddress(receiver)));
+            inform(tr("New address created"));
+            return;
+        }
+#endif
         std::string address;
         if (!operationWallet->getWallet()->GeneratePQAddress(address)) {
             inform(tr("Could not create or back up the address. Check the backup directory and fully unlock the wallet if it is encrypted."));
@@ -518,6 +560,16 @@ void ReceiveWidget::sortAddresses()
 void ReceiveWidget::onTransparentSelected(bool transparentSelected)
 {
     shieldedMode = !transparentSelected;
+    if (Params().SupportsPQ()) {
+        if (info) info->address.clear();
+        ui->btnRequest->setVisible(!shieldedMode);
+        ui->labelSubtitle1->setText(shieldedMode ? tr("Scan the QR code or copy the full shielded address to receive OLC.") :
+            tr("Share your address or create a payment request to receive OLC."));
+        ui->lineEditFilter->clear();
+        refreshPQAddresses();
+        refreshView();
+        return;
+    }
     refreshView();
     this->filter->setType(shieldedMode ? AddressTableModel::ShieldedReceive : AddressTableModel::Receive);
 };

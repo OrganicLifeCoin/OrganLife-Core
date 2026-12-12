@@ -276,6 +276,17 @@ void LimitMempoolSize(CTxMemPool& pool, size_t limit, unsigned long age) {
         pcoinsTip->Uncache(removed);
 }
 
+// PQ proofs are large and limited to one per block and one in the mempool.
+// Use the regtest rate for this class unless the operator set an explicit floor.
+CAmount RelayFloor(const CTransaction& tx, unsigned int bytes)
+{
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx) && !gArgs.IsArgSet("-minrelaytxfee"))
+        return CFeeRate(1000).GetFee(bytes);
+#endif
+    return ::minRelayTxFee.GetFee(bytes);
+}
+
 CAmount GetMinRelayFee(const CTransaction& tx, const CTxMemPool& pool, unsigned int nBytes)
 {
     if (tx.IsShieldedTx()) {
@@ -287,7 +298,7 @@ CAmount GetMinRelayFee(const CTransaction& tx, const CTxMemPool& pool, unsigned 
     if (nFeeDelta > 0)
         return 0;
 
-    return GetMinRelayFee(nBytes);
+    return RelayFloor(tx, nBytes);
 }
 
 CAmount GetMinRelayFee(unsigned int nBytes)
@@ -419,7 +430,7 @@ static bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, 
 
     int nextBlockHeight = chainHeight + 1;
     // Check transaction contextually against consensus rules at block height
-    if (!ContextualCheckTransaction(_tx, state, params, nextBlockHeight, false /* isMined */, IsInitialBlockDownload())) {
+    if (!ContextualCheckTransaction(_tx, state, params, nextBlockHeight, false /* isMined */, IsInitialBlockDownload(), ParentMedianTime(chainActive.Tip()))) {
         return error("AcceptToMemoryPool: ContextualCheckTransaction failed");
     }
 
@@ -568,14 +579,14 @@ static bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, 
             }
 
             // No transactions are allowed below minRelayTxFee except from disconnected blocks
-            if (fLimitFree && nFees < ::minRelayTxFee.GetFee(nSize)) {
+            if (fLimitFree && nFees < RelayFloor(tx, nSize)) {
                 return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "min relay fee not met");
             }
         }
 
         if (fRejectAbsurdFee) {
             const CAmount nMaxFee = tx.IsShieldedTx() ? GetShieldedTxMinFee(tx) * 100 :
-                                                        GetMinRelayFee(nSize) * 10000;
+                                                        RelayFloor(tx, nSize) * 10000;
             if (nFees > nMaxFee)
                 return state.Invalid(false, REJECT_HIGHFEE, "absurdly-high-fee",
                                      strprintf("%d > %d", nFees, nMaxFee));
@@ -1199,7 +1210,14 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
     if (!tx.IsCoinBase()) {
         const int spend_height = GetSpendHeight(inputs);
         std::string pq_reason;
-        if (!pq::CheckContext(tx, Params(), spend_height, pq_reason))
+        const CBlockIndex* fundingParent = nullptr;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (pqshielded::IsExperiment(tx)) {
+            LOCK(cs_main);
+            fundingParent = LookupBlockIndex(inputs.GetBestBlock());
+        }
+#endif
+        if (!pq::CheckContext(tx, Params(), spend_height, pq_reason, ParentMedianTime(fundingParent)))
             return state.DoS(100, false, REJECT_INVALID, pq_reason);
 
         if (!Consensus::CheckTxInputs(tx, state, inputs, spend_height))
@@ -1230,7 +1248,7 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                 pqshielded::RecordChanges changes;
                 if (!pqshielded::FundingCoins(inputs, tx, Params(), spend_height, prevouts, reason))
                     return state.DoS(100, false, REJECT_INVALID, reason);
-                if (spend_height > pqshielded::ACTIVATION_HEIGHT) pqshielded::RequirePool(inputs);
+                if (pqshielded::Active(Params(), spend_height - 1, PreviousMedianTime(fundingParent))) pqshielded::RequirePool(inputs);
                 if (!pqshielded::DecodePayload(tx, payload) ||
                     !pqshielded::PreparePoolTransition(inputs, payload.statement, changes, reason))
                     return state.DoS(100, false, REJECT_INVALID, reason.empty() ? "bad-shielded-experiment-carrier" : reason);
@@ -1455,7 +1473,7 @@ DisconnectResult DisconnectBlock(CBlock& block, const CBlockIndex* pindex, CCoin
         return DISCONNECT_FAILED;
     }
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    if (pqshielded::Active(Params(), pindex->nHeight) && !pqshielded::UndoBlock(view, pindex->GetBlockHash()))
+    if (pqshielded::Active(Params(), pindex->nHeight, PreviousMedianTime(pindex)) && !pqshielded::UndoBlock(view, pindex->GetBlockHash()))
         return DISCONNECT_FAILED;
 #endif
 
@@ -1760,7 +1778,7 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
     blockundo.vtxundo.reserve(block.vtx.size() - 1);
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     pqshielded::RecordUndo shielded_undo;
-    if (!pqshielded::BeginBlock(view, Params(), pindex->nHeight, shielded_undo))
+    if (!pqshielded::BeginBlock(view, Params(), pindex->nHeight, shielded_undo, PreviousMedianTime(pindex), PreviousMedianTime(pindex->pprev)))
         return state.Error("Failed to initialize experimental shielded pool");
 #endif
     CAmount nValueOut = 0;
@@ -1917,7 +1935,7 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
         // Recheck height-dependent PQ rules on disk reconnect/reindex too,
         // including coinbase outputs (which never pass through CheckInputs).
         std::string pq_reason;
-        if (!pq::CheckContext(tx, Params(), pindex->nHeight, pq_reason))
+        if (!pq::CheckContext(tx, Params(), pindex->nHeight, pq_reason, PreviousMedianTime(pindex)))
             return state.DoS(100, false, REJECT_INVALID, pq_reason);
 
         nInputs += tx.vin.size();
@@ -2078,7 +2096,7 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
         return true;
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    if (pqshielded::Active(Params(), pindex->nHeight) &&
+    if (pqshielded::Active(Params(), pindex->nHeight, PreviousMedianTime(pindex)) &&
         !pqshielded::SaveBlockUndo(view, pindex->GetBlockHash(), shielded_undo))
         return state.Error("Failed to save experimental shielded undo");
 #endif
@@ -3425,7 +3443,7 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, CBlockIn
     for (const auto& tx : block.vtx) {
 
         // Check transaction contextually against consensus rules at block height
-        if (!ContextualCheckTransaction(tx, state, chainparams, nHeight, true /* isMined */, IsInitialBlockDownload())) {
+        if (!ContextualCheckTransaction(tx, state, chainparams, nHeight, true /* isMined */, IsInitialBlockDownload(), ParentMedianTime(pindexPrev))) {
             return false;
         }
 
@@ -4252,7 +4270,7 @@ bool ReplayBlocks(const CChainParams& params, CCoinsView* view, bool& requiresRe
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
         try {
             pqshielded::Bytes bytes;
-            if (tip && pqshielded::Active(params, tip->nHeight)) pqshielded::RequirePool(*view);
+            if (tip && pqshielded::Active(params, tip->nHeight, PreviousMedianTime(tip))) pqshielded::RequirePool(*view);
             else if (view->GetPQShieldedRecord({'s'}, bytes) || view->GetPQShieldedRecord({'i'}, bytes))
                 return requireReindex("Shielded pool exists before local activation");
         } catch (const std::exception&) { return requireReindex("Experimental shielded pool is missing or corrupt"); }

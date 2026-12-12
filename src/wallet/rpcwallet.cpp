@@ -795,24 +795,10 @@ UniValue sendpqmasternode(const JSONRPCRequest& request)
 }
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-static UniValue signshieldedexperiment(const JSONRPCRequest& request)
+static CTransactionRef SignShieldedFunding(CWallet* pwallet, const CTransaction& tx)
 {
-    CWallet* const pwallet = GetWalletForJSONRPCRequest(request);
-    if (!EnsureWalletIsAvailable(pwallet, request.fHelp)) return NullUniValue;
-    if (Params().NetworkIDString() != "regtest")
-        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Shielded experiment is regtest-only");
-    if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("signshieldedexperiment \"hexstring\"\n"
-            "Verify the experimental proof and sign trusted wallet funding inputs. Does not accept or relay the transaction.\n");
-    RPCTypeCheck(request.params, {UniValue::VSTR});
-    LOCK2(cs_main, pwallet->cs_wallet);
-    EnsureWalletIsUnlocked(pwallet);
-    const auto& hex = request.params[0].get_str();
-    CMutableTransaction mtx;
-    if (hex.size() > 2 * (pqshielded::MAX_CARRIER + 1024) || !DecodeHexTx(mtx, hex) ||
-        mtx.vin.size() > 2 || mtx.vout.size() > 2)
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
-    CTransaction tx(std::move(mtx));
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwallet->cs_wallet);
     pqshielded::Payload payload;
     if (!pqshielded::DecodePayload(tx, payload) || payload.authorizations.size() != tx.vin.size())
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid shielded experiment carrier or authorization count");
@@ -838,7 +824,7 @@ static UniValue signshieldedexperiment(const JSONRPCRequest& request)
     for (size_t i = 0; i < prevouts.size(); ++i) {
         const auto message = pqshielded::SignatureMessage(payload.statement, payload, i);
         std::vector<unsigned char> signature;
-        if (message.empty() || !keys[i].Sign(message, pqshielded::SignatureContext(), signature) ||
+        if (message.empty() || !keys[i].Sign(message, pqshielded::SignatureContext(Params()), signature) ||
             signature.size() != payload.authorizations[i].signature.size())
             throw JSONRPCError(RPC_WALLET_ERROR, "Could not sign shielded experiment funding input");
         std::copy(signature.begin(), signature.end(), payload.authorizations[i].signature.begin());
@@ -847,7 +833,155 @@ static UniValue signshieldedexperiment(const JSONRPCRequest& request)
     result.extraPayload = pqshielded::EncodePayload(payload);
     if (!result.extraPayload || result.extraPayload->empty())
         throw JSONRPCError(RPC_WALLET_ERROR, "Could not encode shielded experiment carrier");
-    return EncodeHexTx(CTransaction(result));
+    return MakeTransactionRef(std::move(result));
+}
+
+static void CheckShieldedFunding(CWallet* wallet, const std::vector<CTxIn>& inputs)
+{
+    if (inputs.empty()) return;
+    const auto coins = wallet->GetPQUnspent();
+    for (const auto& input : inputs) {
+        if (std::none_of(coins.begin(), coins.end(), [&](const COutput& coin) {
+                return input.prevout == COutPoint(coin.tx->GetHash(), coin.i);
+            }))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Funding is not a spendable wallet output");
+    }
+}
+
+std::string SubmitShieldedPayment(CWallet* wallet, const uint256& job)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    if (!pqshwallet::Available() || job.IsNull() || job != wallet->PQShieldedJobID())
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown shielded job");
+    std::string reason;
+    EnsureWalletIsUnlocked(wallet);
+    CTransactionRef prepared;
+    if (!wallet->CollectPQShieldedProof(*pcoinsTip, prepared, reason)) throw JSONRPCError(RPC_WALLET_ERROR, reason);
+    if (mempool.GetPQShieldedPending()) throw JSONRPCError(RPC_WALLET_ERROR, "Shielded mempool is busy");
+    CheckShieldedFunding(wallet, prepared->vin);
+    const auto signedTx = SignShieldedFunding(wallet, *prepared);
+    wallet->CancelPQShieldedProof();
+    const auto committed = wallet->CommitTransaction(signedTx, nullptr, g_connman.get());
+    if (committed.status != CWallet::CommitStatus::OK) throw JSONRPCError(RPC_WALLET_ERROR, committed.ToString());
+    return committed.hashTx.GetHex();
+}
+
+static UniValue walletshieldedexperiment(const JSONRPCRequest& request)
+{
+    CWallet* const wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
+    if (!pqshwallet::Available())
+        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Unsupported shielded network");
+    if (request.fHelp || request.params.empty() || request.params.size() > 2)
+        throw std::runtime_error(
+            "walletshieldedexperiment action ( options )\n"
+            "newreceiver and notes take no options.\n"
+            "prepare requires funding and notes arrays of {txid,index}, transparent array of {address,amount}, "
+            "shielded array of {receiver,amount}, and fee. Amounts in OLC. Include change explicitly.\n"
+            "send and cancel require {job}. Retry send while proving.\n");
+    RPCTypeCheck(request.params, {UniValue::VSTR, UniValue::VOBJ});
+    const auto action = request.params[0].get_str();
+    LOCK2(cs_main, wallet->cs_wallet);
+    std::string reason;
+    if (action == "newreceiver" || action == "notes") {
+        if (request.params.size() != 1) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unexpected options");
+        EnsureWalletIsUnlocked(wallet);
+        if (action == "newreceiver") {
+            pqshwallet::Recipient receiver;
+            if (!wallet->GeneratePQShieldedReceiver(receiver, reason)) throw JSONRPCError(RPC_WALLET_ERROR, reason);
+            return pqshwallet::EncodeAddress(receiver);
+        }
+        std::vector<pqshwallet::Note> notes;
+        if (!wallet->GetPQShieldedNotes(*pcoinsTip, notes, reason)) throw JSONRPCError(RPC_WALLET_ERROR, reason);
+        UniValue result(UniValue::VARR);
+        for (const auto& note : notes) {
+            UniValue item(UniValue::VOBJ);
+            item.pushKV("txid", note.outpoint.hash.GetHex());
+            item.pushKV("index", int64_t(note.outpoint.n));
+            item.pushKV("amount", ValueFromAmount(note.value));
+            item.pushKV("confirmed", bool(note.position));
+            item.pushKV("spent", note.spent);
+            item.pushKV("pending_spend", note.pending_spend);
+            item.pushKV("proving", note.proving);
+            result.push_back(item);
+        }
+        return result;
+    }
+    if (request.params.size() != 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected options");
+    const auto& opts = request.params[1];
+    if (action == "prepare") {
+        EnsureWalletIsUnlocked(wallet);
+        RPCTypeCheckObj(opts, {{"funding", UniValue::VARR}, {"notes", UniValue::VARR},
+                              {"transparent", UniValue::VARR}, {"shielded", UniValue::VARR},
+                              {"fee", UniValueType()}}, false, true);
+        for (const auto name : {"funding", "notes", "transparent", "shielded"})
+            if (opts[name].size() > 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "At most two entries per array");
+        const auto point = [](const UniValue& entry) {
+            RPCTypeCheckObj(entry, {{"txid", UniValue::VSTR}, {"index", UniValue::VNUM}}, false, true);
+            const int index = entry["index"].get_int();
+            if (index < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "Negative output index");
+            return COutPoint(ParseHashV(entry["txid"], "txid"), index);
+        };
+        CMutableTransaction tx;
+        tx.nVersion = 3;
+        tx.nType = CTransaction::PQ;
+        tx.sapData = nullopt;
+        std::vector<COutPoint> selected;
+        std::vector<pqshwallet::Output> outputs;
+        for (const auto& entry : opts["funding"].getValues()) tx.vin.emplace_back(point(entry));
+        CheckShieldedFunding(wallet, tx.vin);
+        for (const auto& entry : opts["notes"].getValues()) selected.push_back(point(entry));
+        for (const auto& entry : opts["transparent"].getValues()) {
+            RPCTypeCheckObj(entry, {{"address", UniValue::VSTR}, {"amount", UniValueType()}}, false, true);
+            pq::KeyID id;
+            if (!pq::DecodeAddress(entry["address"].get_str(), Params().NetworkIDString(), id))
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid PQ address");
+            tx.vout.emplace_back(AmountFromValue(entry["amount"]), pq::GetScript(id));
+        }
+        for (const auto& entry : opts["shielded"].getValues()) {
+            RPCTypeCheckObj(entry, {{"receiver", UniValue::VSTR}, {"amount", UniValueType()}}, false, true);
+            pqshwallet::Output output;
+            if (!pqshwallet::DecodeAddress(entry["receiver"].get_str(), output.recipient))
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid shielded receiver");
+            output.value = AmountFromValue(entry["amount"]);
+            outputs.push_back(output);
+        }
+        const auto fee = AmountFromValue(opts["fee"]);
+        if (fee > maxTxFee) throw JSONRPCError(RPC_INVALID_PARAMETER, "Fee exceeds wallet maximum");
+        if (!wallet->StartPQShieldedProof(*pcoinsTip, tx, selected, outputs, fee, reason))
+            throw JSONRPCError(RPC_WALLET_ERROR, reason);
+        return wallet->PQShieldedJobID().GetHex();
+    }
+    if (action != "send" && action != "cancel") throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown action");
+    RPCTypeCheckObj(opts, {{"job", UniValue::VSTR}}, false, true);
+    const auto job = ParseHashV(opts["job"], "job");
+    if (job.IsNull() || job != wallet->PQShieldedJobID()) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown shielded job");
+    if (action == "cancel") {
+        wallet->CancelPQShieldedProof();
+        return true;
+    }
+    return SubmitShieldedPayment(wallet, job);
+}
+
+static UniValue signshieldedexperiment(const JSONRPCRequest& request)
+{
+    CWallet* const pwallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(pwallet, request.fHelp)) return NullUniValue;
+    if (!pqshwallet::Available())
+        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Unsupported shielded network");
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error("signshieldedexperiment \"hexstring\"\n"
+            "Verify the experimental proof and sign trusted wallet funding inputs. Does not accept or relay the transaction.\n");
+    RPCTypeCheck(request.params, {UniValue::VSTR});
+    LOCK2(cs_main, pwallet->cs_wallet);
+    EnsureWalletIsUnlocked(pwallet);
+    const auto& hex = request.params[0].get_str();
+    CMutableTransaction mtx;
+    if (hex.size() > 2 * (pqshielded::MAX_CARRIER + 1024) || !DecodeHexTx(mtx, hex) ||
+        mtx.vin.size() > 2 || mtx.vout.size() > 2)
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+    CTransaction tx(std::move(mtx));
+    return EncodeHexTx(*SignShieldedFunding(pwallet, tx));
 }
 #endif
 
@@ -5332,6 +5466,7 @@ static const CRPCCommand commands[] =
     { "wallet",             "exportpqoperator",         &exportpqoperator,         true,  {"publickey", "credential_directory"} },
     { "wallet",             "sendpqmasternode",         &sendpqmasternode,         true,  {"action", "options", "backup_destination"} },
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    { "hidden",             "walletshieldedexperiment", &walletshieldedexperiment, true, {"action", "options"} },
     { "hidden",             "signshieldedexperiment",   &signshieldedexperiment,   true, {"hexstring"} },
 #endif
     { "wallet",             "listpqaddresses",          &listpqaddresses,          true,  {} },
@@ -5419,9 +5554,9 @@ void RegisterWalletRPCCommands(CRPCTable &tableRPC)
         tableRPC.appendCommand(commands[vcidx].name, &commands[vcidx]);
     }
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    if (Params().NetworkIDString() == "regtest") {
+    if (pqshwallet::Available()) {
         for (const auto& command : commands)
-            if (command.name == "signshieldedexperiment") tableRPC.appendCommand(command.name, &command);
+            if (command.name == "signshieldedexperiment" || command.name == "walletshieldedexperiment") tableRPC.appendCommand(command.name, &command);
     }
 #endif
 }

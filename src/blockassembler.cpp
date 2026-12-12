@@ -259,7 +259,7 @@ BlockAssembler::BlockAssembler(const CChainParams& _chainparams, const bool _def
     // Largest block you're willing to create:
     unsigned int default_max = DEFAULT_BLOCK_MAX_SIZE;
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    if (chainparams.NetworkIDString() == "regtest") default_max = pqshielded::MAX_TX_SIZE + 2000;
+    if (chainparams.SupportsPQ()) default_max = std::max<unsigned int>(default_max, pqshielded::MAX_TX_SIZE + 32768);
 #endif
     nBlockMaxSize = gArgs.GetArg("-blockmaxsize", default_max);
     // Limit to between 1K and MAX_BLOCK_SIZE-1K for sanity:
@@ -644,9 +644,14 @@ void BlockAssembler::addPackageTxs()
             packageSigOps = modit->nSigOpCountWithAncestors;
         }
 
-        if (packageFees < ::minRelayTxFee.GetFee(packageSize)) {
-            // Everything else we might consider has a lower fee rate
-            return;
+        if (packageFees < RelayFloor(iter->GetTx(), packageSize)) {
+            // A lower-rate shielded proof may still qualify under its own floor.
+            if (!mempool.GetPQShieldedPending()) return;
+            if (fUsingModified) {
+                mapModifiedTx.get<ancestor_score>().erase(modit);
+                failedTx.insert(iter);
+            }
+            continue;
         }
 
         if (!TestPackage(packageSize, packageSigOps)) {
@@ -705,7 +710,7 @@ void BlockAssembler::addPackageTxs()
             packageSigOpsWithGovDeps += txIt->GetSigOpCount();
         }
 
-        if (packageFeesWithGovDeps < ::minRelayTxFee.GetFee(packageSizeWithGovDeps) ||
+        if (packageFeesWithGovDeps < RelayFloor(iter->GetTx(), packageSizeWithGovDeps) ||
                 !TestPackage(packageSizeWithGovDeps, packageSigOpsWithGovDeps)) {
             if (fUsingModified) {
                 mapModifiedTx.get<ancestor_score>().erase(modit);

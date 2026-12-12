@@ -1,9 +1,8 @@
-# Native shielded-payment experiment
+# Native PQ shielded payments
 
-CAUTION: Use disposable regtest wallets and fake funds only. The optional node
-build experiments with shielded payments from height 200, not on mainnet or live
-testnet. It is not a complete wallet, reviewed privacy protocol or cryptographic
-certificate. Normal builds keep rejecting this transaction mode.
+Version 1.12.0 enables the verifier in all node builds. The [network reference](../../doc/pq-only.md)
+defines activation and compatibility. Use the public fixture keys and example
+transactions only on disposable regtest nodes. Never send funds to fixture keys.
 
 The experiment uses Triton VM 9.0.0 with native STARK proofs and Tip5 hashes.
 The VM constrains hidden ownership, note openings, Merkle membership, integer
@@ -109,16 +108,13 @@ buffers and eventually construct statements from trusted transaction effects.
 The interface rejects invalid sizes before reading and contains Rust unwinding.
 It cannot make arbitrary invalid foreign pointers safe or catch allocation aborts.
 
-## Local experimental node
+## Node integration
 
-Build the node with `--enable-pq-shielded-experiment --without-libs`. The option is off by
-default. Use `RUSTUP_TOOLCHAIN=1.89.0` (or newer) for both Cargo and Rust during
-configuration and compilation. The experimental manifest in `node/` reuses the
-node's Rust source and produces `librustzcash_pqsh.a`. It has a separate lockfile;
-the normal node manifest, lockfile, archive name and compiler requirements are
-unchanged. Do not mix normal and experimental archives in one executable.
+Build with Rust 1.91.1 and `--without-libs`. The locked manifest in `node/`
+produces `librustzcash_pqsh.a`. The legacy experiment names remain in the
+wire format and RPC names for compatibility.
 
-The hidden `verifyshieldedexperiment "hexstring"` RPC exists only on regtest.
+The hidden `verifyshieldedexperiment "hexstring"` RPC is a diagnostic.
 It snapshots actual mature funding outputs from the node's UTXO view, checks ML-DSA
 funding signatures, reconstructs proof-bound transaction effects, validates one
 fixed-size recovery envelope per private output, and verifies the native proof.
@@ -165,10 +161,10 @@ relaying. `signshieldedexperiment` verifies the proof and signs funding inputs
 with matching wallet keys; encrypted wallets require full unlock. Keys do not
 leave the wallet. Neither hook creates private notes or recovery keys.
 
-The local experiment admits at most one shielded payment in the mempool and one
+The node admits at most one shielded payment in the mempool and one
 per block, with confirmed transparent funding only. Mode-specific transaction
 and payload limits allow a proof up to 1 MiB; other limits remain unchanged. The
-optional regtest miner reserves enough space. Ordinary relay fee policy applies.
+default block template reserves enough space. See the network reference for fees.
 Run the real-node public-witness deposit/transfer/withdrawal check with:
 
 ```sh
@@ -181,9 +177,9 @@ python3 test/functional/feature_pq_shielded_lifecycle.py \
 Its witnesses and zero-filled recovery envelopes are public test data, not usable
 private wallet notes. The command `export-lifecycle-statement` takes an action
 (`deposit`, `transfer` or `withdraw`) and a new output filename. These fixtures
-leave 9 base units in the pool, not 9 OLC. Real private-note wallet spending,
-end-to-end restored-wallet rescans, familiar UI, resource qualification and
-qualified crypto review remain unfinished. Public activation stays gated.
+leave 9 base units in the pool, not 9 OLC. The separate wallet test below
+uses privately generated notes and a restored receiver. Resource qualification and independent cryptographic review remain open.
+Public activation follows the network schedule.
 
 ## Native state foundation
 
@@ -249,7 +245,7 @@ Standard algorithms do not certify recipient anonymity or the complete payment s
 
 ### Experimental receiver custody
 
-The optional regtest wallet can now store real receiver secrets in its existing
+The wallet can now store real receiver secrets in its existing
 wallet database. A receiver uses five canonical owner-secret words and the
 64-byte ML-KEM seed. The public tuple contains the owner lock and the ML-KEM
 encapsulation key. These internal bytes are not a final receiving address.
@@ -270,8 +266,8 @@ proof, chain membership, confirmations or whether the note has been spent.
 Do not credit a balance or authorize a spend from recovery alone. The internal
 note-info interface checks canonical ownership before deriving value, commitment
 and nullifier; its result is confidential wallet data, not an address export.
-There is no receiver RPC, address export, GUI control or native wallet proving
-worker. The internal construction primitive below is not a usable wallet.
+The RPC below exposes only the public receiver. Keep a wallet backup
+made after creating each receiver. There is no receiver key export.
 
 ### Experimental wallet note inventory
 
@@ -294,10 +290,10 @@ Native tests cover authentic recovery envelopes, restart, plain/encrypted backup
 restoration, unlock/replay, competing receipts and synthetic pool/pending/rollback
 mechanics. Their public-fake wallet fixture has no valid payment proof. This is
 not end-to-end chain-rescan qualification or a restored-wallet spending test.
-There is still no usable shielded wallet balance, address or Send/Receive UI.
+The Qt Send page shows confirmed available notes when Shielded is selected.
 
 An internal full-unlock method can prepare up to two distinct selected spend
-snapshots in selection order. It requires active regtest, current-chain confirmed
+snapshots in selection order. It requires an active pool, current-chain confirmed
 ownership, unspent/nonpending notes and trusted current-root membership paths.
 Secure receiver/note buffers are ephemeral; no private witness file is written.
 Native tests use these snapshots to prove a real offline transfer with change
@@ -309,14 +305,67 @@ request, without wallet or chain pointers. One job per wallet reserves selected
 notes; polling and cancellation do not wait for the synchronous prover. Cancellation
 discards publication, but its secure request remains in memory until proving ends;
 wallet unload/shutdown joins the worker. Ready proofs retain their reservation
-until explicit cancellation or future signing/commit integration.
+until cancellation, failed revalidation or handoff to wallet commit.
 
 Handoff rechecks full unlock, chain-confirmed ownership and note positions,
 spent/pending nullifiers, the retained root, pool balance/conflicts, exact funding
 outputs and maturity/ownership, requested public fields and final transaction
-effects. The result is an unsigned preparation only, never broadcast. Automatic
-coin selection, signing/commit/relay, real restored-wallet chain rescan/spending
-qualification, address codec and UI remain unfinished.
+effects. The wallet RPC verifies the proof, authorizes funding with ML-DSA-44
+and submits through the usual wallet commit and relay path under the same locks.
+
+### Private wallet payments
+
+For local tests activate the regtest pool at height 200.
+Use an isolated wallet and trusted local RPC client. RPC arguments and results
+reveal amounts, receivers and links to previous transactions. Avoid command
+history, request logging and shared clients. Keep fixtures isolated from real funds.
+
+#### Addresses and Qt
+
+The version 1 address is the ASCII prefix `olcsh1` (mainnet), `olcshtest1` (testnet) or `olcshreg1` (regtest) followed by Base58Check
+of that same ASCII prefix and the 1,224-byte public tuple. The checksum covers
+both the network domain and version. Decoding checks the exact length, canonical
+encoding, field elements and ML-KEM public key. Old raw hex is rejected. Existing
+receiver secrets and payment encodings are unchanged. Copy the full new address
+from Receive. The QR contains that same address without a URI wrapper.
+
+On Receive select Shielded and create a new address. On Send the original
+Transparent / Shielded switch selects the source. Paste a shielded address to
+deposit or transfer. Select Shielded and paste a transparent PQ address to
+withdraw. Review the recipient, amount, fee and total before confirming.
+The Qt path charges 0.02 OLC, selects up to two largest available inputs and
+returns change to the last funding key or receiver. Clear manual coin control,
+custom change and custom fee settings before sending. Input address reuse can
+link transparent change to its source. Use RPC for explicit input and change
+selection.
+
+The hidden `walletshieldedexperiment` RPC accepts the following actions.
+
+* `newreceiver` stores a fresh key and returns its public receiver.
+* `notes` returns owned notes with amount, confirmation and spend state.
+* `prepare` takes an object with all four arrays and an explicit fee in OLC.
+  For example, to transfer one 1 OLC note minus a 0.01 OLC fee, pass
+  `{"funding":[],"notes":[{"txid":"<txid>","index":0}],"transparent":[],"shielded":[{"receiver":"<olcshreg1…>","amount":"0.99"}],"fee":"0.01"}`.
+  For deposits use wallet PQ outpoints in `funding` instead of notes. For a
+  withdrawal include `{"address":"<regtest PQ address>","amount":"0.99"}` in
+  `transparent`. Specify all change explicitly. Each array allows two entries.
+  The result is a random job ID scoped to this wallet session.
+* `send` with `{"job":"<id>"}` returns the transaction ID on successful commit.
+  Retry the same job while the proof is running. After a lost response check
+  wallet history before preparing another payment.
+* `cancel` with the same object discards the job. A running worker finishes
+  before the wallet can start the next proof.
+
+The two-node test uses a 0.02 OLC fee per transaction and default regtest relay
+policy. It restores the receiving wallet from a backup taken before the transfer,
+rescans, spends the recovered note and checks the PQ payout. It needs no external
+fixture prover.
+
+```sh
+python3 test/functional/feature_pq_shielded_wallet.py \
+  --srcdir="$PWD/build-pq-shielded/src" \
+  --configfile="$PWD/build-pq-shielded/test/config.ini"
+```
 
 Normal builds of this branch reject experimental receiver key records instead
 of silently ignoring them. Do not open these disposable wallets with older
@@ -351,12 +400,12 @@ leaves every output and length unchanged, including when another native proof
 job is busy. It contains Rust unwinding, not allocation aborts. The request copy
 is zeroizing, but callers must clear their original private request too; typed
 note, digest and VM witness copies still need secret-lifetime qualification.
-There is deliberately no CLI or RPC that reads, writes or logs private requests.
+The serialized proving witness stays inside the wallet process.
 
 Construction is synchronous and resource-heavy. The optional native wallet caller
 runs it on a worker outside wallet/chain locks, then revalidates the current pool,
 tip, note reservations, fees and funding before returning an unsigned preparation.
-Future signing/commit integration must repeat these checks atomically with handoff.
+The send RPC holds the chain and wallet locks from revalidation through commit.
 The ABI serializes native proof jobs with a nonblocking process-local lock;
 the internal Rust entry point leaves serialization to its caller. It does not
 check current chain membership, spent state, transparent funding or recipient
@@ -369,7 +418,7 @@ qualification, platform/resource qualification or a privacy certificate.
 
 Observed payment proofs contain approximately 0.77-0.88 MB of native data.
 Actual sizes vary with prover randomness. This exceeds ordinary OLC transaction
-limits; only the optional regtest experimental mode has larger limits. The
+limits; PQ shielded payments have a separate size limit. The
 experiment does not use an elliptic-curve wrapper.
 The default Triton security parameter is conjectured, not independent quantum certification.
 
@@ -385,8 +434,9 @@ they do not establish wallet recovery. The VM also copies secret witnesses, so t
 key storage.
 
 Node integration requires an independently reviewed protocol and resource budget.
-End-to-end wallet rescans and restored-wallet spending, private proving, address
-formats, familiar UI and public network qualification require separate work.
+The regtest wallet test covers one restored-wallet spend. Encrypted recovery
+qualification, cross-platform GUI testing and public network qualification
+require separate work.
 Mac ARM64 and Linux x86-64 tests do not replace Linux ARM64 tests.
 There is no client-ready or value-bearing release from this experiment.
 

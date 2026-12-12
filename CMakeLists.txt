@@ -243,7 +243,8 @@ else()
     execute_process(COMMAND cat config.log WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     message(FATAL_ERROR "configure script didn't finish properly see config.log output above")
 endif()
-add_definitions(-DHAVE_CONFIG_H)
+add_definitions(-DHAVE_CONFIG_H -DENABLE_PQ_SHIELDED_EXPERIMENT=1)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/contrib/pq-shielded-prototype/include)
 
 # Option to enable debug flags. append `-DDEBUG=ON` to your cmake command
 # Ex: `cmake -DDEBUG=ON ..`
@@ -285,7 +286,7 @@ ExternalProject_Add (
         libzcashrust
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND ${CARGO_PROGRAM} build --release
+        BUILD_COMMAND ${CARGO_PROGRAM} build --release --locked --manifest-path contrib/pq-shielded-prototype/node/Cargo.toml --target-dir target
         BUILD_IN_SOURCE 1
         INSTALL_COMMAND ""
         )
@@ -439,6 +440,7 @@ set(WALLET_SOURCES
         ./src/crypter.cpp
         ./src/wallet/hdchain.cpp
         ./src/wallet/pqwallet.cpp
+        ./src/wallet/pqshieldedkey.cpp
         ./src/wallet/rpcdump.cpp
         ./src/wallet/fees.cpp
         ./src/wallet/init.cpp
@@ -530,6 +532,8 @@ set(COMMON_SOURCES
         ./src/key_io.cpp
         ./src/pqaddress.cpp
         ./src/pqtransaction.cpp
+        ./src/pqshielded.cpp
+        ./src/pqshieldedstate.cpp
         ./src/compressor.cpp
         ./src/evo/deterministicmns.cpp
         ./src/evo/evonotificationinterface.cpp
@@ -675,7 +679,7 @@ target_link_libraries(organiclife-cli
         UTIL_A
         BITCOIN_CRYPTO_A
         SAPLING_A
-        rustzcash
+        rustzcash_pqsh
         bls
         ${Boost_LIBRARIES} ${LIBEVENT_LIB} ${sodium_LIBRARY_RELEASE} -ldl pthread
         )
@@ -701,7 +705,7 @@ target_link_libraries(organiclife-tx
         secp256k1
         bls
         SAPLING_A
-        rustzcash
+        rustzcash_pqsh
         ${Boost_LIBRARIES} ${LIBEVENT_LIB} ${sodium_LIBRARY_RELEASE} -ldl pthread
         )
 if($ENV{target} MATCHES "Windows")
@@ -737,7 +741,7 @@ target_link_libraries(organiclifed
         crc32c
         secp256k1
         bls
-        rustzcash
+        rustzcash_pqsh
         ${BerkeleyDB_LIBRARIES} ${Boost_LIBRARIES} ${LIBEVENT_LIB} pthread
         )
 if($ENV{target} MATCHES "Windows")

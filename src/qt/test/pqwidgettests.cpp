@@ -877,6 +877,114 @@ void PQWidgetTests::balancePollingDoesNotInvertChainLock()
     QVERIFY(!model.hasForceCheckBalance());
 }
 
+void PQWidgetTests::shieldedReceiverAndSendEntry()
+{
+#ifndef ENABLE_PQ_SHIELDED_EXPERIMENT
+    QSKIP("Experimental regtest wallet only");
+#else
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto oldDataDir = gArgs.GetArg("-datadir", "");
+    const auto oldNetwork = Params().NetworkIDString();
+    struct RestoreEnvironment {
+        std::string datadir, network;
+        ~RestoreEnvironment()
+        {
+            gArgs.ForceSetArg("-datadir", datadir);
+            ClearDatadirCache();
+            SelectParams(network);
+            ECC_Stop();
+        }
+    } restore{oldDataDir, oldNetwork};
+    ECC_Start();
+    InitSignatureCache();
+    ECCVerifyHandle verify;
+    SelectParams(CBaseChainParams::REGTEST);
+    gArgs.ForceSetArg("-datadir", directory.path().toStdString());
+    ClearDatadirCache();
+
+    CWallet wallet("pq-shielded-receive",
+        WalletDatabase::Create(fs::path(directory.path().toStdString()) / "wallet"));
+    bool firstRun;
+    QCOMPARE(wallet.LoadWallet(firstRun), DB_LOAD_OK);
+    CKey key;
+    key.MakeNewKey(true);
+    QVERIFY(wallet.AddKeyPubKey(key, key.GetPubKey()));
+    QVERIFY(wallet.EncryptWallet(SecureString("pq-shielded-receive-passphrase")));
+    QVERIFY(wallet.Unlock(SecureString("pq-shielded-receive-passphrase")));
+    OptionsModel options;
+    WalletModel model(&wallet, &options);
+    model.init();
+
+    const QString backupPath = directory.path() + "/backups";
+    QVERIFY(QDir().mkdir(backupPath));
+    QSettings().setValue(PQWalletUI::backupSettingsKey(&model), backupPath);
+
+    std::unique_ptr<const NetworkStyle> networkStyle(NetworkStyle::instantiate("regtest"));
+    QVERIFY(networkStyle);
+    OrganicLifeGUI mainWindow(networkStyle.get());
+    ReceiveWidget page(&mainWindow);
+    page.setWalletModel(&model);
+    auto* shielded = page.findChild<QPushButton*>("pushRight");
+    QVERIFY(shielded && !shielded->isHidden());
+    shielded->click();
+    QVERIFY(page.shieldedMode);
+    page.onNewAddressClicked();
+    auto* addressLabel = page.findChild<QLabel*>("labelAddress");
+    QVERIFY(addressLabel);
+    const auto address = addressLabel->toolTip();
+    QVERIFY(address.startsWith("olcshreg1"));
+    auto* qr = page.findChild<QLabel*>("labelQrImg");
+    QVERIFY(qr);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QVERIFY(!qr->pixmap().isNull());
+#else
+    QVERIFY(qr->pixmap() && !qr->pixmap()->isNull());
+#endif
+    QCOMPARE(wallet.GetPQShieldedReceivers().size(), size_t(1));
+    QCOMPARE(QDir(backupPath).entryList({"*.dat"}, QDir::Files).size(), 1);
+    QCOMPARE(page.findChild<QListView*>("listViewAddress")->model()->rowCount(), 1);
+    page.onCopyClicked();
+    QCOMPARE(QApplication::clipboard()->text(), address);
+    page.findChild<QPushButton*>("pushLeft")->click();
+    QVERIFY(!page.shieldedMode);
+    QVERIFY(!addressLabel->text().startsWith("olcshreg1"));
+    page.findChild<QPushButton*>("pushRight")->click();
+    QCOMPARE(addressLabel->toolTip(), address);
+
+    SendWidget send(&mainWindow);
+    send.setWalletModel(&model);
+    QVERIFY(!send.findChild<QWidget*>("pushRight")->isHidden());
+    auto* entry = send.entries.front();
+    entry->setAmount("1.00000000");
+    entry->setAddress(address);
+    QVERIFY(entry->validate());
+    QCOMPARE(entry->getValue().address, address);
+    auto* fee = send.findChild<QPushButton*>("pushButtonFee");
+    QVERIFY(fee && !fee->isEnabled());
+    send.findChild<QPushButton*>("pushRight")->click();
+    QVERIFY(!send.isTransparent);
+    QVERIFY(!fee->isEnabled());
+    const QString preview = qEnvironmentVariable("OLC_WALLET_PREVIEW_DIR");
+    if (!preview.isEmpty()) {
+        mainWindow.setStyleSheet(GUIUtil::loadStyleSheet());
+        page.show();
+        send.show();
+        QApplication::processEvents();
+        page.resize(1024, 680);
+        send.resize(1024, 680);
+        QVERIFY(page.grab().save(preview + "/shielded-receive.png"));
+        QVERIFY(send.grab().save(preview + "/shielded-send.png"));
+    }
+    send.findChild<QPushButton*>("pushLeft")->click();
+    QVERIFY(send.isTransparent);
+    entry->setAddress(address.left(address.size() - 1) + "0");
+    QVERIFY(fee->isEnabled());
+    QVERIFY(!entry->validate());
+    QSettings().remove(PQWalletUI::backupSettingsKey(&model));
+#endif
+}
+
 void PQWidgetTests::standardReceiveUsesPQAddressAndBackup()
 {
     QTemporaryDir directory;
@@ -1206,8 +1314,8 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         subtractFee->setChecked(false);
         QVERIFY(entry->validate());
         QVERIFY(send.findChild<QWidget*>("pushButtonAddRecipient")->isHidden());
-        QVERIFY(send.findChild<QWidget*>("pushLeft")->isHidden());
-        QVERIFY(send.findChild<QWidget*>("pushRight")->isHidden());
+        QVERIFY(!send.findChild<QWidget*>("pushLeft")->isHidden());
+        QVERIFY(!send.findChild<QWidget*>("pushRight")->isHidden());
 
         SendCoinsRecipient recipient;
         recipient.address = externalAddress;

@@ -56,6 +56,7 @@ int32_t olc_pqsh_prove_payment(const uint8_t* request, size_t request_len,
 // leave output buffers unchanged. Null pointers and panics return 0.
 int32_t olc_pqsh_receiver_generate(uint8_t* secret, size_t secret_len,
                                    uint8_t* recipient, size_t recipient_len);
+int32_t olc_pqsh_receiver_valid(const uint8_t* data, size_t len);
 int32_t olc_pqsh_receiver_public(const uint8_t* secret, size_t secret_len,
                                  uint8_t* recipient, size_t recipient_len);
 int32_t olc_pqsh_recover_output(const uint8_t* secret, size_t secret_len,

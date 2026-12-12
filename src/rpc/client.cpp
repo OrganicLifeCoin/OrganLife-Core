@@ -69,6 +69,7 @@ static const CRPCConvertParam vRPCConvertParams[] = {
     { "getblockindexstats", 1, "range" },
     { "getblocktemplate", 0, "template_request" },
     { "getfeeinfo", 0, "blocks" },
+    { "walletshieldedexperiment", 1, "options" },
     { "sendpqtoaddress", 1, "amount" },
     { "sendpqtoaddress", 3, "selected_inputs" },
     { "sendpqmasternode", 1, "options" },

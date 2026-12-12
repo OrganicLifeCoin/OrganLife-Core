@@ -48,6 +48,9 @@ struct Record {
 };
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+bool Available();
+std::string EncodeAddress(const Recipient& receiver);
+bool DecodeAddress(const std::string& address, Recipient& receiver);
 // Ephemeral fully-unlocked snapshot; only encrypted envelopes persist in CWalletTx.
 struct Note {
     COutPoint outpoint;
@@ -65,6 +68,7 @@ struct Spend {
 };
 struct Output { Recipient recipient{}; CAmount value{0}; };
 struct ProofJob {
+    uint256 id;
     struct Reservation { COutPoint outpoint; pqshielded::Digest commitment{}, nullifier{}; uint32_t index{}; };
     CMutableTransaction transaction;
     std::vector<CTxOut> prevouts;

@@ -54,7 +54,7 @@ bool CheckStructure(const CTransaction& tx, const CChainParams& params, std::str
 bool PaymentsActive(const CChainParams& params, int height);
 // Local registry qualification only; public networks remain disabled.
 bool MasternodesActive(const CChainParams& params, int height);
-bool CheckContext(const CTransaction& tx, const CChainParams& params, int height, std::string& reason);
+bool CheckContext(const CTransaction& tx, const CChainParams& params, int height, std::string& reason, int64_t parent_mtp = 0);
 // prevouts are complete spent outputs, in input order, from the trusted UTXO view.
 std::vector<unsigned char> SignatureMessage(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
                                           const Payload& payload, const uint256& genesis, uint32_t input);

@@ -2,9 +2,11 @@
 // Distributed under the MIT software license, see the accompanying file COPYING.
 
 #include <wallet/pqshieldedkey.h>
+#include <random.h>
 #include <wallet/wallet.h>
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <base58.h>
 #include <hash.h>
 #include <olc_pqsh_experiment.h>
 #include <sodium.h>
@@ -17,6 +19,46 @@
 extern "C" int32_t librustzcash_pqsh_tree_hash(uint8_t, const uint64_t*, const uint64_t*, uint64_t*);
 
 namespace pqshwallet {
+static std::string AddressPrefix()
+{
+    const auto& network = Params().NetworkIDString();
+    if (network == CBaseChainParams::MAIN) return "olcsh1";
+    if (network == CBaseChainParams::TESTNET) return "olcshtest1";
+    if (network == CBaseChainParams::REGTEST) return "olcshreg1";
+    return {};
+}
+
+bool Available() { return !AddressPrefix().empty(); }
+
+// The checksum covers the network and format version as well as the receiver.
+std::string EncodeAddress(const Recipient& receiver)
+{
+    const auto prefix = AddressPrefix();
+    if (prefix.empty()) return {};
+    std::vector<unsigned char> data(prefix.begin(), prefix.end());
+    data.insert(data.end(), receiver.begin(), receiver.end());
+    return prefix + EncodeBase58Check(data);
+}
+
+bool DecodeAddress(const std::string& address, Recipient& receiver)
+{
+    receiver = {};
+    const auto prefix = AddressPrefix();
+    const size_t prefixSize = prefix.size();
+    const size_t size = prefixSize + RECIPIENT_SIZE;
+    if (prefix.empty() || address.size() > 1720 || address.size() < size ||
+        address.compare(0, prefixSize, prefix) != 0) return false;
+    std::vector<unsigned char> data;
+    if (!DecodeBase58Check(address.substr(prefixSize), data, size) || data.size() != size ||
+        !std::equal(data.begin(), data.begin() + prefixSize, prefix.begin()) ||
+        olc_pqsh_receiver_valid(data.data() + prefixSize, RECIPIENT_SIZE) != 1) return false;
+    Recipient decoded;
+    std::copy(data.begin() + prefixSize, data.end(), decoded.begin());
+    if (EncodeAddress(decoded) != address) return false;
+    receiver = decoded;
+    return true;
+}
+
 static_assert(SECRET_SIZE == OLC_PQSH_RECEIVER_SECRET_BYTES && RECIPIENT_SIZE == OLC_PQSH_RECEIVER_BYTES,
               "shielded receiver ABI width mismatch");
 static_assert(crypto_aead_xchacha20poly1305_ietf_NPUBBYTES == 24 &&
@@ -202,8 +244,8 @@ bool CWallet::GeneratePQShieldedReceiver(pqshwallet::Recipient& recipient, std::
     recipient = {}; reason.clear();
     LOCK2(cs_wallet, cs_KeyStore);
     const auto fail = [&](const char* message) { reason = message; return false; };
-    if (Params().NetworkIDString() != CBaseChainParams::REGTEST)
-        return fail("Shielded receivers are experimental and regtest-only");
+    if (!pqshwallet::Available())
+        return fail("Unsupported shielded network");
     if (IsCrypted() && (IsLocked() || fWalletUnlockStaking))
         return fail("Shielded receiver creation requires full wallet unlock");
     pqshwallet::Secret secret;
@@ -233,8 +275,11 @@ std::vector<pqshwallet::Recipient> CWallet::GetPQShieldedReceivers() const
 {
     LOCK(cs_KeyStore);
     std::vector<pqshwallet::Recipient> result;
-    if (Params().NetworkIDString() == CBaseChainParams::REGTEST)
-        for (const auto& entry : m_pq_shielded_receivers) result.push_back(entry.second.recipient);
+    if (pqshwallet::Available()) {
+        const auto& genesis = Params().GetConsensus().hashGenesisBlock;
+        for (const auto& entry : m_pq_shielded_receivers)
+            if (entry.first == pqshwallet::ID(entry.second.recipient, genesis)) result.push_back(entry.second.recipient);
+    }
     return result;
 }
 
@@ -242,7 +287,7 @@ bool CWallet::GetPQShieldedSecret(const pqshwallet::Recipient& recipient, pqshwa
 {
     secret.clear();
     LOCK2(cs_wallet, cs_KeyStore);
-    if (Params().NetworkIDString() != CBaseChainParams::REGTEST ||
+    if (!pqshwallet::Available() ||
         (IsCrypted() && (IsLocked() || fWalletUnlockStaking))) return false;
     const auto& genesis = Params().GetConsensus().hashGenesisBlock;
     const auto found = m_pq_shielded_receivers.find(pqshwallet::ID(recipient, genesis));
@@ -254,7 +299,7 @@ bool CWallet::LoadPQShieldedReceiver(const uint256& genesis, const uint256& id, 
 {
     LOCK(cs_KeyStore);
     pqshwallet::Secret secret;
-    if (Params().NetworkIDString() != CBaseChainParams::REGTEST ||
+    if (!pqshwallet::Available() ||
         genesis != Params().GetConsensus().hashGenesisBlock || record.version > 1 ||
         id != pqshwallet::ID(record.recipient, genesis) || m_pq_shielded_receivers.count(id) ||
         (record.version == 0 && !pqshwallet::Read(record, {}, genesis, secret)) ||
@@ -268,8 +313,8 @@ bool CWallet::FindPQShieldedNotes(const CTransaction& tx, std::vector<pqshwallet
     notes.clear(); reason.clear();
     LOCK2(cs_wallet, cs_KeyStore);
     const auto fail = [&](const char* message) { reason = message; return false; };
-    if (Params().NetworkIDString() != CBaseChainParams::REGTEST)
-        return fail("Shielded note recovery is experimental and regtest-only");
+    if (!pqshwallet::Available())
+        return fail("Unsupported shielded network");
     if (IsCrypted() && (IsLocked() || fWalletUnlockStaking))
         return fail("Shielded note recovery requires full wallet unlock; rescan after unlocking");
     if (!pqshielded::IsExperiment(tx)) return true;
@@ -316,11 +361,20 @@ bool CWallet::GetPQShieldedNotes(const CCoinsView& view, std::vector<pqshwallet:
     AssertLockHeld(cs_main);
     LOCK2(cs_wallet, cs_KeyStore);
     notes.clear(); reason.clear();
+    // Refuse to report a misleading empty inventory if the active network
+    // changed while a wallet with receiver keys was loaded.
+    const auto& genesis = Params().GetConsensus().hashGenesisBlock;
+    for (const auto& entry : m_pq_shielded_receivers) {
+        if (entry.first != pqshwallet::ID(entry.second.recipient, genesis)) {
+            reason = "Shielded receiver belongs to another network";
+            return false;
+        }
+    }
     // Check the unlock gate even when the wallet has no transactions.
     std::vector<pqshwallet::Note> recovered;
     if (!FindPQShieldedNotes(CTransaction{}, recovered, reason)) return false;
     try {
-        if (pqshielded::Active(Params(), chainActive.Height())) pqshielded::RequirePool(view);
+        if (pqshielded::Active(Params(), chainActive.Height(), PreviousMedianTime(chainActive.Tip()))) pqshielded::RequirePool(view);
         std::set<pqshielded::Digest> pending_nullifiers;
         if (const auto pending = mempool.GetPQShieldedPending()) {
             pqshielded::Payload payload;
@@ -377,8 +431,8 @@ bool CWallet::GetPQShieldedSpends(const CCoinsView& view, const std::vector<COut
     LOCK2(cs_wallet, cs_KeyStore);
     spends.clear(); reason.clear();
     const auto fail = [&](const char* message) { reason = message; return false; };
-    if (!pqshielded::Active(Params(), chainActive.Height()))
-        return fail("Shielded spending is experimental and requires active regtest");
+    if (!pqshielded::Active(Params(), chainActive.Height(), PreviousMedianTime(chainActive.Tip())))
+        return fail("Shielded payments are not active yet");
     if (selected.empty() || selected.size() > 2 || std::set<COutPoint>(selected.begin(), selected.end()).size() != selected.size())
         return fail("Select one or two distinct shielded notes");
     std::vector<pqshwallet::Note> notes;
@@ -443,11 +497,12 @@ bool CWallet::StartPQShieldedProof(const CCoinsViewCache& view, const CMutableTr
             return fail("A shielded proof job is already reserved");
         m_pq_shielded_job.reset();
     }
-    if (!pqshielded::Active(Params(), chainActive.Height()) || (IsCrypted() && (IsLocked() || fWalletUnlockStaking)))
-        return fail("Shielded proof preparation requires active regtest and full wallet unlock");
+    if (!pqshielded::Active(Params(), chainActive.Height(), PreviousMedianTime(chainActive.Tip())) || (IsCrypted() && (IsLocked() || fWalletUnlockStaking)))
+        return fail("Shielded payments require network activation and full wallet unlock");
     if (transaction.extraPayload) return fail("Shielded preparation requires an unsigned transaction skeleton");
     try {
         auto job = std::make_unique<pqshwallet::ProofJob>();
+        job->id = GetRandHash();
         job->transaction = transaction;
         job->genesis = Params().GetConsensus().hashGenesisBlock;
         const CTransaction tx(transaction);
@@ -507,7 +562,7 @@ bool CWallet::CollectPQShieldedProof(const CCoinsViewCache& view, CTransactionRe
     if (running) return fail(job.cancelled ? "Shielded proof cancelled; worker is still running" : "Shielded proof is still running");
     const auto reject = [&](const char* message) { m_pq_shielded_job.reset(); return fail(message); };
     if (job.cancelled) return reject("Shielded proof cancelled");
-    if (!pqshielded::Active(Params(), chainActive.Height()) || job.genesis != Params().GetConsensus().hashGenesisBlock ||
+    if (!pqshielded::Active(Params(), chainActive.Height(), PreviousMedianTime(chainActive.Tip())) || job.genesis != Params().GetConsensus().hashGenesisBlock ||
         (IsCrypted() && (IsLocked() || fWalletUnlockStaking))) return reject("Shielded wallet state changed; prepare again");
     try {
         if (!job.ready) job.ready = job.future.get();
@@ -555,6 +610,12 @@ bool CWallet::CollectPQShieldedProof(const CCoinsViewCache& view, CTransactionRe
         return true;
     } catch (const std::exception&) { return reject("Shielded proof revalidation failed; prepare again"); }
 }
+uint256 CWallet::PQShieldedJobID() const
+{
+    LOCK(cs_wallet);
+    return m_pq_shielded_job && !m_pq_shielded_job->cancelled ? m_pq_shielded_job->id : uint256{};
+}
+
 void CWallet::CancelPQShieldedProof()
 {
     LOCK(cs_wallet);

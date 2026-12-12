@@ -15,6 +15,10 @@
 class CRPCTable;
 class CWallet;
 class JSONRPCRequest;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+class uint256;
+std::string SubmitShieldedPayment(CWallet* wallet, const uint256& job);
+#endif
 
 void RegisterWalletRPCCommands(CRPCTable &tableRPC);
 

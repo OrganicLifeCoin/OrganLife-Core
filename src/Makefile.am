@@ -614,7 +614,7 @@ libbitcoin_common_a_SOURCES = \
 # util: shared between all executables.
 if ENABLE_PQ_SHIELDED_EXPERIMENT
 libbitcoin_common_a_SOURCES += pqshielded.h pqshielded.cpp
-libbitcoin_server_a_SOURCES += pqshieldedstate.h pqshieldedstate.cpp
+libbitcoin_common_a_SOURCES += pqshieldedstate.h pqshieldedstate.cpp
 endif
 
 # This library *must* be included to make sure that the glibc

@@ -6,12 +6,29 @@ Its code comes from PIVX and Bitcoin.
 
 ## Network status
 
-This README describes v1.11.0, the fresh mainnet and the existing PQ testnet.
+This README describes v1.12.0, the fresh mainnet and the existing PQ testnet.
 Mainnet launch is scheduled for 2026-09-16 14:00 UTC (16:00 Europe/Prague).
 The node can start before launch for wallet and operator preparation.
 It must not accept or create mainnet blocks before launch time.
 Testnet keeps its existing pinned checkpoint.
 Mainnet includes two bootstrap peers on port `43721`.
+
+## Required upgrade for shielded payments
+
+Upgrade nodes, wallets, staking hosts, masternodes and indexers before activation.
+Version 1.12.0 changes consensus. Older validators reject the first block with
+a PQ shielded payment and can follow an incompatible chain.
+
+| Network | First eligible block | Receiver prefix |
+| --- | --- | --- |
+| Testnet | Parent median time at least 2026-12-19 00:00 UTC | `olcshtest1` |
+| Mainnet | Parent median time at least 2027-01-09 00:00 UTC | `olcsh1` |
+| Regtest | Height 200 | `olcshreg1` |
+
+The parent median covers the previous 11 blocks. Local clocks do not activate
+payments. The wallet can spend after the activation block has initialized the
+pool. Back up the wallet after generating a receiver. See the [network reference](doc/pq-only.md)
+for compatibility, fee and resource limits.
 
 ## Post-quantum security
 
@@ -29,12 +46,12 @@ Transaction identifiers, block identifiers, and Merkle trees retain their 256-bi
 Wallet encryption protects private keys at rest.
 
 The active PQ profile does not accept legacy coin transfers or legacy staking.
-It does not provide legacy wallet compatibility, shielded payments, multisig, or delegated staking.
+Legacy wallets, multisig and delegated staking remain unsupported.
 A successful test suite is not cryptographic certification.
 
 ## Mainnet parameters
 
-| Parameter | v1.11.0 mainnet configuration |
+| Parameter | v1.12.0 mainnet configuration |
 | --- | --- |
 | Ticker | `OLC` |
 | Genesis launch time | `2026-09-16 14:00:00 UTC` |

@@ -2,14 +2,47 @@
 
 OrganicLifeCoin mainnet, testnet, and regtest use ML-DSA-44 for payments,
 staking, operator signatures, and governance. This is a clean incompatible
-chain. Legacy wallets, addresses, transactions, staking, multisig, shielded
+chain. Legacy wallets, addresses, transactions, staking, multisig, Sapling
 payments, delegation, WIF, and BIP32 seeds are not accepted.
+
+## PQ shielded payments in 1.12.0
+
+This release is a consensus upgrade. The parent block's median time past must
+reach 1797638400 on testnet (19 December 2026, 00:00 UTC) or 1799452800 on
+mainnet (9 January 2027, 00:00 UTC). Regtest retains height 200. The node
+checks the candidate branch, including during reindex and reorganization.
+The first eligible block initializes the pool even when it contains no payments.
+
+Upgrade every validator before its network's threshold. Stop staking on old
+binaries. Confirm the network and synchronized tip with `getblockchaininfo`
+and check the tip's `mediantime` using `getblockheader`. A wallet backup must
+include each new receiver key. Older versions do not support these records.
+After restoring an encrypted wallet, fully unlock it and rescan before spending.
+
+Use Rust 1.91.1 with the locked node manifest. Run `./autogen.sh`, configure
+with `--without-libs` and rebuild. Shielded verification is mandatory. The
+historical experiment option cannot disable it. Do not mix older Rust archives
+with these binaries.
+
+In Receive choose Shielded and generate an address. In Send the selected tab
+sets the source. The recipient address determines whether the output is
+transparent or private. The wallet selects at most two inputs, pays 0.02 OLC
+and returns change to an input key. This may link transparent change to its
+source. For explicit inputs, see the [wallet RPC](../contrib/pq-shielded-prototype/README.md#private-wallet-payments).
+Addresses bind the public receiver to its network with Base58Check.
+
+One shielded transaction fits in the mempool and one in each block. Funding
+must be confirmed. Proofs can reach 1 MiB and proving requires several GiB
+of memory. The default shielded relay floor is 1,000 base units per kB.
+Explicit `-minrelaytxfee` and `-blockmaxsize` settings can prevent inclusion.
+Transparent payments retain their existing fee policy. Fees, timing, input
+and output counts, deposits and withdrawals remain observable.
 
 ## Network profiles
 
 ### Mainnet
 
-- Release profile: v1.11.0, retaining the fresh-mainnet configuration.
+- Release profile: v1.12.0, retaining the fresh-mainnet configuration.
 - Genesis launch: 2026-09-16 14:00 UTC (16:00 Europe/Prague).
 - Genesis hash: `0000091cf3aeeed50f65d6e640a35029d7b541b4e42950232385b13e88a12fdb`.
 - PQ address HRP: `olcpq`.

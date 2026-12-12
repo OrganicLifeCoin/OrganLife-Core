@@ -231,6 +231,7 @@ bool AcceptToMemoryPoolWithTime(CTxMemPool& pool, CValidationState &state, const
 
 CAmount GetMinRelayFee(const CTransaction& tx, const CTxMemPool& pool, unsigned int nBytes);
 CAmount GetMinRelayFee(unsigned int nBytes);
+CAmount RelayFloor(const CTransaction& tx, unsigned int bytes);
 /**
  * Return the minimum fee for a shielded tx.
  */
@@ -389,6 +390,16 @@ CBlockIndex* GetChainTip();
  * This is also true for mempool checks.
  */
 int GetSpendHeight(const CCoinsViewCache& inputs);
+
+// The branch being validated may be different from chainActive.
+inline int64_t ParentMedianTime(const CBlockIndex* parent)
+{
+    return parent ? parent->GetMedianTimePast() : 0;
+}
+inline int64_t PreviousMedianTime(const CBlockIndex* block)
+{
+    return ParentMedianTime(block ? block->pprev : nullptr);
+}
 
 /**
  * Get dynamic ban score threshold based on chain state

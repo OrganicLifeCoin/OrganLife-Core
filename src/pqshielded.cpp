@@ -133,14 +133,18 @@ bool IsExperiment(const CTransaction& tx)
     return tx.nType == CTransaction::PQ && tx.extraPayload && tx.extraPayload->size() >= 2 &&
            (*tx.extraPayload)[1] == MODE;
 }
-bool Active(const CChainParams& params, int height)
+bool Active(const CChainParams& params, int height, int64_t parent_mtp)
 {
-    return params.NetworkIDString() == "regtest" && height >= ACTIVATION_HEIGHT && pq::PaymentsActive(params, height);
+    if (height <= 0 || !pq::PaymentsActive(params, height)) return false;
+    const auto& network = params.NetworkIDString();
+    if (network == "regtest") return height >= ACTIVATION_HEIGHT;
+    if (network == "test") return parent_mtp >= TESTNET_MTP;
+    return network == "main" && parent_mtp >= MAINNET_MTP;
 }
 bool CheckStructure(const CTransaction& tx, const CChainParams& params, std::string& reason)
 {
     reason.clear();
-    if (params.NetworkIDString() != "regtest") return Fail(reason, "shielded-experiment-regtest-only");
+    if (!params.SupportsPQ()) return Fail(reason, "bad-shielded-network");
     Payload payload;
     PublicStatement p;
     if (tx.IsCoinBase() || tx.IsCoinStake() || tx.vin.size() > 2 || tx.vout.size() > 2 ||
@@ -171,7 +175,7 @@ bool BaseEffects(const CTransaction& tx, const std::vector<CTxOut>& prevouts, co
                  uint8_t action, Bytes& effects, CAmount& deposit, CAmount& withdrawal, std::string& reason)
 {
     effects.clear(); deposit = 0; withdrawal = 0; reason.clear();
-    if (params.NetworkIDString() != "regtest") return Fail(reason, "shielded-experiment-regtest-only");
+    if (!params.SupportsPQ()) return Fail(reason, "bad-shielded-network");
     if (action > 2 || tx.nVersion != 3 || tx.nType != CTransaction::PQ || tx.sapData || tx.IsCoinBase() || tx.IsCoinStake() ||
         tx.vin.size() > 2 || tx.vout.size() > 2 || prevouts.size() != tx.vin.size() ||
         tx.GetTotalSize() > MAX_CARRIER + 1024) return Fail(reason, "bad-shielded-experiment-transaction");
@@ -235,8 +239,12 @@ std::vector<unsigned char> SignatureMessage(const std::vector<unsigned char>& st
     s << input;
     return {s.begin(), s.end()};
 }
-Span<const unsigned char> SignatureContext()
+Span<const unsigned char> SignatureContext(const CChainParams& params)
 {
+    static const unsigned char main[] = "OLC/PQ/ML-DSA-44/main/shielded/v1";
+    static const unsigned char test[] = "OLC/PQ/ML-DSA-44/test/shielded/v1";
+    if (params.NetworkIDString() == "main") return {main, sizeof(main) - 1};
+    if (params.NetworkIDString() == "test") return {test, sizeof(test) - 1};
     static const unsigned char context[] = "OLC/PQ/ML-DSA-44/regtest/shielded-experiment/v0";
     return {context, sizeof(context) - 1};
 }
@@ -257,7 +265,7 @@ bool CheckFunding(const CTransaction& tx, const std::vector<CTxOut>& prevouts, c
         if (!expected || !pq::ExtractID(prevouts[i].scriptPubKey, id) || *expected != id)
             return Fail(reason, "bad-shielded-experiment-key");
         const auto message = SignatureMessage(bound, decoded, i);
-        if (message.empty() || !mldsa44::Verify(auth.public_key, message, SignatureContext(), auth.signature))
+        if (message.empty() || !mldsa44::Verify(auth.public_key, message, SignatureContext(params), auth.signature))
             return Fail(reason, "bad-shielded-experiment-signature");
     }
     payload = std::move(decoded); value_balance = balance;

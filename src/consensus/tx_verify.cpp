@@ -137,10 +137,10 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool fCol
     return true;
 }
 
-bool ContextualCheckTransaction(const CTransactionRef& tx, CValidationState& state, const CChainParams& chainparams, int nHeight, bool isMined, bool fIBD)
+bool ContextualCheckTransaction(const CTransactionRef& tx, CValidationState& state, const CChainParams& chainparams, int nHeight, bool isMined, bool fIBD, int64_t parent_mtp)
 {
     std::string pq_reason;
-    if (!pq::CheckContext(*tx, chainparams, nHeight, pq_reason))
+    if (!pq::CheckContext(*tx, chainparams, nHeight, pq_reason, parent_mtp))
         return state.DoS(100, false, REJECT_INVALID, pq_reason);
     // Dispatch to Sapling validator
     if (!SaplingValidation::ContextualCheckTransaction(*tx, state, chainparams, nHeight, isMined, fIBD)) {

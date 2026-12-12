@@ -200,10 +200,10 @@ Optional<MembershipWitness> GetWitness(const CCoinsView& view, const Digest& com
     if (root != result.root) throw std::ios_base::failure("shielded membership root mismatch; reindex required");
     return result;
 }
-bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo)
+bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo, int64_t parent_mtp, int64_t grandparent_mtp)
 {
-    if (!Active(params, height)) return true;
-    if (height != ACTIVATION_HEIGHT) { RequirePool(view); return true; }
+    if (!Active(params, height, parent_mtp)) return true;
+    if (Active(params, height - 1, grandparent_mtp)) { RequirePool(view); return true; }
     if (Read(view, POOL_KEY) || Read(view, POOL_INIT_KEY))
         throw std::ios_base::failure("shielded pool already initialized before activation");
     CDataStream s(SER_DISK, 0); s << PoolState{};
@@ -295,7 +295,7 @@ bool FundingCoins(const CCoinsViewCache& view, const CTransaction& tx,
 {
     prevouts.clear(); reason.clear();
     auto fail = [&reason](const char* error) { reason = error; return false; };
-    if (params.NetworkIDString() != "regtest") return fail("shielded-experiment-regtest-only");
+    if (!params.SupportsPQ()) return fail("bad-shielded-network");
     if (spend_height < 0 || tx.vin.size() > 2) return fail("bad-shielded-funding-height-or-count");
     std::vector<CTxOut> outputs;
     for (const auto& input : tx.vin) {
