@@ -25,7 +25,12 @@ class PQMainnetTest(PivxTestFramework):
         assert 0 <= node.getblockchaininfo()["verificationprogress"] <= 1
         assert_equal(node.getblockcount(), 0)
         assert_equal(node.getbestblockhash(), genesis)
-        assert_equal(node.getnetworkinfo()["version"], 1010000)
+        assert_equal(node.getnetworkinfo()["version"], 1120000)
+        receiver = node.walletshieldedexperiment("newreceiver")
+        assert receiver.startswith("olcsh1")
+        assert_raises_rpc_error(-4, "network activation", node.walletshieldedexperiment, "prepare",
+                                dict(notes=[], funding=[], transparent=[],
+                                     shielded=[dict(receiver=receiver, amount="1")], fee="0.02"))
         node.encryptwallet("isolated-mainnet-test")
         node.walletpassphrase("isolated-mainnet-test", 600)
         backup = Path(node.datadir) / "mainnet-address.dat"
