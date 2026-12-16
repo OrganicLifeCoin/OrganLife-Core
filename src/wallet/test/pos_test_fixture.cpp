@@ -11,7 +11,6 @@
 
 TestPoSChainSetup::TestPoSChainSetup() : TestChainSetup(0)
 {
-    initZKSNARKS(); // init zk-snarks lib
 
     bool fFirstRun;
     pwalletMain = std::make_unique<CWallet>("pos-wallet", WalletDatabase::Create(GetDataDir() / "pos-wallet"));

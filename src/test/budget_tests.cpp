@@ -452,9 +452,9 @@ BOOST_FIXTURE_TEST_CASE(mainnet_staking_without_masternodes_unchanged, TestingSe
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_POS, 1);
     BOOST_REQUIRE(GetMasternodePayment(1) > 0);
     std::vector<CTxOut> payments;
-    BOOST_REQUIRE(masternodePayments.GetMasternodeTxOuts(chainActive.Tip(), payments));
+    BOOST_REQUIRE(!masternodePayments.GetMasternodeTxOuts(chainActive.Tip(), payments));
     BOOST_REQUIRE(payments.empty());
-    BOOST_CHECK(!CanBuildRequiredMasternodePayment(chainActive.Tip()));
+    BOOST_CHECK(CanBuildRequiredMasternodePayment(chainActive.Tip()));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

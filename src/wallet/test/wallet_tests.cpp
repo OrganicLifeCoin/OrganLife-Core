@@ -360,6 +360,24 @@ BOOST_AUTO_TEST_CASE(mock_database_can_open_while_disk_database_is_open)
     disk->Flush(true);
 }
 
+BOOST_AUTO_TEST_CASE(mock_wallet_passphrase_change_keeps_mock_environment)
+{
+    const SecureString oldPass("mock-old-passphrase"), newPass("mock-new-passphrase");
+    CKey key;
+    key.MakeNewKey(true);
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_REQUIRE(m_wallet.AddKeyPubKey(key, key.GetPubKey()));
+        BOOST_REQUIRE(m_wallet.EncryptWallet(oldPass));
+    }
+    BOOST_REQUIRE(m_wallet.Unlock(oldPass));
+    BOOST_REQUIRE(m_wallet.ChangeWalletPassphrase(oldPass, newPass));
+    BOOST_CHECK(m_wallet.GetDBHandle().IsMock());
+    BOOST_REQUIRE(m_wallet.Lock());
+    BOOST_CHECK(!m_wallet.Unlock(oldPass));
+    BOOST_REQUIRE(m_wallet.Unlock(newPass));
+}
+
 BOOST_AUTO_TEST_CASE(wallet_transaction_begin_and_commit_failure_are_atomic)
 {
     LOCK2(cs_main, m_wallet.cs_wallet);

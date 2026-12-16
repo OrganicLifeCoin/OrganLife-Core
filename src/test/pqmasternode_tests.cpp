@@ -4,10 +4,13 @@
 #include <evo/pqmasternode.h>
 #include <evo/pqmnauth.h>
 #include <pqservice.h>
+#include <pqtransport.h>
+#include <pqanchors.h>
 #include <chainparams.h>
 #include <coins.h>
 #include <consensus/merkle.h>
 #include <netbase.h>
+#include <policy/policy.h>
 #include <validation.h>
 #include <txdb.h>
 #include <blockassembler.h>
@@ -19,6 +22,7 @@
 #include <sys/stat.h>
 #endif
 #ifdef ENABLE_WALLET
+#include <wallet/fees.h>
 #include <wallet/wallet.h>
 #include <interfaces/wallet.h>
 #include <coincontrol.h>
@@ -169,6 +173,22 @@ BOOST_AUTO_TEST_CASE(local_operator_loads_pending_identity_without_registry_auth
 }
 #endif
 
+BOOST_AUTO_TEST_CASE(service_ports_are_network_specific)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto test = CreateChainParams(CBaseChainParams::TESTNET);
+    CService service;
+    BOOST_REQUIRE(Lookup("8.8.8.8:43721", service, 0, false));
+    BOOST_CHECK(pqmn::ValidService(service, *main, 0));
+    BOOST_CHECK(!pqmn::ValidService(service, *test, 239999));
+    BOOST_CHECK(!pqmn::ValidService(service, *test, 240000));
+    BOOST_CHECK(!pqmn::ValidService(service, Params(), 500));
+    BOOST_REQUIRE(Lookup("8.8.8.8:49716", service, 0, false));
+    BOOST_CHECK(pqmn::ValidService(service, *test, 240000));
+    BOOST_REQUIRE(Lookup("127.0.0.1:43721", service, 0, false));
+    BOOST_CHECK(!pqmn::ValidService(service, *main, 0));
+}
+
 BOOST_AUTO_TEST_CASE(operator_authentication_roundtrip_and_budget)
 {
     LOCK(cs_main); auto transaction = evoDb->BeginTransaction();
@@ -254,6 +274,144 @@ BOOST_AUTO_TEST_CASE(operator_authentication_canonical_wire_and_transcript)
     }
 }
 
+BOOST_AUTO_TEST_CASE(operation_v2_binds_effects_but_not_fee_or_role_witnesses)
+{
+    auto tx = Transaction(Registration());
+    pq::Payload envelope;
+    BOOST_REQUIRE(pq::DecodePayload(tx, envelope));
+    envelope.version = 2;
+    std::string reason;
+    for (const auto action : {pqmn::Action::REGISTER, pqmn::Action::UPDATE,
+                              pqmn::Action::SERVICE, pqmn::Action::REVOKE}) {
+        auto op = Registration();
+        op.action = action;
+        envelope.data = pqmn::Encode(op);
+        BOOST_REQUIRE(!envelope.data.empty());
+        FeeSign(tx, envelope);
+        const auto id = tx.GetHash();
+        const auto witness = CTransaction(tx).GetWitnessHash();
+        BOOST_CHECK(id != witness);
+        BOOST_CHECK(!pq::CheckContext(tx, Params(), Params().PQHardeningHeight()-1, reason));
+        op.operatorSignature[0] ^= 1;
+        envelope.data = pqmn::Encode(op);
+        FeeSign(tx, envelope);
+        BOOST_CHECK(tx.GetHash() == id);
+        BOOST_CHECK(CTransaction(tx).GetWitnessHash() != witness);
+        if (action == pqmn::Action::REGISTER) ++op.operatorReward;
+        else ++op.sequence;
+        envelope.data = pqmn::Encode(op);
+        tx.extraPayload = pq::EncodePayload(envelope);
+        BOOST_CHECK(tx.GetHash() != id);
+    }
+    for (const auto mode : {pq::GOVERNANCE_PROPOSAL, pq::GOVERNANCE_LOCK, pq::GOVERNANCE_CAST}) {
+        envelope.mode = mode;
+        envelope.data.assign(100 + mldsa44::SIGNATURE_SIZE, 1);
+        envelope.authorizations.resize(16, envelope.authorizations.front());
+        tx.vin.resize(16, tx.vin.front());
+        tx.extraPayload = pq::EncodePayload(envelope);
+        BOOST_REQUIRE(pq::CheckStructure(tx, Params(), reason));
+        BOOST_CHECK(!pq::CheckContext(tx, Params(), Params().PQHardeningHeight()-1, reason));
+        BOOST_REQUIRE(pq::CheckContext(tx, Params(), Params().PQHardeningHeight(), reason));
+        const auto id = tx.GetHash();
+        envelope.authorizations.back().signature[0] ^= 1;
+        tx.extraPayload = pq::EncodePayload(envelope);
+        BOOST_CHECK(tx.GetHash() == id);
+        envelope.data.back() ^= 1;
+        tx.extraPayload = pq::EncodePayload(envelope);
+        BOOST_CHECK((tx.GetHash() == id) == (mode == pq::GOVERNANCE_CAST));
+        envelope.data.front() ^= 1;
+        tx.extraPayload = pq::EncodePayload(envelope);
+        BOOST_CHECK(tx.GetHash() != id);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(pq_transport_binds_network_direction_sequence_and_command)
+{
+    const auto genesis = Params().GetConsensus().hashGenesisBlock;
+    PQTransport initiator, responder, wrong;
+    std::vector<unsigned char> request, reply, empty;
+    BOOST_REQUIRE(initiator.Start(request));
+    BOOST_CHECK(!initiator.Start(empty));
+    BOOST_CHECK(!responder.Finish(true, genesis, {}, reply));
+    auto incompatible = request;
+    incompatible.front() ^= 1;
+    BOOST_CHECK(!responder.Finish(true, genesis, incompatible, reply));
+    BOOST_CHECK(!responder.Finish(true, genesis, {request.begin() + 1, request.end()}, reply));
+    BOOST_REQUIRE(responder.Finish(true, genesis, request, reply));
+    BOOST_REQUIRE(initiator.Finish(false, genesis, reply, empty));
+    BOOST_CHECK(!initiator.Finish(false, genesis, reply, empty));
+    BOOST_CHECK(initiator.Binding() == responder.Binding());
+    std::vector<unsigned char> data{1, 2, 3};
+    std::string command = "version";
+    BOOST_REQUIRE(initiator.Seal(command, data));
+    BOOST_CHECK_EQUAL(command, "pqframe");
+    auto replay = data, reflection = data, corrupted = data;
+    corrupted.back() ^= 1;
+    BOOST_CHECK(!responder.Open(command, corrupted));
+    BOOST_CHECK(!initiator.Open(command, reflection));
+    BOOST_REQUIRE(responder.Open(command, data));
+    BOOST_CHECK_EQUAL(command, "version");
+    BOOST_CHECK(data == std::vector<unsigned char>({1, 2, 3}));
+    BOOST_CHECK(!responder.Open(command, replay));
+    command = "pqframe";
+    BOOST_CHECK(!responder.Open(command, replay));
+    command = "verack";
+    BOOST_REQUIRE(responder.Seal(command, empty));
+    BOOST_REQUIRE(initiator.Open(command, empty));
+    BOOST_CHECK(empty.empty());
+    BOOST_CHECK_EQUAL(command, "verack");
+    // Cross the first rekey with traffic only in the initiator direction.
+    for (uint64_t i = 1; i <= 65536; ++i) {
+        command = "ping";
+        BOOST_REQUIRE(initiator.Seal(command, empty));
+        if (i == 65535) {
+            auto invalid = empty;
+            invalid.back() ^= 1;
+            BOOST_CHECK(!responder.Open(command, invalid));
+        }
+        BOOST_REQUIRE(responder.Open(command, empty));
+    }
+    command = "pong";
+    BOOST_REQUIRE(responder.Seal(command, empty));
+    BOOST_REQUIRE(initiator.Open(command, empty));
+    BOOST_CHECK_EQUAL(command, "pong");
+    PQTransport other;
+    BOOST_REQUIRE(wrong.Start(request));
+    BOOST_REQUIRE(other.Finish(true, uint256S("ab"), request, reply));
+    BOOST_REQUIRE(wrong.Finish(false, genesis, reply, empty));
+    BOOST_CHECK(wrong.Binding() != other.Binding());
+    BOOST_REQUIRE(wrong.Seal(command, data));
+    BOOST_CHECK(!other.Open(command, data));
+
+    // Rejected Seal inputs do not poison the session, but Reset wipes both
+    // directions and a subsequent handshake cannot accept old ciphertext.
+    std::string tooLongCommand(13, 'a');
+    std::vector<unsigned char> payload{4, 5};
+    BOOST_CHECK(!initiator.Seal(tooLongCommand, payload));
+    command = "ping";
+    BOOST_REQUIRE(initiator.Seal(command, payload));
+    auto oldCiphertext = payload;
+    BOOST_REQUIRE(responder.Open(command, payload));
+    initiator.Reset();
+    responder.Reset();
+    BOOST_CHECK(!initiator.Active());
+    BOOST_CHECK(initiator.Binding().IsNull());
+    command = "ping";
+    data = {1};
+    BOOST_CHECK(!initiator.Seal(command, data));
+    command = "pqframe";
+    BOOST_CHECK(!initiator.Open(command, oldCiphertext));
+    std::vector<unsigned char> freshRequest, freshReply, freshEmpty;
+    BOOST_REQUIRE(initiator.Start(freshRequest));
+    BOOST_REQUIRE(responder.Finish(true, genesis, freshRequest, freshReply));
+    BOOST_REQUIRE(initiator.Finish(false, genesis, freshReply, freshEmpty));
+    BOOST_CHECK(!responder.Open(command, oldCiphertext));
+    command = "ping";
+    data = {9};
+    BOOST_REQUIRE(initiator.Seal(command, data));
+    BOOST_REQUIRE(responder.Open(command, data));
+}
+
 BOOST_AUTO_TEST_CASE(operator_authentication_rejects_replay_reflection_and_role_substitution)
 {
     LOCK(cs_main); auto transaction = evoDb->BeginTransaction();
@@ -261,7 +419,7 @@ BOOST_AUTO_TEST_CASE(operator_authentication_rejects_replay_reflection_and_role_
     const CTransaction reg(Transaction(Registration())); BOOST_REQUIRE(index.Apply(reg, view, 20, reason));
     const auto transcript = AuthTranscript();
     const auto proof = AuthProof(transcript, reg.GetHash());
-    for (int mutation = 0; mutation < 9; ++mutation) {
+    for (int mutation = 0; mutation < 10; ++mutation) {
         auto other = transcript; auto bad = proof;
         if (mutation == 0) other.genesis = uint256S("88");
         if (mutation == 1) other.initiatorChallenge = uint256S("88");
@@ -271,6 +429,7 @@ BOOST_AUTO_TEST_CASE(operator_authentication_rejects_replay_reflection_and_role_
         if (mutation == 5) bad.registration = uint256S("99");
         if (mutation == 6) bad.signature[0] ^= 1;
         if (mutation == 7) bad = AuthProof(transcript, reg.GetHash(), 0); // Owner is not operator.
+        if (mutation == 9) other.channel = uint256S("aa");
         if (mutation == 8) bad = AuthProof(transcript, reg.GetHash(), 2); // Nor is collateral key.
         pqmnauth::Session session(other);
         BOOST_CHECK(!session.Authenticate(pqmnauth::Encode(bad), index, 34, 15, reason));
@@ -996,6 +1155,37 @@ BOOST_AUTO_TEST_CASE(block_lifecycle_sees_same_block_collateral_and_spend_order)
     BOOST_CHECK(index.List().empty());
 }
 
+BOOST_AUTO_TEST_CASE(staged_flush_reopens_on_either_side_of_coin_commit)
+{
+    for (bool committed : {false, true}) {
+        SetDataDir(committed ? "pq-flush-after" : "pq-flush-before");
+        const uint256 oldTip = GetRandHash(), newTip = GetRandHash();
+        const std::string stale = "old-record";
+        {
+            CEvoDB db(1 << 20, false, true);
+            auto txn = db.BeginTransaction();
+            db.WriteBestBlock(oldTip);
+            db.Write(stale, uint32_t{99});
+            txn->Commit();
+            BOOST_REQUIRE(db.CommitRootTransaction());
+            txn = db.BeginTransaction();
+            db.WriteBestBlock(newTip);
+            db.Erase(stale);
+            db.Write(std::make_pair(EVODB_GOV_HEIGHT, newTip), uint32_t{123});
+            txn->Commit();
+            BOOST_REQUIRE(db.PrepareFlush(oldTip, newTip));
+        }
+        CEvoDB db(1 << 20, false, false);
+        BOOST_CHECK(!db.RecoverFlush(GetRandHash()));
+        const auto tip = committed ? newTip : oldTip;
+        BOOST_REQUIRE(db.RecoverFlush(tip));
+        BOOST_REQUIRE(db.RecoverFlush(tip));
+        BOOST_CHECK(db.VerifyBestBlock(tip));
+        BOOST_CHECK_EQUAL(db.Exists(stale), !committed);
+        BOOST_CHECK_EQUAL(db.Exists(std::make_pair(EVODB_GOV_HEIGHT, newTip)), committed);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(block_lifecycle_disk_flush_windows_require_matching_tips)
 {
     LOCK(cs_main);
@@ -1715,6 +1905,20 @@ BOOST_AUTO_TEST_CASE(wallet_collateral_selection_staking_and_undo)
     const auto sourceRef = MakeTransactionRef(source);
     const COutPoint held(sourceRef->GetHash(), 0), free(sourceRef->GetHash(), 1);
     wallet.SetLastBlockProcessed(chainActive.Tip());
+    // At regtest depth 20 an ordinary output can stake, but a reward
+    // must also meet the independent 100-block maturity requirement.
+    BOOST_REQUIRE_LT(chainActive.Height(), Params().GetConsensus().nCoinbaseMaturity);
+    CMutableTransaction reward;
+    reward.vin.emplace_back();
+    reward.vin[0].scriptSig = CScript() << OP_1 << OP_1;
+    reward.vout.emplace_back(5 * COIN, pq::GetScript(ID(2)));
+    const auto immature = MakeTransactionRef(reward);
+    BOOST_REQUIRE(immature->IsCoinBase());
+    BOOST_REQUIRE(wallet.AddToWalletIfInvolvingMe(immature,
+        {CWalletTx::Status::CONFIRMED, 1, chainActive[1]->GetBlockHash(), 0}, true));
+    pcoinsTip->AddCoin(COutPoint(immature->GetHash(), 0), Coin(reward.vout[0], 1, true, false), false);
+    BOOST_CHECK(!wallet.StakeableCoins());
+    BOOST_CHECK_EQUAL(wallet.GetStakingBalance(false), 0);
     BOOST_REQUIRE(wallet.AddToWalletIfInvolvingMe(sourceRef,
         {CWalletTx::Status::CONFIRMED, 1, chainActive[1]->GetBlockHash(), 0}, true));
     for (uint32_t i = 0; i < 2; ++i) {
@@ -1743,7 +1947,8 @@ BOOST_AUTO_TEST_CASE(wallet_collateral_selection_staking_and_undo)
         BOOST_CHECK_EQUAL(coins.size(), 1U);
         for (const auto& coin : coins) BOOST_CHECK(COutPoint(coin.tx->GetHash(), coin.i) == free);
         BOOST_CHECK_EQUAL(wallet.GetPQUnspent(true).size(), 2U);
-        BOOST_CHECK_EQUAL(interfaces::Wallet(wallet).getBalances().balance, amount + 10 * COIN);
+        BOOST_CHECK_EQUAL(interfaces::Wallet(wallet).getBalances().balance, 10 * COIN);
+        BOOST_CHECK_EQUAL(interfaces::Wallet(wallet).getBalances().locked_balance, amount);
         BOOST_CHECK_EQUAL(wallet.GetStakingBalance(false), 10 * COIN);
         std::vector<CStakeableOutput> stakeable;
         BOOST_REQUIRE(wallet.StakeableCoins(&stakeable));
@@ -1797,7 +2002,8 @@ BOOST_AUTO_TEST_CASE(wallet_collateral_selection_staking_and_undo)
     BOOST_REQUIRE(registry.Apply(registration, view, chainActive.Height(), reason));
     BOOST_REQUIRE(registry.Undo(registration.GetHash(), reason));
     BOOST_CHECK(wallet.IsLockedCoin(held.hash, held.n)); // Undo must not undo a user's lock.
-    BOOST_CHECK_EQUAL(interfaces::Wallet(wallet).getBalances().balance, amount + 10 * COIN);
+    BOOST_CHECK_EQUAL(interfaces::Wallet(wallet).getBalances().balance, 10 * COIN);
+    BOOST_CHECK_EQUAL(interfaces::Wallet(wallet).getBalances().locked_balance, amount);
     wallet.UnlockCoin(held);
     BOOST_REQUIRE(registry.Apply(registration, view, chainActive.Height(), reason));
     const auto collateralKey = std::make_pair(std::make_pair(std::string("pqmn1c"),
@@ -2079,6 +2285,89 @@ BOOST_AUTO_TEST_CASE(pq_reward_queue_rejects_corrupt_payout_fields)
     BOOST_CHECK(!index.GetPayee(20, selected, selectedRecord));
 }
 
+BOOST_AUTO_TEST_CASE(equivocation_revokes_operator_preserves_collateral_and_undo_restores_rewards)
+{
+    LOCK(cs_main);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQ_MASTERNODES, 288);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQ_SERVICE, 289);
+    CBlockIndex parent;
+    const auto parentHash = uint256S("ab");
+    parent.phashBlock = &parentHash;
+    parent.nHeight = 287;
+    view.SetBestBlock(parentHash);
+    evoDb->WriteBestBlock(parentHash);
+    auto setup = evoDb->BeginTransaction();
+    setup->Commit();
+    const auto reg = MakeTransactionRef(Transaction(Registration()));
+    RegistryBlock first(parent, {reg});
+    pqmn::Index index(*evoDb, Params());
+    std::string reason;
+    std::vector<pqquorum::Member> committee{{reg->GetHash(), keys[1].GetPublicKey()}};
+    for (int i = 4; i < 7; ++i) committee.push_back({uint256S(std::to_string(i)), keys[i].GetPublicKey()});
+    {
+        auto tx = evoDb->BeginTransaction();
+        BOOST_REQUIRE_MESSAGE(index.ConnectBlock(first.block, first.index, view, 288, reason), reason);
+        pqanchor::ChainState anchors(*evoDb, Params());
+        BOOST_REQUIRE_MESSAGE(anchors.SetInitialCommittee(287, committee, reason), reason);
+        evoDb->WriteBestBlock(first.hash);
+        tx->Commit();
+    }
+    view.SetBestBlock(first.hash);
+    pqmn::Record before, current;
+    uint256 payee;
+    BOOST_REQUIRE(index.GetPayee(330, payee, before));
+    BOOST_CHECK(payee == reg->GetHash());
+    pqservice::Carrier proof;
+    for (const auto& value : {first.hash, uint256S("cd")}) {
+        pqquorum::Certificate vote;
+        auto& stmt = vote.statement;
+        stmt.genesis = Params().GetConsensus().hashGenesisBlock;
+        stmt.committee = pqquorum::Commitment(committee);
+        stmt.anchor = pqanchor::ID(287, parentHash, stmt.committee);
+        stmt.height = 288;
+        stmt.purpose = pqquorum::Purpose::PRECOMMIT;
+        stmt.value = value;
+        std::vector<unsigned char> sig;
+        BOOST_REQUIRE(keys[1].Sign(pqquorum::Message(stmt), pqquorum::Context(), sig));
+        vote.signatures.resize(1);
+        vote.signatures.front().member = 0;
+        std::copy(sig.begin(), sig.end(), vote.signatures.front().bytes.begin());
+        const auto bytes = pqquorum::Encode(vote);
+        proof.evidence.insert(proof.evidence.end(), bytes.begin(), bytes.end());
+    }
+    RegistryBlock carrier(first.index, {});
+    CMutableTransaction cb(*carrier.block.vtx[0]);
+    pq::Payload payload;
+    payload.mode = pq::SERVICE;
+    payload.data = pqservice::Encode(proof);
+    cb.nVersion = 3;
+    cb.nType = CTransaction::PQ;
+    cb.sapData = nullopt;
+    cb.extraPayload = pq::EncodePayload(payload);
+    carrier.block.vtx[0] = MakeTransactionRef(cb);
+    carrier.block.hashMerkleRoot = BlockMerkleRoot(carrier.block);
+    carrier.hash = carrier.block.GetHash();
+    {
+        auto tx = evoDb->BeginTransaction();
+        BOOST_REQUIRE_MESSAGE(index.ConnectBlock(carrier.block, carrier.index, view, 288, reason), reason);
+        BOOST_REQUIRE(index.Get(reg->GetHash(), current));
+        BOOST_CHECK(current.revoked);
+        BOOST_CHECK(current.service == CService());
+        BOOST_CHECK(!index.GetPayee(330, payee, current));
+        BOOST_CHECK_EQUAL(view.AccessCoin(collateral).out.nValue, Params().GetConsensus().nMNCollateralAmt);
+        BOOST_CHECK(!index.CheckEvidence(proof.evidence, &carrier.index, payee, reason));
+        BOOST_CHECK_EQUAL(reason, "bad-pq-evidence-stale");
+        evoDb->WriteBestBlock(carrier.hash);
+        tx->Commit();
+    }
+    view.SetBestBlock(carrier.hash);
+    auto tx = evoDb->BeginTransaction();
+    BOOST_REQUIRE_MESSAGE(index.DisconnectBlock(carrier.block, carrier.index, view, 288, reason), reason);
+    BOOST_REQUIRE(index.GetPayee(330, payee, current));
+    BOOST_CHECK(payee == reg->GetHash());
+    BOOST_CHECK(SerializeHash(before) == SerializeHash(current));
+}
+
 BOOST_AUTO_TEST_CASE(service_heartbeat_carrier_updates_and_undo_restores_activity)
 {
     LOCK(cs_main);
@@ -2181,5 +2470,137 @@ BOOST_AUTO_TEST_CASE(service_heartbeat_reward_expiry_grace_and_network_absence)
     BOOST_REQUIRE(index.GetPayee(70, selected, record));
     BOOST_CHECK(selected == older); // Fresh registration has time to publish.
 }
+
+#ifdef ENABLE_WALLET
+BOOST_AUTO_TEST_CASE(wallet_masternode_operation_adds_input_when_change_is_dust)
+{
+    struct DiskWallet : CWallet {
+        using CWallet::CWallet;
+        ~DiskWallet() { GetDBHandle().Flush(true); }
+    } wallet("pqmn-dust-change", WalletDatabase::Create(GetDataDir() / "pqmn-dust-change"));
+    bool firstRun;
+    BOOST_REQUIRE_EQUAL(wallet.LoadWallet(firstRun), DB_LOAD_OK);
+    const SecureString passphrase = "pqmn-dust-change-test";
+    BOOST_REQUIRE(wallet.EncryptWallet(passphrase));
+    BOOST_REQUIRE(wallet.Unlock(passphrase));
+    const auto makeKey = [&](std::string& address, mldsa44::Key& key, pq::KeyID& id) {
+        BOOST_REQUIRE(wallet.GeneratePQAddress(address));
+        BOOST_REQUIRE(wallet.GetPQKey(address, key));
+        BOOST_REQUIRE(pq::DecodeAddress(address, Params().NetworkIDString(), id));
+    };
+    std::string ownerAddress, operatorAddress, collateralAddress, payerAddress;
+    mldsa44::Key ownerKey, operatorKey, collateralKey, payerKey;
+    pq::KeyID ownerId{}, operatorId{}, collateralId{}, payerId{};
+    makeKey(ownerAddress, ownerKey, ownerId);
+    makeKey(operatorAddress, operatorKey, operatorId);
+    makeKey(collateralAddress, collateralKey, collateralId);
+    makeKey(payerAddress, payerKey, payerId);
+
+    auto candidate = BlockAssembler(Params(), false).CreateNewBlock(
+        pq::GetScript(payerId), nullptr, false, nullptr, true);
+    BOOST_REQUIRE(candidate);
+    auto block = std::make_shared<CBlock>(candidate->block);
+    BOOST_REQUIRE(SolveBlock(block, 1));
+    BOOST_REQUIRE(ProcessNewBlock(block, nullptr));
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQ_MASTERNODES, 1);
+    const int nextHeight = WITH_LOCK(cs_main, return chainActive.Height()) + 1;
+    const CBlockIndex* tip = WITH_LOCK(cs_main, return chainActive.Tip());
+    BOOST_REQUIRE(tip);
+    const CWalletTx::Confirmation confirmed(CWalletTx::Status::CONFIRMED,
+        tip->nHeight, tip->GetBlockHash(), 0);
+    const CAmount collateralAmount = Params().GetConsensus().nMNCollateralAmt;
+    CMutableTransaction source;
+    source.vin.emplace_back(uint256S("a1"), 0);
+    source.vout.emplace_back(collateralAmount, pq::GetScript(collateralId));
+    source.vout.emplace_back(50 * COIN, pq::GetScript(payerId));
+    const CTransactionRef sourceRef = MakeTransactionRef(source);
+    {
+        LOCK2(cs_main, wallet.cs_wallet);
+        wallet.SetLastBlockProcessed(tip);
+        BOOST_REQUIRE(wallet.AddToWalletIfInvolvingMe(sourceRef, confirmed, true));
+        for (uint32_t i = 0; i < sourceRef->vout.size(); ++i)
+            pcoinsTip->AddCoin(COutPoint(sourceRef->GetHash(), i),
+                               Coin(sourceRef->vout[i], tip->nHeight, false, false), false);
+    }
+
+    pqmn::Payload registration;
+    registration.action = pqmn::Action::REGISTER;
+    registration.collateral = COutPoint(sourceRef->GetHash(), 0);
+    registration.owner = ownerKey.GetPublicKey();
+    registration.operatorKey = operatorKey.GetPublicKey();
+    registration.collateralKey = collateralKey.GetPublicKey();
+    registration.payout = ownerId;
+    registration.operatorReward = 100;
+    registration.operatorPayout = operatorId;
+    BOOST_REQUIRE(Lookup("127.0.0.1:51476", registration.service, 0, false));
+    CTransactionRef registrationTx;
+    CAmount registrationFee = 0;
+    std::string reason;
+    BOOST_REQUIRE_MESSAGE(wallet.CreatePQMasternodeTransaction(
+        registration, &operatorKey, registrationTx, registrationFee, reason), reason);
+    BOOST_REQUIRE(registrationTx);
+
+    pqmn::Index registry(*evoDb, Params());
+    auto transaction = evoDb->BeginTransaction();
+    BOOST_REQUIRE_MESSAGE(registry.Apply(*registrationTx, *pcoinsTip, nextHeight, reason), reason);
+    {
+        LOCK(cs_main);
+        Coin removed;
+        pcoinsTip->SpendCoin(COutPoint(sourceRef->GetHash(), 1), &removed);
+    }
+
+    pqmn::Payload revoke;
+    revoke.action = pqmn::Action::REVOKE;
+    revoke.registration = registrationTx->GetHash();
+    revoke.sequence = 1;
+    pq::Payload dummyPayload;
+    dummyPayload.version = Params().PQHardeningActive(nextHeight) ? 2 : 1;
+    dummyPayload.mode = pq::MASTERNODE;
+    dummyPayload.data = pqmn::Encode(revoke);
+    dummyPayload.authorizations.resize(1);
+    dummyPayload.authorizations[0].public_key = operatorKey.GetPublicKey();
+    CMutableTransaction dummy;
+    dummy.nVersion = 3;
+    dummy.nType = CTransaction::PQ;
+    dummy.sapData = nullopt;
+    dummy.vin.emplace_back(COutPoint(uint256S("00"), 0));
+    dummy.vout.emplace_back(0, pq::GetScript(payerId));
+    dummy.extraPayload = pq::EncodePayload(dummyPayload);
+    const CAmount feeEstimate = GetMinimumFee(
+        GetSerializeSize(dummy, PROTOCOL_VERSION), nTxConfirmTarget, mempool);
+    const CAmount dust = GetDustThreshold(CTxOut(0, pq::GetScript(payerId)), dustRelayFee);
+    BOOST_REQUIRE_GT(dust, 2);
+    const CAmount dustFunding = feeEstimate + dust / 2;
+    const CAmount largerFunding = 2 * dust;
+    CMutableTransaction funding;
+    funding.vin.emplace_back(uint256S("a2"), 0);
+    funding.vout.emplace_back(dustFunding, pq::GetScript(payerId));
+    funding.vout.emplace_back(largerFunding, pq::GetScript(payerId));
+    const CTransactionRef fundingRef = MakeTransactionRef(funding);
+    {
+        LOCK2(cs_main, wallet.cs_wallet);
+        BOOST_REQUIRE(wallet.AddToWalletIfInvolvingMe(fundingRef, confirmed, true));
+        for (uint32_t i = 0; i < fundingRef->vout.size(); ++i)
+            pcoinsTip->AddCoin(COutPoint(fundingRef->GetHash(), i),
+                               Coin(fundingRef->vout[i], tip->nHeight, false, false), false);
+    }
+    CCoinControl selection;
+    selection.Select(COutPoint(fundingRef->GetHash(), 0));
+    selection.fAllowOtherInputs = true;
+    CTransactionRef tx;
+    CAmount fee = 0;
+    reason.clear();
+    BOOST_REQUIRE_MESSAGE(wallet.CreatePQMasternodeTransaction(
+        revoke, &operatorKey, tx, fee, reason, &selection), reason);
+    BOOST_REQUIRE(tx);
+    BOOST_CHECK_EQUAL(tx->vin.size(), 2U);
+    BOOST_REQUIRE_EQUAL(tx->vout.size(), 1U);
+    BOOST_CHECK_EQUAL(tx->vout[0].nValue + fee, dustFunding + largerFunding);
+    BOOST_CHECK(!IsDust(tx->vout[0], dustRelayFee));
+    BOOST_CHECK_GT(fee, 0);
+    pqmn::Record checked;
+    BOOST_REQUIRE_MESSAGE(registry.Check(*tx, *pcoinsTip, nextHeight, checked, reason), reason);
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()

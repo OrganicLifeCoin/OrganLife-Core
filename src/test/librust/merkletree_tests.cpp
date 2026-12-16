@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "consensus/legacy_commitment.h"
 #include "test/test_organiclife.h"
 
 #include "test/data/merkle_roots_sapling.json.h"
@@ -171,6 +172,7 @@ BOOST_AUTO_TEST_CASE(EmptyrootSapling) {
     uint256 expected = uint256S("3e49b5f954aa9d3545bc6c37744661eea48d7c34e3000d82b7f0010c30f4c2fb");
 
     BOOST_CHECK(SaplingMerkleTree::empty_root() == expected);
+    BOOST_CHECK(EmptyLegacyCommitment() == expected);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

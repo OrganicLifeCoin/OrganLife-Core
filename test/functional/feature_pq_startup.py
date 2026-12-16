@@ -46,14 +46,14 @@ class PQStartupTest(PivxTestFramework):
         assert_equal(node.getbestblockhash(), tip)
         self.stop_node(0)
 
-        # Exercise the existing real process-exit injection after the first partial coin batch.
+        # Exercise the existing real process-exit injection between atomic coin publication and EvoDB publication.
         self.start_node(0, self.extra_args[0] + ["-dbcrashratio=1", "-dbbatchsize=1"])
         crash_tip = node.generatetoaddress(1, address)[0]
         with node.assert_debug_log(["Simulating a crash. Goodbye."]):
             self.stop_node(0)
-        node.assert_start_raises_init_error(
-            self.extra_args[0], "Inconsistent block databases.*-reindex", ErrorMatch.PARTIAL_REGEX)
-        self.start_node(0, self.extra_args[0] + ["-reindex"])
+        # The valid staged EvoDB record allows a normal restart. The stale
+        # database case above still has to fail closed without such a record.
+        self.start_node(0, self.extra_args[0])
         assert_equal(node.getbestblockhash(), crash_tip)
         self.restart_node(0, self.extra_args[0])
         assert_equal(node.getbestblockhash(), crash_tip)

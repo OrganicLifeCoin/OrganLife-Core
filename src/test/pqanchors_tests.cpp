@@ -6,6 +6,9 @@
 #include <chain.h>
 #include <coins.h>
 #include <consensus/merkle.h>
+#include <consensus/tx_verify.h>
+#include <consensus/validation.h>
+#include <pqservice.h>
 #include <netbase.h>
 #include <util/system.h>
 #include <validation.h>
@@ -169,6 +172,64 @@ struct AnchorSetup : BasicTestingSetup {
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqanchors_tests, AnchorSetup)
+
+BOOST_AUTO_TEST_CASE(committee_remains_live_above_historical_wire_limit)
+{
+    std::vector<pqquorum::Member> members;
+    for (unsigned i = 1; i <= 405; ++i) {
+        pqquorum::Member member{};
+        member.registration.begin()[0] = member.operator_key[0] = i & 255;
+        member.registration.begin()[1] = member.operator_key[1] = i >> 8;
+        members.push_back(member);
+    }
+    const auto height = Params().PQHardeningHeight();
+    BOOST_CHECK(pqanchor::BoundCommittee(members, height - 1).empty());
+    const auto selected = pqanchor::BoundCommittee(members, height);
+    BOOST_REQUIRE_EQUAL(selected.size(), 64U);
+    BOOST_CHECK_EQUAL(pqquorum::Threshold(selected.size()), 43U);
+    std::reverse(members.begin(), members.end());
+    BOOST_CHECK_EQUAL(pqquorum::Commitment(selected), pqquorum::Commitment(pqanchor::BoundCommittee(members, height)));
+
+    // Verify a full 64-member certificate + MAX_HEARTBEATS SERVICE coinbase passes CheckTransaction.
+    pqquorum::Certificate cert{};
+    cert.statement.purpose = pqquorum::Purpose::PRECOMMIT;
+    cert.statement.genesis = Params().GetConsensus().hashGenesisBlock;
+    cert.statement.anchor = uint256S("01");
+    cert.statement.committee = pqquorum::Commitment(selected);
+    cert.statement.height = height;
+    cert.statement.value = uint256S("02");
+    for (uint16_t idx = 0; idx < 64; ++idx) {
+        pqquorum::Signature sig{};
+        sig.member = idx;
+        sig.bytes.fill(static_cast<unsigned char>(idx + 1));
+        cert.signatures.push_back(sig);
+    }
+    pqservice::Carrier carrier;
+    carrier.certificate = pqquorum::Encode(cert);
+    BOOST_REQUIRE(!carrier.certificate.empty());
+    for (size_t h = 0; h < pqservice::MAX_HEARTBEATS; ++h) {
+        pqservice::Heartbeat hb{};
+        hb.registration = uint256S(std::to_string(h + 1));
+        hb.height = height;
+        hb.blockHash = uint256S("03");
+        hb.signature.fill(static_cast<unsigned char>(h + 1));
+        carrier.heartbeats.push_back(hb);
+    }
+    pq::Payload payload;
+    payload.mode = pq::SERVICE;
+    payload.data = pqservice::Encode(carrier);
+    BOOST_REQUIRE(!payload.data.empty());
+    CMutableTransaction coinbase;
+    coinbase.nVersion = 3;
+    coinbase.nType = CTransaction::PQ;
+    coinbase.sapData = nullopt;
+    coinbase.vin.emplace_back(COutPoint(), CScript() << height << OP_0);
+    coinbase.vout.emplace_back(COIN, pq::GetScript(pq::KeyID{}));
+    coinbase.extraPayload = pq::EncodePayload(payload);
+    BOOST_REQUIRE(!coinbase.extraPayload->empty());
+    CValidationState state;
+    BOOST_CHECK_MESSAGE(CheckTransaction(CTransaction(coinbase), state, false), state.GetRejectReason());
+}
 
 BOOST_AUTO_TEST_CASE(automatic_bootstrap_regtest_override_is_network_scoped)
 {
@@ -654,6 +715,29 @@ BOOST_AUTO_TEST_CASE(anchor_uses_finalized_height_committee_not_latest_carrier_s
     BOOST_REQUIRE(state.RecordAnchor(21, uint256S("21"), {original[0].registration}, reason, 30));
     BOOST_REQUIRE(state.TipAnchor(anchor));
     BOOST_CHECK(anchor.committee == pqquorum::Commitment(original));
+}
+
+BOOST_AUTO_TEST_CASE(bundle_undo_restores_all_anchors_and_signers)
+{
+    LOCK(cs_main);
+    auto transaction = evoDb->BeginTransaction();
+    pqmn::Index index(*evoDb, Params());
+    pqanchor::ChainState state(*evoDb, Params());
+    std::string reason;
+    RegisterFour(index, reason);
+    BOOST_REQUIRE(state.CaptureCommittee(index, 20, reason));
+    BOOST_REQUIRE(state.RecordAnchor(21, uint256S("21"), {}, reason, 290));
+    for (uint32_t h = 22; h <= 25; ++h)
+        BOOST_REQUIRE(state.RecordAnchor(h, uint256S(std::to_string(h)), {uint256S(std::to_string(h))}, reason, 300));
+    BOOST_CHECK(!state.RecordAnchor(26, uint256S("26"), {}, reason, 300));
+    std::vector<uint256> signers;
+    BOOST_REQUIRE(state.SignersAtCarrier(300, signers));
+    BOOST_CHECK_EQUAL(signers.size(), 4U);
+    BOOST_REQUIRE(state.UndoBlock(300, 25, reason));
+    BOOST_CHECK_EQUAL(state.TipHeight(), 21U);
+    BOOST_CHECK(!state.SignersAtCarrier(300, signers));
+    pqanchor::Record anchor;
+    for (uint32_t h = 22; h <= 25; ++h) BOOST_CHECK(!state.GetAnchor(h, anchor));
 }
 
 BOOST_AUTO_TEST_CASE(delayed_carrier_undo_removes_target_anchor)

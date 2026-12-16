@@ -326,6 +326,10 @@ def append_config(dirname, n, options):
         for option in options:
             f.write(option + "\n")
 
+class RPCCredentialsUnavailable(ValueError):
+    """The node has not finished publishing its RPC credentials yet."""
+
+
 def get_auth_cookie(datadir, chain="regtest"):
     user = None
     password = None
@@ -339,14 +343,15 @@ def get_auth_cookie(datadir, chain="regtest"):
                     assert password is None  # Ensure that there is only one rpcpassword line
                     password = line.split("=")[1].strip("\n")
     cookie = os.path.join(datadir, {"main": "", "test": "testnet"}.get(chain, chain), ".cookie")
-    if os.path.isfile(cookie):
+    try:
         with open(cookie, 'r', encoding="utf8") as f:
-            userpass = f.read()
-            split_userpass = userpass.split(':')
-            user = split_userpass[0]
-            password = split_userpass[1]
-    if user is None or password is None:
-        raise ValueError("No RPC credentials")
+            user, separator, password = f.read().partition(':')
+    except FileNotFoundError:
+        if user is None or password is None:
+            raise RPCCredentialsUnavailable("No RPC credentials") from None
+    else:
+        if not separator or not user or not password:
+            raise RPCCredentialsUnavailable("Incomplete RPC credentials")
     return user, password
 
 # If a cookie file exists in the given datadir, delete it.

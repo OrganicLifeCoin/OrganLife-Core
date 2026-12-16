@@ -238,6 +238,51 @@ int main()
     const std::wstring directory = root + L"\\\u017elu\u0165ou\u010dk\u00fd";
     assert(CreateDirectoryW(directory.c_str(), nullptr));
     SetACL(directory, privateACL);
+    const auto words = directory + L"\\phrase.words";
+    std::array<unsigned char, 65> synthetic{};
+    synthetic.fill(42);
+    size_t wordBytes = synthetic.size();
+    assert(pqwallet::WindowsPhraseFile(words, false, synthetic, wordBytes));
+    assert(!pqwallet::WindowsPhraseFile(words, false, synthetic, wordBytes));
+    std::array<unsigned char, 256> readback{};
+    assert(pqwallet::WindowsPhraseFile(words, true, readback, wordBytes));
+    assert(wordBytes == synthetic.size() && std::equal(synthetic.begin(), synthetic.end(), readback.begin()));
+    // Any extra hard link to the phrase file must be rejected on the opened handle.
+    const auto wordsAlias = directory + L"\\phrase-alias";
+    assert(CreateHardLinkW(wordsAlias.c_str(), words.c_str(), nullptr));
+    size_t aliasBytes = readback.size();
+    assert(!pqwallet::WindowsPhraseFile(words, true, readback, aliasBytes));
+    aliasBytes = readback.size();
+    assert(!pqwallet::WindowsPhraseFile(wordsAlias, true, readback, aliasBytes));
+    assert(DeleteFileW(wordsAlias.c_str()));
+    assert(pqwallet::WindowsPhraseFile(words, true, readback, wordBytes));
+    // A reparse point must not be followed as a phrase file.
+    const auto wordsLink = directory + L"\\phrase-link";
+    if (CreateSymbolicLinkW(wordsLink.c_str(), words.c_str(), 0x2) ||
+        CreateSymbolicLinkW(wordsLink.c_str(), words.c_str(), 0)) {
+        size_t linkBytes = readback.size();
+        assert(!pqwallet::WindowsPhraseFile(wordsLink, true, readback, linkBytes));
+        assert(DeleteFileW(wordsLink.c_str()));
+    } else {
+        std::cout << "SKIP phrase-file symlink creation: Windows privilege/developer mode unavailable\n";
+    }
+    // CRLF phrase files round-trip byte-exactly through the low-level file helper.
+    const auto crlfWords = directory + L"\\phrase-crlf.words";
+    std::array<unsigned char, 65> crlf{};
+    crlf.fill('a');
+    crlf[63] = '\r';
+    crlf[64] = '\n';
+    size_t crlfBytes = crlf.size();
+    assert(pqwallet::WindowsPhraseFile(crlfWords, false, crlf, crlfBytes));
+    std::array<unsigned char, 256> crlfReadback{};
+    size_t crlfReadSize = crlfReadback.size();
+    assert(pqwallet::WindowsPhraseFile(crlfWords, true, crlfReadback, crlfReadSize));
+    assert(crlfReadSize == crlf.size() &&
+           std::equal(crlf.begin(), crlf.end(), crlfReadback.begin()));
+    assert(DeleteFileW(crlfWords.c_str()));
+    SetACL(words, privateACL + L"(A;;FR;;;WD)");
+    assert(!pqwallet::WindowsPhraseFile(words, true, readback, wordBytes));
+    assert(DeleteFileW(words.c_str()));
     const auto recordFile = directory + L"\\olc-pq-operator-record";
     const auto configFile = directory + L"\\organiclifecoin.conf";
     const std::string config = "# \xc5\xbe\r\n" "pqoperatorconfig=00\r\n";

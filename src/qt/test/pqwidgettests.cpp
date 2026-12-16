@@ -1,6 +1,11 @@
 // Copyright (c) 2026 The OrganicLife Coin developers
 // Distributed under the MIT software license, see the accompanying file COPYING.
 
+#include <qt/settings/faqwidget.h>
+#include <qt/settings/backupwallet.h>
+#include <qt/addresstablemodel.h>
+#include <qt/csvmodelwriter.h>
+#include <QLabel>
 #include "pqwidgettests.h"
 
 #include "askpassphrasedialog.h"
@@ -13,6 +18,7 @@
 #include "optionsmodel.h"
 #include "organiclifegui.h"
 #include "pqwalletui.h"
+#include "qtutils.h"
 #include "receivewidget.h"
 #include "send.h"
 #include "topbar.h"
@@ -35,6 +41,10 @@
 #include <key.h>
 #include <netbase.h>
 #include <pqtransaction.h>
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
+#include <policy/policy.h>
 #include <scheduler.h>
 #include <script/sigcache.h>
 #include <validation.h>
@@ -53,6 +63,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QFileDialog>
 #include <QListView>
 #include <QLineEdit>
@@ -65,6 +76,7 @@
 #include <QtTest/qtest_widgets.h>
 #include <QThread>
 #include <QTimer>
+#include <QInputDialog>
 #include <QToolButton>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -103,6 +115,27 @@ void PQWidgetTests::backupIsOptional()
     directory.clear();
     QVERIFY(PQWalletUI::backupSnapshot(&model, directory));
     QVERIFY(!PQWalletUI::backupSnapshot(nullptr, directory));
+
+    mldsa44::Key contact;
+    QVERIFY(contact.Generate());
+    const auto id = pq::GetID(contact.GetPublicKey(), Params().NetworkIDString());
+    QVERIFY(id);
+    const auto address = QString::fromStdString(pq::EncodeAddress(*id, Params().NetworkIDString()));
+    auto* book = model.getAddressTableModel();
+    QVERIFY(book);
+    QCOMPARE(book->addRow(AddressTableModel::Send, "Savings", address), address);
+    QCOMPARE(book->labelForAddress(address), QString("Savings"));
+    const QString path = temporary.filePath("contacts.csv");
+    CSVModelWriter writer(path);
+    writer.setModel(book);
+    writer.addColumn("Label", AddressTableModel::Label);
+    writer.addColumn("Address", AddressTableModel::Address);
+    QVERIFY(writer.write());
+    QFile csv(path);
+    QVERIFY(csv.open(QIODevice::ReadOnly));
+    const auto contents = csv.readAll();
+    QVERIFY(contents.contains("Savings"));
+    QVERIFY(contents.contains(address.toUtf8()));
 }
 
 void PQWidgetTests::masternodeControllerNavigation_data()
@@ -162,6 +195,11 @@ void PQWidgetTests::masternodeServerConfiguration()
         SelectParams(network);
         MNModel model(nullptr);
         MasterNodeWizardDialog wizard(nullptr, &model);
+        auto* message3 = wizard.findChild<QLabel*>("labelMessage3");
+        QVERIFY(message3);
+        QVERIFY(message3->text().contains("before keys are created"));
+        QVERIFY(!message3->text().contains("Keys are saved in this wallet before"));
+        QVERIFY(message3->text().endsWith("</body></html>"));
         wizard.findChild<QLineEdit*>("lineEditIpAddress")->setText("8.8.8.8");
         wizard.findChild<QLineEdit*>("lineEditPort")->clear();
         QCOMPARE(wizard.service(), "8.8.8.8:" + QString::number(Params().GetDefaultPort()));
@@ -300,6 +338,19 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
     auto* page = window.findChild<MasterNodesWidget*>();
     QVERIFY(page);
     page->setWalletModel(&model);
+    const auto preview = qEnvironmentVariable("OLC_MN_PREVIEW_DIR");
+    if (!preview.isEmpty()) {
+        window.resize(1280, 820);
+        window.show();
+        window.findChild<QToolButton*>("btnMaster")->click();
+        QCoreApplication::processEvents();
+        QVERIFY(window.grab().save(preview + "/empty.png"));
+    }
+    auto* countLabel = page->findChild<QLabel*>("registryCount");
+    QVERIFY(countLabel);
+    QCOMPARE(countLabel->text(), QString("0"));
+    QVERIFY(!countLabel->isHidden());
+    QCOMPARE(page->findChild<QLabel*>("collateralAmount")->text(), GUIUtil::formatBalance(Params().GetConsensus().nMNCollateralAmt));
     auto* mnCoinControl = page->findChild<CoinControlDialog*>();
     QVERIFY(mnCoinControl);
     QVERIFY(mnCoinControl->hasModel());
@@ -310,7 +361,6 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
     QTimer::singleShot(0, page, [&] {
         auto* dialog = page->findChild<MasterNodeWizardDialog*>();
         sawDialog = dialog && dialog->isVisible();
-        const auto preview = qEnvironmentVariable("OLC_MN_PREVIEW_DIR");
         if (sawDialog && !preview.isEmpty()) QVERIFY(dialog->grab().save(preview + "/register.png"));
         if (dialog) dialog->reject();
         else if (auto* old = page->findChild<QDialog*>("pqMasternodeDialog")) old->reject();
@@ -355,7 +405,7 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
     bool acceptTransaction = false;
     WalletModel* replaceOnConfirmation = nullptr;
     disconnect(page, &MasterNodesWidget::message, &window, &OrganicLifeGUI::message);
-    connect(page, &MasterNodesWidget::message, page, [&](const QString&, const QString& text, unsigned int, bool* accepted) {
+    connect(page, &MasterNodesWidget::message, page, [&](const QString& title, const QString& text, unsigned int, bool* accepted) {
         if (accepted) {
             reviewMessage = text;
             if (replaceOnConfirmation) page->setWalletModel(replaceOnConfirmation);
@@ -374,7 +424,6 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
             dialog->findChild<QLineEdit*>("lineEditIpAddress")->setText(ip.isEmpty() ? (network == "test" ? "2001:4860::8888" : "8.8.8.8") : ip);
             dialog->findChild<QLineEdit*>("lineEditPort")->setText(port);
             QVERIFY(dialog->findChildren<QComboBox*>().empty()); // No address or operator selection.
-            const auto preview = qEnvironmentVariable("OLC_MN_PREVIEW_DIR");
             if (!preview.isEmpty()) QVERIFY(dialog->grab().save(preview + "/create-service.png"));
             next->click();
         });
@@ -389,11 +438,18 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
         QVERIFY(wallet.GetPQOperators().empty());
         QCOMPARE(QDir(backupDirectory).entryList({"*.dat"}, QDir::Files).size(), 0);
     }
+    const auto initialAddresses = wallet.GetPQAddresses();
+    QVERIFY(review());
+    QCOMPARE(wallet.GetPQAddresses(), initialAddresses);
+    QVERIFY(wallet.GetPQOperators().empty());
+    QCOMPARE(QDir(backupDirectory).entryList({"*.dat"}, QDir::Files).size(), 0);
+    QVERIFY(reviewMessage.contains("Fee:"));
+    reviewMessage.clear();
     mnCoinControl->coinControl->Select(COutPoint(uint256S("ee"), 0));
     QVERIFY(review());
     QVERIFY(reviewMessage.isEmpty());
     QVERIFY2(errorMessage.contains("selected coin"), qPrintable(errorMessage));
-    QCOMPARE(QDir(backupDirectory).entryList({"*.dat"}, QDir::Files).size(), 1); // Operator recovery only, no transaction.
+    QCOMPARE(QDir(backupDirectory).entryList({"*.dat"}, QDir::Files).size(), 0); // Invalid funding cannot generate keys.
     mnCoinControl->coinControl->SetNull();
     mnCoinControl->coinControl->Select(COutPoint(funding->GetHash(), 0));
     errorMessage.clear();
@@ -404,7 +460,9 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
     QVERIFY(reviewMessage.contains("49736"));
     QCOMPARE(wallet.mapWallet.size(), size_t(1)); // Rejected confirmation never persists or relays.
     QCOMPARE(mempool.size(), size_t(0));
-    QCOMPARE(QDir(backupDirectory).entryList({"*.dat"}, QDir::Files).size(), 3);
+    QCOMPARE(wallet.GetPQAddresses(), initialAddresses);
+    QVERIFY(wallet.GetPQOperators().empty());
+    QCOMPARE(QDir(backupDirectory).entryList({"*.dat"}, QDir::Files).size(), 0);
     reviewMessage.clear(); errorMessage.clear();
     QSettings().setValue(PQWalletUI::backupSettingsKey(&model), directory.path() + "/missing/backup");
     QVERIFY(review());
@@ -428,7 +486,7 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
     QVERIFY(!mnCoinControl->coinControl->HasSelected());
     QCOMPARE(wallet.mapWallet.size(), size_t(2));
     QCOMPARE(mempool.size(), size_t(1));
-    QCOMPARE(QDir(backupDirectory).entryList({"*.dat"}, QDir::Files).size(), 5);
+    QCOMPARE(QDir(backupDirectory).entryList({"*.dat"}, QDir::Files).size(), 2);
     CTransactionRef registration;
     for (const auto& entry : wallet.mapWallet) if (entry.first != funding->GetHash()) registration = entry.second.tx;
     QVERIFY(registration);
@@ -484,7 +542,6 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
         QSettings().setValue(PQWalletUI::backupSettingsKey(&model), backupDirectory);
         create->click();
         QCOMPARE(wallet.GetPQOperators().size(), count + 1); // Retry publishes the pending key, not two identities.
-        const auto preview = qEnvironmentVariable("OLC_MN_PREVIEW_DIR");
         if (!preview.isEmpty()) QVERIFY(dialog->grab().save(preview + "/operators.png"));
         path->setText(directory.path() + "/operator-credentials");
         exportButton->click();
@@ -570,20 +627,32 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
     QVERIFY(registryModel->index(0, MNModel::ALIAS, {}).data().toString().size() < 40);
     QCOMPARE(registryModel->index(0, MNModel::ALIAS, {}).data(Qt::ToolTipRole).toString(), QString::fromStdString(uint256S("bb").GetHex()));
     QCOMPARE(registryModel->index(0, MNModel::STATUS, {}).data().toString(), QString("IMMATURE"));
-    const auto preview = qEnvironmentVariable("OLC_MN_PREVIEW_DIR");
+    QCOMPARE(registryModel->index(0, MNModel::STATUS, {}).data(MNModel::RegistrationStateRole).toString(), QString("immature"));
     if (!preview.isEmpty()) {
-        window.resize(1280, 820);
-        window.show();
-        window.findChild<QToolButton*>("btnMaster")->click();
         QCoreApplication::processEvents();
         QVERIFY(window.grab().save(preview + "/masternodes.png"));
+        auto* bar = window.findChild<TopBar*>();
+        bar->toggleTheme();
+        window.resize(1180, 780);
+        QCoreApplication::processEvents();
+        QVERIFY(window.grab().save(preview + "/masternodes-light.png"));
+        bar->toggleTheme();
+        window.resize(1280, 820);
     }
+    QCOMPARE(countLabel->text(), QString("1"));
     QVERIFY(!registryModel->index(0, MNModel::PRIV_KEY, {}).data().isValid());
     record.service = LookupNumeric("[2001:4860::8888]:49736");
     evoDb->Write(recordKey, record);
     registryModel->updateMNList();
     QVERIFY(QMetaObject::invokeMethod(page, "onMNClicked", Qt::DirectConnection,
                                      Q_ARG(QModelIndex, registryModel->index(0, MNModel::ALIAS, {}))));
+    if (!preview.isEmpty()) {
+        QCoreApplication::processEvents();
+        auto* menu = page->findChild<TooltipMenu*>();
+        QVERIFY(menu && menu->isVisible());
+        QVERIFY(page->rect().contains(menu->geometry()));
+        QVERIFY(window.grab().save(preview + "/menu.png"));
+    }
     bool infoSeen = false;
     QTimer::singleShot(0, page, [&] {
         auto* dialog = page->findChild<MnInfoDialog*>();
@@ -670,10 +739,17 @@ void PQWidgetTests::masternodeControllerCancelsWithoutWrites()
     registryModel->updateMNList();
     QVERIFY(!selected.isValid());
     QCOMPARE(registryModel->index(0, MNModel::STATUS, {}).data().toString(), QString("REVOKED"));
+    QCOMPARE(registryModel->index(0, MNModel::STATUS, {}).data(MNModel::RegistrationStateRole).toString(), QString("revoked"));
     evoDb->Write(std::make_pair(std::string("pqmn1b"), genesisHash), uint256S("cc"));
     registryModel->updateMNList();
     QCOMPARE(registryModel->rowCount(), 0);
     QVERIFY(!registryModel->registryError().isEmpty());
+    QVERIFY(countLabel->isHidden());
+    if (!preview.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(window.grab().save(preview + "/unavailable.png"));
+    }
+    QCOMPARE(page->findChild<QLabel*>("emptyHint")->text(), registryModel->registryError());
     QVERIFY(!page->findChild<QPushButton*>("pushButtonSave")->isEnabled());
     page->clearWalletModel();
 }
@@ -745,6 +821,16 @@ void PQWidgetTests::mainnetPQWalletFlowAndBackup()
     auto* addressLabel = page.findChild<QLabel*>("labelAddress");
     QVERIFY(addressLabel);
     QVERIFY(addressLabel->text().startsWith("olcpq1"));
+    SettingsBackupWallet backup(&mainWindow, &mainWindow);
+    backup.setWalletModel(&model);
+    auto* create = backup.findChild<QPushButton*>("pqCreatePhrase");
+    auto* restoreButton = backup.findChild<QPushButton*>("pqRestorePhrase");
+    auto* consolidate = backup.findChild<QPushButton*>("pqConsolidate");
+    QVERIFY(create && restoreButton && consolidate);
+    QVERIFY(create->isEnabled() && restoreButton->isEnabled() && consolidate->isEnabled());
+    QVERIFY(backup.findChild<QLabel*>("pqBackupStatus")->text().contains("random keys"));
+    backup.clearWalletModel();
+    QVERIFY(!create->isEnabled() && !restoreButton->isEnabled() && !consolidate->isEnabled());
     QCOMPARE(wallet.GetPQAddresses().size(), size_t(1));
     QCOMPARE(QDir(backupPath).entryList({"*.dat"}, QDir::Files).size(), 1);
     QVERIFY(!page.findChild<QWidget*>("btnRequest")->isHidden());
@@ -929,7 +1015,10 @@ void PQWidgetTests::shieldedReceiverAndSendEntry()
     QVERIFY(shielded && !shielded->isHidden());
     shielded->click();
     QVERIFY(page.shieldedMode);
+    auto* copyButton = page.findChild<QPushButton*>("pushButtonCopy");
+    QVERIFY(copyButton && !copyButton->isEnabled());
     page.onNewAddressClicked();
+    QVERIFY(copyButton->isEnabled());
     auto* addressLabel = page.findChild<QLabel*>("labelAddress");
     QVERIFY(addressLabel);
     const auto address = addressLabel->toolTip();
@@ -938,6 +1027,12 @@ void PQWidgetTests::shieldedReceiverAndSendEntry()
     QVERIFY(qr);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     QVERIFY(!qr->pixmap().isNull());
+    QString error;
+    const auto modules = encodeToQrModern(address, error, Qt::black, Qt::white, 0, 4, 1).width();
+    QVERIFY(modules > 0);
+    QVERIFY(qr->pixmap().width() >= modules * 2);
+    QCOMPARE(qr->pixmap().width() % modules, 0);
+    QVERIFY(qr->pixmap().width() <= qr->width() * qr->devicePixelRatioF());
 #else
     QVERIFY(qr->pixmap() && !qr->pixmap()->isNull());
 #endif
@@ -961,10 +1056,18 @@ void PQWidgetTests::shieldedReceiverAndSendEntry()
     QVERIFY(entry->validate());
     QCOMPARE(entry->getValue().address, address);
     auto* fee = send.findChild<QPushButton*>("pushButtonFee");
-    QVERIFY(fee && !fee->isEnabled());
+    QVERIFY(fee && fee->isEnabled());
+    QTimer::singleShot(0, &send, [] {
+        auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        dialog->setTextValue("0.03");
+        dialog->accept();
+    });
+    fee->click();
+    QCOMPARE(send.shieldedFee, 3 * CENT);
     send.findChild<QPushButton*>("pushRight")->click();
     QVERIFY(!send.isTransparent);
-    QVERIFY(!fee->isEnabled());
+    QVERIFY(fee->isEnabled());
     const QString preview = qEnvironmentVariable("OLC_WALLET_PREVIEW_DIR");
     if (!preview.isEmpty()) {
         mainWindow.setStyleSheet(GUIUtil::loadStyleSheet());
@@ -981,8 +1084,168 @@ void PQWidgetTests::shieldedReceiverAndSendEntry()
     entry->setAddress(address.left(address.size() - 1) + "0");
     QVERIFY(fee->isEnabled());
     QVERIFY(!entry->validate());
+    QVERIFY(!model.changePassphrase(SecureString("wrong-passphrase"),
+                                    SecureString("pq-shielded-receive-bad")));
+    QVERIFY(!wallet.IsLocked());
+    QVERIFY(model.changePassphrase(SecureString("pq-shielded-receive-passphrase"),
+                                   SecureString("pq-shielded-receive-new")));
+    QVERIFY(wallet.IsLocked());
+    QVERIFY(!wallet.Unlock(SecureString("pq-shielded-receive-passphrase")));
+    QVERIFY(wallet.Unlock(SecureString("pq-shielded-receive-new")));
     QSettings().remove(PQWalletUI::backupSettingsKey(&model));
 #endif
+}
+
+void PQWidgetTests::shieldedPreflightRejectsDustAndRollsBackKeys()
+{
+#ifndef ENABLE_PQ_SHIELDED_EXPERIMENT
+    QSKIP("Experimental regtest wallet only");
+#else
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto oldDataDir = gArgs.GetArg("-datadir", "");
+    const auto oldNetwork = Params().NetworkIDString();
+    const auto oldBackups = gArgs.GetArg("-createwalletbackups", 10);
+    struct RestoreEnvironment {
+        std::string datadir, network;
+        int64_t backups;
+        ~RestoreEnvironment()
+        {
+            gArgs.ForceSetArg("-datadir", datadir);
+            gArgs.ForceSetArg("-createwalletbackups", std::to_string(backups));
+            ClearDatadirCache();
+            SelectParams(network);
+            ECC_Stop();
+        }
+    } restore{oldDataDir, oldNetwork, oldBackups};
+    ECC_Start();
+    InitSignatureCache();
+    ECCVerifyHandle verify;
+    SelectParams(CBaseChainParams::REGTEST);
+    gArgs.ForceSetArg("-datadir", directory.path().toStdString());
+    gArgs.ForceSetArg("-createwalletbackups", "0");
+    ClearDatadirCache();
+
+    struct DiskWallet : CWallet {
+        using CWallet::CWallet;
+        ~DiskWallet() { GetDBHandle().Flush(true); }
+    } wallet("pq-shielded-preflight",
+        WalletDatabase::Create(fs::path(directory.path().toStdString()) / "wallet"));
+    bool firstRun;
+    QCOMPARE(wallet.LoadWallet(firstRun), DB_LOAD_OK);
+    QVERIFY(wallet.EncryptWallet(SecureString("preflight-pass")));
+    QVERIFY(wallet.Unlock(SecureString("preflight-pass")));
+    std::string address;
+    QVERIFY(wallet.GeneratePQAddress(address));
+    pq::KeyID id;
+    QVERIFY(pq::DecodeAddress(address, "regtest", id));
+
+    CCoinsView view;
+    CBlockIndex genesis(Params().GenesisBlock()), tip(Params().GenesisBlock());
+    const auto genesisHash = Params().GetConsensus().hashGenesisBlock;
+    const auto tipHash = uint256S("1234");
+    genesis.phashBlock = const_cast<uint256*>(&genesisHash);
+    tip.phashBlock = &tipHash;
+    tip.pprev = &genesis;
+    tip.nHeight = 1;
+    tip.nTime = QDateTime::currentSecsSinceEpoch();
+    struct ClearChain {
+        CBlockIndex* oldBestHeader;
+        ~ClearChain()
+        {
+            LOCK(cs_main);
+            mempool.clear();
+            chainActive.SetTip(nullptr);
+            mapBlockIndex.clear();
+            pindexBestHeader = oldBestHeader;
+            pcoinsTip.reset();
+        }
+    } clearChain{pindexBestHeader};
+    CMutableTransaction incoming;
+    incoming.nVersion = 3;
+    incoming.nType = CTransaction::PQ;
+    incoming.sapData = nullopt;
+    incoming.vin.emplace_back(uint256S("5678"), 0);
+    incoming.vout.emplace_back(2 * COIN, pq::GetScript(id));
+    const auto funding = MakeTransactionRef(incoming);
+    const COutPoint coin(funding->GetHash(), 0);
+    {
+        LOCK2(cs_main, wallet.cs_wallet);
+        mapBlockIndex.emplace(genesisHash, &genesis);
+        mapBlockIndex.emplace(tipHash, &tip);
+        chainActive.SetTip(&tip);
+        pindexBestHeader = &tip;
+        pcoinsTip = std::make_unique<CCoinsViewCache>(&view);
+        pcoinsTip->SetBestBlock(tipHash);
+        wallet.SetLastBlockProcessed(&tip);
+        QVERIFY(wallet.AddToWalletIfInvolvingMe(funding,
+            {CWalletTx::Status::CONFIRMED, 1, tipHash, 0}, true));
+        pcoinsTip->AddCoin(coin, Coin(funding->vout[0], 1, false, false), false);
+    }
+
+    const CAmount feeFloor = gArgs.IsArgSet("-minrelaytxfee")
+        ? ::minRelayTxFee.GetFee(pqshielded::MAX_TX_SIZE)
+        : CFeeRate(1000).GetFee(pqshielded::MAX_TX_SIZE);
+    QVERIFY(feeFloor > 1);
+    const CAmount fee = std::max<CAmount>(feeFloor, CENT);
+    pqshwallet::Recipient receiver{};
+    std::string receiverReason;
+    QVERIFY2(wallet.GeneratePQShieldedReceiver(receiver, receiverReason), receiverReason.c_str());
+    const auto shieldedAddress = pqshwallet::EncodeAddress(receiver);
+    const CAmount dust = GetDustThreshold(CTxOut(0, pq::GetScript(id)), dustRelayFee);
+    QVERIFY(dust > 2);
+    const auto addressesBefore = wallet.GetPQAddresses();
+    uint256 job;
+    std::string reason;
+    QVERIFY(!PreparePrivatePayment(wallet, true, address, COIN, feeFloor - 1, job, reason,
+                                   [] { return true; }));
+    QVERIFY(reason.find("minimum relay fee") != std::string::npos);
+    QVERIFY(wallet.GetPQAddresses() == addressesBefore);
+
+    // Withdrawals from shielded funds reject dust before touching change keys.
+    reason.clear();
+    QVERIFY(!PreparePrivatePayment(wallet, false, address, 1, fee, job, reason,
+                                   [] { return true; }));
+    QVERIFY2(reason.find("dust threshold") != std::string::npos, reason.c_str());
+    QVERIFY(wallet.GetPQAddresses() == addressesBefore);
+
+    // Transparent deposits reject dust change before generating a change key.
+    reason.clear();
+    const CAmount dustChangeAmount = 2 * COIN - fee - dust / 2;
+    QVERIFY(!PreparePrivatePayment(wallet, true, shieldedAddress, dustChangeAmount, fee, job, reason,
+                                   [] { return true; }));
+    QVERIFY2(reason.find("Change is below the dust threshold") != std::string::npos,
+             reason.c_str());
+    QVERIFY(wallet.GetPQAddresses() == addressesBefore);
+
+    // A failed backup rolls back the fresh transparent change key.
+    reason.clear();
+    QVERIFY(!PreparePrivatePayment(wallet, true, shieldedAddress, COIN, fee, job, reason,
+                                   [] { return false; }));
+    QVERIFY2(reason.find("backup") != std::string::npos, reason.c_str());
+    QVERIFY(wallet.GetPQAddresses() == addressesBefore);
+    QVERIFY(!WITH_LOCK(wallet.cs_wallet, return wallet.IsSpent(coin)));
+#endif
+}
+
+void PQWidgetTests::restoreProgressDialogBlocksCloseWhileRunning()
+{
+    RunningProgressDialog dialog(QStringLiteral("Recovering keys and scanning history…"),
+                                 QString(), 0, 0);
+    dialog.setCancelButton(nullptr);
+    dialog.show();
+    QCoreApplication::processEvents();
+    QVERIFY(dialog.isVisible());
+    QCloseEvent blocked;
+    QApplication::sendEvent(&dialog, &blocked);
+    QVERIFY(!blocked.isAccepted());
+    QVERIFY(dialog.isVisible());
+    dialog.reject();
+    QVERIFY(dialog.isVisible());
+    dialog.setRunning(false);
+    QCloseEvent allowed;
+    QApplication::sendEvent(&dialog, &allowed);
+    QVERIFY(allowed.isAccepted());
 }
 
 void PQWidgetTests::standardReceiveUsesPQAddressAndBackup()
@@ -1314,8 +1577,8 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         subtractFee->setChecked(false);
         QVERIFY(entry->validate());
         QVERIFY(send.findChild<QWidget*>("pushButtonAddRecipient")->isHidden());
-        QVERIFY(!send.findChild<QWidget*>("pushLeft")->isHidden());
-        QVERIFY(!send.findChild<QWidget*>("pushRight")->isHidden());
+        QVERIFY(send.findChild<QWidget*>("pushLeft")->isHidden());
+        QVERIFY(send.findChild<QWidget*>("pushRight")->isHidden());
 
         SendCoinsRecipient recipient;
         recipient.address = externalAddress;
@@ -1363,6 +1626,25 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
             QVERIFY(control.grab().save(previewDirectory + "/coin-control.png"));
             control.hide();
         }
+        control.clearPayAmounts();
+        control.addPayAmount(7 * COIN, false);
+        const auto insufficientTotals = control.getTotals();
+        QVERIFY(insufficientTotals.fInsufficient);
+        QCOMPARE(insufficientTotals.nChange, CAmount(0));
+        CCoinControl manySelection;
+        for (int i = 0; i < 17; ++i) {
+            const auto hash = uint256S(QStringLiteral("%1").arg(i + 1, 64, 16, QChar('0')).toStdString());
+            manySelection.Select(COutPoint(hash, 0), COIN);
+        }
+        CoinControlDialog manyControl(&window);
+        manyControl.setModel(&model);
+        *manyControl.coinControl = manySelection;
+        manyControl.addPayAmount(COIN, false);
+        const auto manyTotals = manyControl.getTotals();
+        QCOMPARE(manyTotals.nQuantity, 17U);
+        QVERIFY(manyTotals.nBytes > 17 * pq::AUTH_SIZE);
+        QVERIFY(!manyTotals.fInsufficient);
+        QVERIFY(manyTotals.nChange > 0);
         WalletModelTransaction customChange({recipient});
         QCOMPARE(model.prepareTransaction(&customChange, &selection).status, WalletModel::OK);
         QCOMPARE(wallet.GetPQAddresses().size(), size_t(1));
@@ -1526,4 +1808,13 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         mldsa44::Key key;
         QVERIFY(restored.GetPQKey(address, key));
     }
+}
+
+void PQWidgetTests::faqWithoutModels()
+{
+    SettingsFaqWidget faq(nullptr, nullptr);
+    const auto intro = faq.findChild<QLabel*>("labelContent_Intro");
+    QVERIFY(intro);
+    QVERIFY(intro->text().contains("777,777,777"));
+    QVERIFY(intro->text().contains("ML-DSA-44"));
 }

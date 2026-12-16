@@ -9,10 +9,14 @@
 #include "budget/budgetmanager.h"
 #include "evo/governancevoteindex.h"
 #include "evo/governancevotetx.h"
+#include "evo/evodb.h"
 #include "pqaddress.h"
 #include "pqtransaction.h"
+#include "rpc/server.h"
+#include "validation.h"
 
 #include <boost/test/unit_test.hpp>
+#include <univalue.h>
 
 namespace {
 struct TestPQKey
@@ -39,6 +43,7 @@ uint256 AddTestProposal(int currentHeight, const std::string& name)
     CBudgetProposal proposal(name, "https://example.test/pq", 1,
                              pq::GetScript(recipient.id), 100 * COIN, start, GetRandHash());
     BOOST_REQUIRE(g_budgetman.AddPQProposal(proposal, currentHeight, GetTime()));
+    evoDb->Write(std::make_pair(EVODB_GOV_PROPOSAL, proposal.GetHash()), proposal);
     return proposal.GetHash();
 }
 
@@ -162,11 +167,16 @@ BOOST_AUTO_TEST_CASE(gov_voteindex_connect_disconnect_roundtrip)
     BOOST_CHECK_EQUAL(coinNays, 0);
     int64_t managerCoinYeas = 0;
     int64_t managerCoinNays = 0;
+    // The RPC getter is database-backed even before the tip notification.
+    BOOST_CHECK(g_budgetman.GetCoinVoteTotals(proposalHash, managerCoinYeas, managerCoinNays));
+    BOOST_CHECK_EQUAL(managerCoinYeas, amount / COIN);
+    governanceVoteIndex->SyncCommittedBlock(castBlock);
     BOOST_CHECK(g_budgetman.GetCoinVoteTotals(proposalHash, managerCoinYeas, managerCoinNays));
     BOOST_CHECK_EQUAL(managerCoinYeas, amount / COIN);
     BOOST_CHECK_EQUAL(managerCoinNays, 0);
 
     BOOST_CHECK(governanceVoteIndex->UndoBlock(castBlock, &castIndex));
+    governanceVoteIndex->SyncCommittedBlock(castBlock);
     BOOST_CHECK(!governanceVoteIndex->IsLockUsedForProposal(lockRef, proposalHash));
     BOOST_CHECK(!governanceVoteIndex->GetProposalTally(proposalHash, coinYeas, coinNays));
     BOOST_CHECK_EQUAL(coinYeas, 0);
@@ -178,6 +188,40 @@ BOOST_AUTO_TEST_CASE(gov_voteindex_connect_disconnect_roundtrip)
     BOOST_CHECK(governanceVoteIndex->UndoBlock(lockBlock, &lockIndex));
     BOOST_CHECK(!governanceVoteIndex->GetLockRecord(lockRef, lockRecord));
     BOOST_CHECK(g_budgetman.RemovePQProposal(proposalHash));
+}
+
+BOOST_AUTO_TEST_CASE(hardened_payout_requires_establishment_and_quorum)
+{
+    const int height = Params().PQHardeningHeight();
+    const int cycle = Params().GetConsensus().nBudgetCycleBlocks;
+    const int start = (height / cycle + 2) * cycle;
+    const TestPQKey owner;
+    const auto hash = AddTestProposal(height, "established");
+    const auto indexedHeight = std::make_pair(EVODB_GOV_HEIGHT, hash);
+    evoDb->Write(indexedHeight, uint32_t(start - cycle / 2));
+    const auto vote = [&](int64_t coins, int when) {
+        const auto lock = MakeTransactionRef(BuildGovVoteLockTx(hash, owner, coins * COIN, start + cycle + 1));
+        CBlock block;
+        block.vtx = {lock, MakeTransactionRef(BuildGovVoteCastTx(hash, {COutPoint(lock->GetHash(), 0)}, owner))};
+        CBlockIndex index;
+        index.nHeight = when;
+        CValidationState state;
+        return governanceVoteIndex->ProcessBlock(block, &index, state, false);
+    };
+    CScript payee;
+    CAmount amount;
+    uint256 winner;
+    BOOST_REQUIRE(vote(1, start - 9));
+    BOOST_CHECK(!g_budgetman.GetPQPayment(start, payee, amount, winner));
+    BOOST_REQUIRE(vote(Params().GovernanceMinQuorumCoins() - 1, start - 7));
+    BOOST_CHECK(!vote(1, start - 6));
+    // The payout must not depend on the presence of the GUI proposal cache.
+    BOOST_REQUIRE(g_budgetman.RemovePQProposal(hash));
+    BOOST_REQUIRE(g_budgetman.GetPQPayment(start, payee, amount, winner));
+    BOOST_CHECK_EQUAL(winner, hash);
+    BOOST_CHECK_EQUAL(amount, 100 * COIN);
+    evoDb->Write(indexedHeight, uint32_t(start - cycle / 2 + 1));
+    BOOST_CHECK(!g_budgetman.GetPQPayment(start, payee, amount, winner));
 }
 
 BOOST_AUTO_TEST_CASE(gov_voteindex_rejects_expired_lock_on_cast)
@@ -238,4 +282,30 @@ BOOST_AUTO_TEST_CASE(gov_voteindex_rejects_inconsistent_lock_scope_record)
     BOOST_CHECK(g_budgetman.RemovePQProposal(proposalHash));
 }
 
+BOOST_AUTO_TEST_SUITE_END()
+
+namespace {
+struct MainnetGovernanceSetup : TestingSetup {
+    MainnetGovernanceSetup() : TestingSetup(CBaseChainParams::MAIN) {}
+};
+}
+
+BOOST_FIXTURE_TEST_SUITE(getgovvotestatus_tests, MainnetGovernanceSetup)
+BOOST_AUTO_TEST_CASE(hardened_voting_closes_before_freeze_window)
+{
+    const int cycle = Params().GetConsensus().nBudgetCycleBlocks;
+    const int start = (WITH_LOCK(cs_main, return chainActive.Height()) / cycle + 2) * cycle;
+    const TestPQKey recipient;
+    CBudgetProposal proposal("hardened", "https://example.test/hardened", 1,
+                             pq::GetScript(recipient.id), 100 * COIN, start, GetRandHash());
+    BOOST_REQUIRE(g_budgetman.AddPQProposal(proposal, 0, GetTime()));
+    JSONRPCRequest request;
+    request.strMethod = "getgovvotestatus";
+    request.params = UniValue(UniValue::VARR);
+    request.params.push_back(proposal.GetHash().GetHex());
+    request.fHelp = false;
+    const UniValue response = tableRPC.execute(request);
+    BOOST_CHECK_EQUAL(find_value(response, "voting_closes").get_int(), start - 7);
+    BOOST_REQUIRE(g_budgetman.RemovePQProposal(proposal.GetHash()));
+}
 BOOST_AUTO_TEST_SUITE_END()

@@ -376,6 +376,10 @@ class PivxTestFramework():
 
         def check_bytesrecv(peer, msg_type, min_bytes_recv):
             assert peer is not None, "Error: peer disconnected"
+            # Encrypted frames hide their inner command from wire counters.
+            # pq_encrypted is true only after successful VERSION/VERACK.
+            if peer.get("pq_encrypted") and msg_type == "pong":
+                return True
             return peer['bytesrecv_per_msg'].pop(msg_type, 0) >= min_bytes_recv
 
         # Poll until version handshake (fSuccessfullyConnected) is complete to

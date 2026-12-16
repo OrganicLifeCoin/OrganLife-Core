@@ -38,6 +38,8 @@ class FinalityTransaction(CTransaction):
 
 class PQFinalitySmokeTest(PivxTestFramework):
     def add_options(self, parser):
+        parser.add_option("--encrypted", action="store_true", default=False)
+        parser.add_option("--catch-up", action="store_true", default=False)
         parser.add_option("--automatic-bootstrap", action="store_true", default=False)
         parser.add_option("--round-recovery", action="store_true", default=False)
         parser.add_option("--reindex", action="store_true", default=False)
@@ -64,6 +66,12 @@ class PQFinalitySmokeTest(PivxTestFramework):
 
     def setup_chain(self):
         # Options are parsed after set_test_params, before chain/node setup.
+        if self.options.encrypted:
+            for args in self.extra_args:
+                args.append("-pqtransport=1")
+        if self.options.catch_up:
+            for args in self.extra_args:
+                args += ["-nuparams=PoS:350", "-nuparams=PoS_v2:350"]
         if self.options.automatic_bootstrap:
             for args in self.extra_args:
                 args += ["-pqautobootstrap=1", "-nuparams=pq_service:120"]
@@ -108,7 +116,7 @@ class PQFinalitySmokeTest(PivxTestFramework):
         def address(label):
             return controller.getnewpqaddress(str(root / (label + ".dat")))["address"]
         self.miner = address("miner")
-        controller.generatetoaddress(110, self.miner)
+        controller.generatetoaddress(290 if self.options.catch_up else 110, self.miner)
         credentials = root / "credentials"
         make_private_directory(credentials)
         registrations, keys = [], []
@@ -155,9 +163,33 @@ class PQFinalitySmokeTest(PivxTestFramework):
         self.mesh()
         for node in self.nodes:
             wait_until(lambda: node.getpqfinalityinfo()["validated"], timeout=30)
+            if self.options.encrypted:
+                peers = node.getpeerinfo()
+                assert peers and all(p["pq_encrypted"] for p in peers)
             # An automatic candidate is not final until a certificate exists.
             assert_equal(node.getpqfinalityinfo()["anchor_height"], 0 if self.options.automatic_bootstrap else initial)
 
+        if self.options.catch_up:
+            self.stop_node(3)
+            self.stop_node(4)
+            self.online = [0, 1, 2]
+            for _ in range(10):
+                self.mine()
+            assert_equal(controller.getpqfinalityinfo()["anchor_height"], initial)
+            self.start_node(3, self.extra_args[3] + ["-mocktime=%d" % self.mocktime])
+            for i in self.online:
+                self.connect_nodes(i, 3)
+            self.online.append(3)
+            self.sync_blocks(self.nodes[:4])
+            def finalized(height):
+                return all(self.nodes[i].getpqfinalityinfo()["anchor_height"] >= height for i in self.online)
+            wait_until(lambda: finalized(initial + 8), timeout=180)
+            for delta in [11, 12, 13, 14]:
+                self.mine()
+                wait_until(lambda: finalized(initial + delta), timeout=120)
+            assert_equal(controller.getpqfinalityinfo()["anchor_height"], controller.getblockcount())
+            assert controller.verifychain(20)
+            return
         if self.options.round_recovery:
             self.round_recovery(initial)
             return
@@ -606,7 +638,7 @@ class PQFinalitySmokeTest(PivxTestFramework):
         assert_equal(operator.getpqfinalityinfo()["anchor_height"], finalized)
         self.log.info("Abrupt voting-node restart retained the unpublished finalized block")
 
-        # Existing coin-DB fault injection exits during the first partial batch.
+        # Fault injection exits after the atomic coin batch and before EvoDB publication.
         # The anchor must not advance ahead of this failed prerequisite flush.
         self.restart_node(4, args + ["-dbcrashratio=1", "-dbbatchsize=1"])
         def anchor_logs():
@@ -622,14 +654,13 @@ class PQFinalitySmokeTest(PivxTestFramework):
                 pass
             observer.wait_until_stopped()
         assert_equal(anchor_logs(), before) # The failed flush must precede any new anchor record.
-        observer.assert_start_raises_init_error(args, "Inconsistent block databases.*-reindex", ErrorMatch.PARTIAL_REGEX)
-        self.start_node(4, args + ["-reindex"])
+        self.start_node(4, args)
         assert_equal(observer.getblockcount(), initial + 3)
         assert_equal(observer.getpqfinalityinfo()["anchor_height"], initial + 2)
         assert observer.verifychain(4)
         self.restart_node(4, args)
         assert_equal(observer.getpqfinalityinfo()["anchor_height"], initial + 2)
-        self.log.info("Interrupted coin flush refused ordinary startup; explicit reindex preserved finality")
+        self.log.info("Interrupted coin flush recovered without reindex and preserved finality")
 
     def committee_transitions(self, initial, bootstrap, root, credentials, registrations, address):
         """Real 4→5→4→5 handoffs; key rotation and removal preserve PoS."""

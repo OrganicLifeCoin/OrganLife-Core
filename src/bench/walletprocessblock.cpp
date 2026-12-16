@@ -101,7 +101,6 @@ EvoNotificationInterface* pEvoNotificationInterface;
 
 static void initBasics()
 {
-    initZKSNARKS();
     CScheduler::Function serviceLoop = std::bind(&CScheduler::serviceQueue, &scheduler);
     threadGroup.create_thread(std::bind(&TraceThread<CScheduler::Function>, "scheduler", serviceLoop));
     GetMainSignals().RegisterBackgroundSignalScheduler(scheduler);

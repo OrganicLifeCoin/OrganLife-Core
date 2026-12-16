@@ -2,14 +2,23 @@
 // Distributed under the MIT software license, see the accompanying file COPYING.
 #include <test/test_organiclife.h>
 #include <pqtransaction.h>
+#include <pubkey.h>
 #include <pqservice.h>
+#include <pow.h>
 #include <chainparams.h>
 #include <coins.h>
 #include <blockassembler.h>
 #include <validation.h>
+#include <evo/evodb.h>
+#include <evo/governancevoteindex.h>
+#include <evo/governancevotetx.h>
 #include <evo/specialtx_validation.h>
+#include <budget/budgetproposal.h>
 #include <llmq/quorums_blockprocessor.h>
 #include <consensus/tx_verify.h>
+#include <consensus/merkle.h>
+#include <merkleblock.h>
+#include <bloom.h>
 #include <consensus/upgrades.h>
 #include <crypto/sha256.h>
 #include <policy/policy.h>
@@ -113,6 +122,33 @@ BOOST_AUTO_TEST_CASE(mainnet_signature_contexts_are_separate)
     BOOST_CHECK(std::string(block.begin(), block.end()) != std::string(governance.begin(), governance.end()));
 }
 
+BOOST_AUTO_TEST_CASE(legacy_ecdsa_vector_is_valid_low_s)
+{
+    const std::vector<unsigned char> publicBytes =
+        ParseHex("021dc24744f6a2a927d53a07d95ab96b5de876cb6f290d53c3de416dbff61c0c62");
+    const CPubKey pubkey(publicBytes);
+    BOOST_REQUIRE(pubkey.IsValid());
+    const CKeyID id = pubkey.GetID();
+    const CScript scriptPubKey = CScript() << OP_DUP << OP_HASH160
+        << std::vector<unsigned char>(id.begin(), id.end())
+        << OP_EQUALVERIFY << OP_CHECKSIG;
+    CMutableTransaction mtx;
+    mtx.nVersion = CTransaction::LEGACY;
+    mtx.nType = CTransaction::NORMAL;
+    mtx.sapData = nullopt;
+    mtx.vin.emplace_back(COutPoint(uint256S("01"), 0));
+    mtx.vout.emplace_back(COIN, scriptPubKey);
+    const CTransaction spending(mtx);
+    std::vector<unsigned char> sigWithHash = ParseHex(
+        "30450221008e8dd2675b0995f44111ae1dcf80f23c099910625117b52c52e5121a5232f6a6"
+        "022045a18e69f59cc8def500ae524ff1efc3c30b03ebd784570dc3f535941300649e01");
+    const std::vector<unsigned char> der(sigWithHash.begin(), sigWithHash.end() - 1);
+    const uint256 digest = SignatureHash(scriptPubKey, spending, 0, SIGHASH_ALL, COIN, SIGVERSION_BASE);
+    ECCVerifyHandle verify;
+    BOOST_CHECK(CPubKey::CheckLowS(der));
+    BOOST_CHECK(pubkey.Verify(digest, der));
+}
+
 BOOST_AUTO_TEST_CASE(output_and_payload_formats)
 {
     pq::KeyID id{}; id.fill(0x42);
@@ -144,7 +180,7 @@ BOOST_AUTO_TEST_CASE(output_and_payload_formats)
         BOOST_CHECK(read.authorizations.empty());
         for (int mutation=0; mutation<5; ++mutation) {
             auto bad = bytes;
-            if (mutation==0) bad[0]=2;
+            if (mutation==0) bad[0]=3;
             if (mutation==1) bad[1]=3;
             if (mutation==2) bad[2]=3;
             if (mutation==3) bad.pop_back();
@@ -410,6 +446,82 @@ BOOST_AUTO_TEST_CASE(testnet_signature_has_independent_context_and_genesis)
     }
 }
 
+BOOST_AUTO_TEST_CASE(transfer_v2_witness_commitment_and_activation)
+{
+    mldsa44::Key key;
+    BOOST_REQUIRE(key.Generate());
+    const auto id = *pq::GetID(key.GetPublicKey(), "regtest");
+    pq::Payload payload;
+    payload.version = 2;
+    payload.authorizations.resize(pq::MAX_INPUTS);
+    for (auto& auth : payload.authorizations) auth.public_key = key.GetPublicKey();
+    auto tx = Transfer(id, payload);
+    while (tx.vin.size() < pq::MAX_INPUTS)
+        tx.vin.emplace_back(COutPoint(uint256S("02"), tx.vin.size()));
+    const std::vector<CTxOut> prev(tx.vin.size(), CTxOut(50, pq::GetScript(id)));
+    tx.vout.resize(pq::MAX_OUTPUTS, CTxOut(5, pq::GetScript(id)));
+    const auto idBefore = tx.GetHash();
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        const auto msg = pq::SignatureMessage(tx, prev, payload, Params().GetConsensus().hashGenesisBlock, i);
+        std::vector<unsigned char> sig;
+        BOOST_REQUIRE(key.Sign(msg, *pq::SignatureContext("regtest"), sig));
+        std::copy(sig.begin(), sig.end(), payload.authorizations[i].signature.begin());
+    }
+    tx.extraPayload = pq::EncodePayload(payload);
+    const CTransaction signedTx(tx);
+    std::string reason;
+    BOOST_CHECK(!pq::CheckContext(signedTx, Params(), Params().PQHardeningHeight()-1, reason));
+    BOOST_REQUIRE(pq::CheckContext(signedTx, Params(), Params().PQHardeningHeight(), reason));
+    BOOST_REQUIRE(pq::VerifyInputs(signedTx, prev, Params(), reason));
+    std::vector<std::function<bool()>> checks;
+    BOOST_REQUIRE(pq::PrepareInputChecks(signedTx, prev, Params(), reason, checks));
+    BOOST_REQUIRE_EQUAL(checks.size(), prev.size());
+    std::vector<CScriptCheck> queued;
+    for (auto& check : checks) queued.emplace_back(std::move(check));
+    BOOST_CHECK(signedTx.GetHash() == idBefore);
+    CBlock block;
+    block.vtx = {MakeTransactionRef(tx)};
+    const auto root = BlockMerkleRoot(block);
+    BOOST_CHECK(root == signedTx.GetWitnessHash());
+    CBloomFilter filter(3, 0.001, 0, BLOOM_UPDATE_ALL);
+    filter.insert(idBefore);
+    CMerkleBlock filtered(block, filter);
+    std::vector<uint256> leaves;
+    BOOST_CHECK(filtered.txn.ExtractMatches(leaves) == root);
+    BOOST_REQUIRE_EQUAL(leaves.size(), 1U);
+    BOOST_REQUIRE_EQUAL(filtered.vMatchedTxn.size(), 1U);
+    BOOST_CHECK_EQUAL(filtered.vMatchedTxn.front().first, 0U);
+    BOOST_CHECK(filtered.vMatchedTxn.front().second == leaves.front());
+    BOOST_CHECK(leaves.front() != idBefore);
+    // Re-sign one input with fresh signing randomness and verify both witnesses.
+    std::vector<unsigned char> replacement;
+    const auto msg = pq::SignatureMessage(tx, prev, payload, Params().GetConsensus().hashGenesisBlock, 0);
+    BOOST_REQUIRE(key.Sign(msg, *pq::SignatureContext("regtest"), replacement));
+    std::copy(replacement.begin(), replacement.end(), payload.authorizations[0].signature.begin());
+    tx.extraPayload = pq::EncodePayload(payload);
+    BOOST_REQUIRE(pq::VerifyInputs(tx, prev, Params(), reason));
+    BOOST_CHECK(tx.GetHash() == idBefore);
+    BOOST_CHECK(CTransaction(tx).GetWitnessHash() != root);
+    auto excessive = tx;
+    excessive.vout.emplace_back(5, pq::GetScript(id));
+    BOOST_CHECK(!pq::CheckStructure(excessive, Params(), reason));
+    BOOST_CHECK(pq::SignatureMessage(excessive, prev, payload, Params().GetConsensus().hashGenesisBlock, 0).empty());
+    tx.extraPayload->back() ^= 1;
+    block.vtx = {MakeTransactionRef(tx)};
+    BOOST_CHECK(tx.GetHash() == idBefore);
+    BOOST_CHECK(root != BlockMerkleRoot(block));
+    BOOST_CHECK(!pq::VerifyInputs(tx, prev, Params(), reason));
+    for (auto& check : queued) BOOST_CHECK(check());
+    BOOST_REQUIRE(pq::PrepareInputChecks(tx, prev, Params(), reason, checks));
+    CScriptCheck invalid(std::move(checks.back())), swapped;
+    invalid.swap(swapped);
+    BOOST_CHECK(!swapped());
+    tx.vout[0].nValue++;
+    BOOST_CHECK(tx.GetHash() != idBefore);
+    payload.authorizations.emplace_back();
+    BOOST_CHECK(pq::EncodePayload(payload).empty());
+}
+
 BOOST_AUTO_TEST_CASE(two_input_signatures_commit_to_order_and_position)
 {
     mldsa44::Key a,b; BOOST_REQUIRE(a.Generate()); BOOST_REQUIRE(b.Generate());
@@ -569,6 +681,23 @@ BOOST_AUTO_TEST_CASE(service_coinbase_envelope_is_bounded_and_coinbase_only)
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(pqtestnet_validation_tests, TestnetSetup)
+BOOST_AUTO_TEST_CASE(testnet_historical_pos_transition_is_unchanged)
+{
+    const auto& consensus = Params().GetConsensus();
+    CBlockIndex previous, parent;
+    parent.pprev = &previous;
+    parent.nTime = 100000;
+    previous.nTime = parent.nTime - consensus.nTargetSpacing;
+    auto powTarget = UintToArith256(consensus.posLimitV2);
+    powTarget >>= 12;
+    parent.nBits = powTarget.GetCompact();
+    const auto first = consensus.vUpgrades[Consensus::UPGRADE_POS].nActivationHeight;
+    BOOST_REQUIRE(first < Params().PQHardeningHeight());
+    for (int height : {first, Params().PQHardeningHeight()}) {
+        parent.nHeight = height - 1;
+        BOOST_CHECK(GetNextWorkRequired(&parent, nullptr) != UintToArith256(consensus.posLimitV2).GetCompact());
+    }
+}
 
 BOOST_AUTO_TEST_CASE(shared_inputs_bind_testnet_context_and_genesis)
 {
@@ -658,6 +787,48 @@ BOOST_AUTO_TEST_CASE(pq_rewards_become_spendable_at_activation)
                     (stake ? "bad-pq-only-stake" : "bad-pq-only-transaction"));
             }
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(governance_lock_spend_height_handles_large_unlock_heights)
+{
+    const int height = 20;
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQ, height);
+    mldsa44::Key key; BOOST_REQUIRE(key.Generate());
+    const auto id = *pq::GetID(key.GetPublicKey(), "test");
+    pq::Payload payload; payload.mode = pq::TRANSFER; payload.authorizations.resize(1);
+    payload.authorizations[0].public_key = key.GetPublicKey();
+    auto tx = Transfer(id, payload);
+    const std::vector<CTxOut> prev{CTxOut(100, pq::GetScript(id))};
+    std::vector<unsigned char> signature;
+    BOOST_REQUIRE(key.Sign(pq::SignatureMessage(tx, prev, payload, Params().GetConsensus().hashGenesisBlock, 0),
+                          *pq::SignatureContext("test"), signature));
+    std::copy(signature.begin(), signature.end(), payload.authorizations[0].signature.begin());
+    tx.extraPayload = pq::EncodePayload(payload);
+    const CTransaction transfer(tx);
+    LOCK(cs_main);
+    CCoinsViewCache view(pcoinsTip.get());
+    PQViewHeight previous(view, height);
+    view.AddCoin(tx.vin[0].prevout, Coin(prev[0], 19, false, false), false);
+    CGovVoteLockRecord lock;
+    lock.proposalHash = GetRandHash();
+    lock.lockAmount = COIN;
+    lock.ownerKeyId = id;
+    lock.unlockHeight = 0x80000000U;
+    lock.createdHeight = 1;
+    const auto lockKey = std::make_pair(EVODB_GOV_LOCK, tx.vin[0].prevout);
+    evoDb->Write(lockKey, lock);
+    {
+        CValidationState state;
+        PrecomputedTransactionData data(transfer);
+        BOOST_CHECK(!CheckInputs(transfer, state, view, false, MANDATORY_SCRIPT_VERIFY_FLAGS, true, data));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-govtx-lock-spend-early");
+    }
+    evoDb->Erase(lockKey);
+    {
+        CValidationState state;
+        PrecomputedTransactionData data(transfer);
+        BOOST_CHECK(CheckInputs(transfer, state, view, false, MANDATORY_SCRIPT_VERIFY_FLAGS, true, data));
     }
 }
 
@@ -859,6 +1030,101 @@ BOOST_AUTO_TEST_CASE(shared_input_checks_enforce_activation_without_scripts)
     BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-pq-not-active");
 }
 
+BOOST_AUTO_TEST_CASE(reorg_before_governance_lock_unlock_evicts_spend)
+{
+    mldsa44::Key key;
+    BOOST_REQUIRE(key.Generate());
+    const auto id = *pq::GetID(key.GetPublicKey(), "regtest");
+    pq::Payload payload;
+    payload.mode = pq::TRANSFER;
+    payload.authorizations.resize(1);
+    payload.authorizations[0].public_key = key.GetPublicKey();
+    auto mtx = Transfer(id, payload);
+    mtx.nLockTime = 0;
+    const CTransaction tx(mtx);
+    const COutPoint lockRef = tx.vin[0].prevout;
+    CGovVoteLockRecord record;
+    record.proposalHash = uint256S("01");
+    record.lockAmount = COIN;
+    record.ownerKeyId = id;
+    record.unlockHeight = 300;
+    record.createdHeight = 1;
+    LOCK(cs_main);
+    const auto lockKey = std::make_pair(EVODB_GOV_LOCK, lockRef);
+    evoDb->Write(lockKey, record);
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    BOOST_REQUIRE(pool.addUnchecked(tx.GetHash(), entry.FromTx(tx)));
+    pool.removeForReorg(pcoinsTip.get(), record.unlockHeight, 0);
+    BOOST_CHECK(pool.exists(tx.GetHash()));
+    pool.removeForReorg(pcoinsTip.get(), record.unlockHeight - 1, 0);
+    BOOST_CHECK(!pool.exists(tx.GetHash()));
+    evoDb->Erase(lockKey);
+}
+
+BOOST_AUTO_TEST_CASE(reorg_evicts_descendants_of_governance_lock)
+{
+    constexpr uint32_t testHeight = 300;
+    mldsa44::Key key;
+    BOOST_REQUIRE(key.Generate());
+    const auto id = *pq::GetID(key.GetPublicKey(), "regtest");
+    CBudgetProposal proposal("reorg-lock", "https://example.test/lock", 1,
+                             pq::GetScript(id), COIN, 1000, GetRandHash());
+    const uint256 proposalHash = proposal.GetHash();
+    const CAmount lockAmount = COIN;
+    const uint32_t unlockHeight = proposal.GetBlockEnd() + 100;
+    evoDb->Write(std::make_pair(EVODB_GOV_PROPOSAL, proposalHash), proposal);
+
+    CMutableTransaction parentM;
+    parentM.nVersion = 3;
+    parentM.nType = CTransaction::PQ;
+    parentM.sapData = nullopt;
+    parentM.vin.emplace_back(GetRandHash(), 0);
+    parentM.vout.emplace_back(lockAmount, pq::GetScript(id));
+    CGovVoteLockTx lockPayload;
+    lockPayload.proposalHash = proposalHash;
+    lockPayload.lockAmount = lockAmount;
+    lockPayload.unlockHeight = unlockHeight;
+    lockPayload.ownerKeyId = id;
+    pq::Payload lockEnvelope;
+    lockEnvelope.mode = pq::GOVERNANCE_LOCK;
+    lockEnvelope.data = EncodeGovernanceData(lockPayload);
+    lockEnvelope.authorizations.resize(1);
+    lockEnvelope.authorizations[0].public_key = key.GetPublicKey();
+    lockEnvelope.authorizations[0].signature.fill(1);
+    parentM.extraPayload = pq::EncodePayload(lockEnvelope);
+    const CTransaction parent(parentM);
+    std::string reason;
+    BOOST_REQUIRE_MESSAGE(pq::CheckStructure(parent, Params(), reason), reason);
+
+    CMutableTransaction childM;
+    childM.nVersion = 3;
+    childM.nType = CTransaction::PQ;
+    childM.sapData = nullopt;
+    childM.vin.emplace_back(COutPoint(parent.GetHash(), 0));
+    childM.vout.emplace_back(lockAmount - 1, pq::GetScript(id));
+    pq::Payload childPayload;
+    childPayload.mode = pq::TRANSFER;
+    childPayload.authorizations.resize(1);
+    childM.extraPayload = pq::EncodePayload(childPayload);
+    const CTransaction child(childM);
+
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    BOOST_REQUIRE(pool.addUnchecked(child.GetHash(), entry.FromTx(child)));
+    BOOST_REQUIRE(pool.addUnchecked(parent.GetHash(), entry.FromTx(parent)));
+    BOOST_CHECK_EQUAL(pool.GetEntry(parent.GetHash())->GetCountWithDescendants(), 1U);
+    pool.UpdateTransactionsFromBlock({parent.GetHash()});
+    BOOST_REQUIRE_EQUAL(pool.GetEntry(parent.GetHash())->GetCountWithDescendants(), 2U);
+
+    LOCK(cs_main);
+    pool.removeForReorg(pcoinsTip.get(), testHeight, 0);
+    BOOST_CHECK(pool.exists(parent.GetHash()));
+    BOOST_CHECK(!pool.exists(child.GetHash()));
+    BOOST_CHECK_EQUAL(pool.GetEntry(parent.GetHash())->GetCountWithDescendants(), 1U);
+    evoDb->Erase(std::make_pair(EVODB_GOV_PROPOSAL, proposalHash));
+}
+
 BOOST_AUTO_TEST_CASE(reorg_removes_pending_pq_and_descendants)
 {
     auto fund = Transfer(pq::KeyID{}, pq::Payload{});
@@ -889,7 +1155,8 @@ BOOST_AUTO_TEST_CASE(output_creation_requires_the_pq_envelope)
     tx.vin.emplace_back(COutPoint(uint256S("01"),2));
     tx.vout.emplace_back(100,pq::GetScript(pq::KeyID{}));
     CValidationState state;
-    BOOST_CHECK(CheckTransaction(tx,state,true));
+    BOOST_CHECK(!CheckTransaction(tx,state,true));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-pq-only-transaction");
     CValidationState ordinary_context;
     BOOST_CHECK(!ContextualCheckTransaction(MakeTransactionRef(tx),ordinary_context,Params(),1,false,false));
     BOOST_CHECK_EQUAL(ordinary_context.GetRejectReason(),"bad-pq-only-transaction");
@@ -928,12 +1195,13 @@ BOOST_AUTO_TEST_CASE(block_authorization_budget_boundary)
     block.vtx.push_back(MakeTransactionRef(ordinary));
     CValidationState mixed_over;
     BOOST_CHECK(!CheckBlock(block,mixed_over,false,false,false));
-    BOOST_CHECK_EQUAL(mixed_over.GetRejectReason(),"bad-blk-sigops");
+    BOOST_CHECK_EQUAL(mixed_over.GetRejectReason(),"bad-pq-only-transaction");
     block.vtx.pop_back();
     const auto last_pq=block.vtx.back();
     block.vtx.back()=MakeTransactionRef(ordinary);
     CValidationState mixed_below;
-    BOOST_CHECK(CheckBlock(block,mixed_below,false,false,false));
+    BOOST_CHECK(!CheckBlock(block,mixed_below,false,false,false));
+    BOOST_CHECK_EQUAL(mixed_below.GetRejectReason(), "bad-pq-only-transaction");
     block.vtx.back()=last_pq;
     auto extra=Transfer(pq::KeyID{},payload); extra.vin[0].prevout.n=100;
     block.vtx.push_back(MakeTransactionRef(extra));

@@ -28,8 +28,9 @@ class PQOperatorRecoveryTest(PivxTestFramework):
         snapshot = root / "operator-snapshot.dat"
         password = "public-operator-recovery-passphrase"
         assert_equal(node.listpqoperators(), [])
-        assert_raises_rpc_error(-1, "createpqoperator", node.createpqoperator)
-        assert_raises_rpc_error(-15, "Encrypt", node.createpqoperator, str(snapshot))
+        # Backup is optional. Reject too many arguments without creating a key.
+        assert_raises_rpc_error(-1, "createpqoperator", node.createpqoperator, "one", "two")
+        assert_equal(node.listpqoperators(), [])
         node.encryptwallet(password)
         assert_raises_rpc_error(-13, "walletpassphrase", node.createpqoperator, str(snapshot))
         node.walletpassphrase(password, 600)

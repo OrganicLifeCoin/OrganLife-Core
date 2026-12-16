@@ -1,0 +1,82 @@
+name: OrganicLife Core
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  pq:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      RAYON_NUM_THREADS: 2
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake autoconf automake libtool pkg-config bsdextrautils \
+            libboost-all-dev libgmp-dev libevent-dev libsodium-dev libdb++-dev libssl-dev libqrencode-dev \
+            qt6-base-dev qt6-tools-dev qt6-tools-dev-tools qt6-svg-dev qt6-charts-dev qt6-image-formats-plugins \
+            python3-zmq python3-setuptools
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
+      - name: Check portable ML-DSA and PQ node dependencies
+        run: |
+          cmake -S src/test/mldsa -B "$RUNNER_TEMP/mldsa"
+          cmake --build "$RUNNER_TEMP/mldsa" --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/mldsa" --output-on-failure
+          if grep -qw avx2 /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo && grep -qw popcnt /proc/cpuinfo; then
+            flags="-mavx2 -mbmi2 -mpopcnt"
+            cmake -S src/test/mldsa -B "$RUNNER_TEMP/mldsa-simd" -DOLC_MLDSA_SIMD=ON \
+              -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_ASM_FLAGS="$flags"
+            cmake --build "$RUNNER_TEMP/mldsa-simd" --parallel 2
+            ctest --test-dir "$RUNNER_TEMP/mldsa-simd" --output-on-failure
+          fi
+          cargo tree --locked -e normal --prefix none --manifest-path contrib/pq-shielded-prototype/Cargo.toml > "$RUNNER_TEMP/deps.txt"
+          if grep -E '^(bellman|bls12_381|jubjub|sapling-crypto|zcash_[a-z_]+) ' "$RUNNER_TEMP/deps.txt"; then
+            echo "Unexpected legacy proof dependency in the node"
+            exit 1
+          fi
+          cargo tree --locked -e normal --prefix none --manifest-path contrib/pq-shielded-prototype/node/Cargo.toml > "$RUNNER_TEMP/compat-deps.txt"
+          if grep -E '^(bellman|zcash_proofs) ' "$RUNNER_TEMP/compat-deps.txt"; then
+            echo "Unexpected legacy prover dependency in the compatibility build"
+            exit 1
+          fi
+      - name: Build and test journal fault injection
+        run: |
+          mkdir -p "$RUNNER_TEMP/boost"
+          ln -s /usr/include "$RUNNER_TEMP/boost/include"
+          ln -s "/usr/lib/$(gcc -dumpmachine)" "$RUNNER_TEMP/boost/lib"
+          PQ_DEPENDS="$RUNNER_TEMP/boost" bash contrib/devtools/test-pqjournal-native.sh
+      - name: Build node, wallets and parsers
+        run: |
+          ./autogen.sh
+          ./configure --disable-shared --without-libs --with-incompatible-bdb --with-gui=qt6 --enable-mining-rpc \
+            --enable-tests --enable-gui-tests --disable-bench --without-miniupnpc CXXFLAGS="-O1 -g0"
+          make -C src -j2 organiclifed organiclife-cli organiclife-tx qt/organiclife-qt \
+            test/test_organiclife qt/test/test_organiclife-qt test/pqjournal_io_tests test/pqdaemon_tests \
+            test/fuzz/pq_{payload,certificate,masternode,service,shielded,journal}
+      - name: Core, Qt and parser smoke tests
+        run: |
+          bash contrib/devtools/check-pq-daemon.sh src/organiclifed
+          src/test/pqdaemon_tests
+          nm -g src/organiclife-cli > "$RUNNER_TEMP/cli.sym"
+          if grep -Ei 'secp256k1|chiabls|librustzcash|sapling|groth16|bellman' "$RUNNER_TEMP/cli.sym"; then
+            echo "Unexpected legacy crypto symbol in CLI"
+            exit 1
+          fi
+          src/test/pqjournal_io_tests
+          src/test/test_organiclife
+          src/qt/test/test_organiclife-qt
+          for target in src/test/fuzz/pq_{payload,certificate,masternode,service,shielded,journal}; do
+            "$target" </dev/null
+            head -c 8192 /dev/urandom | "$target"
+          done
+      - name: PQ functional tests
+        run: |
+          cargo build --locked --release --manifest-path contrib/pq-shielded-prototype/Cargo.toml
+          cargo test --locked --release --manifest-path contrib/pq-shielded-prototype/Cargo.toml --lib grinding_nonce_is_mandatory_and_bound
+          cargo test --locked --release --manifest-path contrib/pq-shielded-prototype/Cargo.toml --lib fixed_profile_rejects_downgrades
+          python3 test/functional/test_runner.py -j2

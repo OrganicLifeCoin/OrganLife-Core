@@ -2,6 +2,7 @@
 # Copyright (c) 2026 The OrganicLife Coin developers
 # Distributed under the MIT software license, see the accompanying file COPYING.
 """Exercise real receiver keys and private proofs on disposable regtest nodes."""
+import os
 from decimal import Decimal
 from pathlib import Path
 from shutil import copyfile
@@ -47,6 +48,11 @@ class ShieldedWalletTest(PivxTestFramework):
         self.address = miner.getnewpqaddress()["address"]
         first = miner.generatetoaddress(200, self.address)[0]
         self.sync_all()
+        phrase = Path(miner.datadir) / "shielded-offline.words"
+        if os.name == "posix":
+            miner.encryptwallet("shielded-hd")
+            miner.walletpassphrase("shielded-hd", 1800)
+            miner.setuppqhd("create", str(phrase))
         alice = miner.walletshieldedexperiment
         bob = peer.walletshieldedexperiment
         coin = miner.getblock(first)["tx"][0]
@@ -66,9 +72,18 @@ class ShieldedWalletTest(PivxTestFramework):
         directory = Path(self.options.tmpdir) / "node1"
         backup = directory / "before-payment.bak"
         peer.backupwallet(str(backup))
+        peer.encryptwallet("view-test")
+        peer.walletpassphrase("view-test", 600)
+        assert bob("loadview")
+        peer.walletlock()
         received = self.pay(miner, notes=[deposited],
                             shielded=[dict(receiver=receiver, amount="0.98")])
         assert alice("notes")[0]["spent"]
+        lookup = dict(txid=received["txid"])
+        assert_equal(bob("incoming", lookup), [dict(index=0, amount=Decimal("0.98"))])
+        assert bob("clearview")
+        assert_equal(bob("incoming", lookup), [])
+        peer.walletpassphrase("view-test", 600)
         assert bob("notes")[0]["confirmed"]
         assert_equal(bob("notes")[0]["amount"], Decimal("0.98"))
         # Recover from a copy that has the receiver key but no payment record.
@@ -90,6 +105,16 @@ class ShieldedWalletTest(PivxTestFramework):
         assert_raises_rpc_error(-4, "not confirmed, owned and available", bob, "prepare",
                                 dict(funding=[], notes=[received], transparent=[dict(address=dest, amount="0.96")],
                                      shielded=[], fee="0.02"))
+
+        # Recover Alice's spent deposit while preserving Bob's existing receiver.
+        if os.name == "posix":
+            peer.encryptwallet("recovery-test")
+            peer.walletpassphrase("recovery-test", 600)
+            assert_equal(peer.setuppqhd("restore", str(phrase), 2)["shielded"], 1)
+            notes = {note["txid"]: note for note in bob("notes")}
+            assert notes[deposited["txid"]]["spent"]
+            assert notes[received["txid"]]["spent"]
+            assert_equal(alice("newreceiver"), bob("newreceiver"))
 
 
 if __name__ == '__main__':

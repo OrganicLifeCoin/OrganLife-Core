@@ -19,6 +19,7 @@ import time
 
 from .authproxy import JSONRPCException
 from .util import (
+    RPCCredentialsUnavailable,
     append_config,
     assert_equal,
     delete_cookie_file,
@@ -176,9 +177,9 @@ class TestNode():
                 # -342 Service unavailable, RPC server started but is shutting down due to error
                 if e.error['code'] != -28 and e.error['code'] != -342:
                     raise  # unknown JSON RPC exception
-            except ValueError as e:  # cookie file not found and no rpcuser or rpcassword. organiclifed still starting
-                if "No RPC credentials" not in str(e):
-                    raise
+            except RPCCredentialsUnavailable:
+                # The cookie may be missing or still being written during startup.
+                pass
             time.sleep(1.0 / poll_per_s)
         raise AssertionError("Unable to connect to organiclifed")
 

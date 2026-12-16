@@ -6,13 +6,13 @@
 #ifndef PIVX_WALLET_TEST_WALLET_TEST_FIXTURE_H
 #define PIVX_WALLET_TEST_WALLET_TEST_FIXTURE_H
 
-#include "test/librust/sapling_test_fixture.h"
+#include "test/test_organiclife.h"
 #include "wallet/wallet.h"
 
 
 /** Testing setup and teardown for wallet.
  */
-struct WalletTestingSetupBase : public SaplingTestingSetup
+struct WalletTestingSetupBase : public TestingSetup
 {
     WalletTestingSetupBase(const std::string& chainName,
                            const std::string& wallet_name,

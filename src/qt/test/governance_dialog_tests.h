@@ -52,6 +52,7 @@ private Q_SLOTS:
     void roundedContainerDialogsSkipOpacityEffectInPerformanceMode();
     void roundedContainerDialogsEmitFramePacingDiagnostics();
     void roundedContainerDialogsKeepCenterLockedThroughoutPopFrames();
+    void roundedDialogStaysCenteredFromFirstPaint();
     void roundedContainerDialogsPerformanceModeAnimatesWholeDialogAsSingleUnit();
     void roundedContainerDialogsNonPerformanceModeAnimatesWholeDialogAndUsesLongerDurations();
     void roundedContainerDialogsAnimateCloseAsReverseWholeDialogPop();

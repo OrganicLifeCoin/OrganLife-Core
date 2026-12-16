@@ -39,6 +39,21 @@ else
 bin_PROGRAMS += test/test_organiclife
 endif
 
+if BUILD_BITCOIND
+if ENABLE_WALLET
+# Exercise the daemon objects themselves. Only replace the program entry point.
+noinst_PROGRAMS += test/pqdaemon_tests
+TESTS += test/pqdaemon_tests$(EXEEXT)
+test_pqdaemon_tests_SOURCES = test/pqdaemon_tests.cpp
+test_pqdaemon_tests_CPPFLAGS = $(organiclifed_CPPFLAGS)
+test_pqdaemon_tests_CXXFLAGS = $(organiclifed_CXXFLAGS) -UNDEBUG
+test_pqdaemon_tests_LDFLAGS = $(organiclifed_LDFLAGS)
+pqdaemon_objects = $(filter-out organiclifed-organiclifed.$(OBJEXT),$(organiclifed_OBJECTS))
+test_pqdaemon_tests_DEPENDENCIES = $(pqdaemon_objects) $(organiclifed_DEPENDENCIES)
+test_pqdaemon_tests_LDADD = $(pqdaemon_objects) $(organiclifed_LDADD)
+endif
+endif
+
 TEST_SRCDIR = test
 TEST_BINARY=test/test_organiclife$(EXEEXT)
 
@@ -51,6 +66,7 @@ test_pqjournal_io_tests_LDADD = $(BOOST_LIBS)
 EXTRA_DIST += test/pqjournal_fault_tests.cpp
 
 if TARGET_WINDOWS
+TESTS += test/pqcredentials_win_tests$(EXEEXT)
 noinst_PROGRAMS += test/pqcredentials_win_tests
 test_pqcredentials_win_tests_SOURCES = test/pqcredentials_win_tests.cpp wallet/pqcredentials_win.cpp wallet/pqcredentials_win.h support/lockedpool.cpp support/cleanse.cpp
 test_pqcredentials_win_tests_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
@@ -91,8 +107,6 @@ BITCOIN_TEST_SUITE = \
   test/test_organiclife.h \
   test/test_organiclife.cpp \
   test/librust/json_test_vectors.h \
-  test/librust/sapling_test_fixture.h \
-  test/librust/sapling_test_fixture.cpp \
   test/librust/utiltest.h \
   test/librust/utiltest.cpp \
   test/util/blocksutil.h \
@@ -191,6 +205,8 @@ BITCOIN_TESTS =\
   test/validation_block_tests.cpp
 
 SAPLING_TESTS =\
+  test/librust/sapling_test_fixture.h \
+  test/librust/sapling_test_fixture.cpp \
     test/librust/libsapling_utils_tests.cpp \
     test/librust/sapling_key_tests.cpp \
     test/librust/pedersen_hash_tests.cpp \
@@ -221,7 +237,10 @@ if ENABLE_PQ_SHIELDED_EXPERIMENT
 BITCOIN_TESTS += test/pqshielded_tests.cpp
 endif
 
-test_test_organiclife_SOURCES = $(BITCOIN_TEST_SUITE) $(BITCOIN_TESTS) $(SAPLING_TESTS) $(JSON_TEST_FILES) $(RAW_TEST_FILES)
+# The legacy Sapling integration fixtures require the retired parameter files
+# and a separate legacy proof library. Do not link them to the PQ archive.
+EXTRA_DIST += $(SAPLING_TESTS)
+test_test_organiclife_SOURCES = $(BITCOIN_TEST_SUITE) $(BITCOIN_TESTS) $(JSON_TEST_FILES) $(RAW_TEST_FILES)
 test_test_organiclife_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -I$(builddir)/test/ -I$(srcdir)/test/ $(TESTDEFS) $(EVENT_CFLAGS)
 test_test_organiclife_LDADD =
 
@@ -456,12 +475,22 @@ if EMBEDDED_UNIVALUE
 	$(AM_V_at)$(MAKE) $(AM_MAKEFLAGS) -C univalue check
 endif
 
-check-sapling: $(SAPLING_TESTS:.cpp=.cpp.test)
+EXTRA_PROGRAMS =
+if !ENABLE_PQ_SHIELDED_EXPERIMENT
+EXTRA_PROGRAMS += test/test_legacy_sapling
+test_test_legacy_sapling_SOURCES = $(BITCOIN_TEST_SUITE) $(SAPLING_TESTS) $(JSON_TEST_FILES) $(RAW_TEST_FILES)
+test_test_legacy_sapling_CPPFLAGS = $(test_test_organiclife_CPPFLAGS)
+test_test_legacy_sapling_CXXFLAGS = $(test_test_organiclife_CXXFLAGS)
+test_test_legacy_sapling_LDFLAGS = $(test_test_organiclife_LDFLAGS)
+test_test_legacy_sapling_LDADD = $(test_test_organiclife_LDADD)
+check-sapling: test/test_legacy_sapling$(EXEEXT)
+	./test/test_legacy_sapling$(EXEEXT)
+endif
 
 check-journal-io: test/pqjournal_io_tests$(EXEEXT)
 	./test/pqjournal_io_tests$(EXEEXT)
 
-check-local: check-sapling check-standard check-journal-io
+check-local: check-standard check-journal-io
 
 %.cpp.test: %.cpp $(TEST_BINARY)
 	@echo Running tests: `cat $< | grep -E "(BOOST_FIXTURE_TEST_SUITE\\(|BOOST_AUTO_TEST_SUITE\\()" | cut -d '(' -f 2 | cut -d ',' -f 1 | cut -d ')' -f 1` from $<
@@ -485,3 +514,45 @@ check-local: check-sapling check-standard check-journal-io
 	 echo "};"; \
 	} > "$@.new" && mv -f "$@.new" "$@"
 	@echo "Generated $@"
+
+EXTRA_PROGRAMS += test/fuzz/pq_payload
+test_fuzz_pq_payload_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
+test_fuzz_pq_payload_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_PAYLOAD
+test_fuzz_pq_payload_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_pq_payload_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
+test_fuzz_pq_payload_LDADD = $(test_test_organiclife_LDADD)
+
+EXTRA_PROGRAMS += test/fuzz/pq_certificate
+test_fuzz_pq_certificate_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
+test_fuzz_pq_certificate_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_CERTIFICATE
+test_fuzz_pq_certificate_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_pq_certificate_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
+test_fuzz_pq_certificate_LDADD = $(test_test_organiclife_LDADD)
+
+EXTRA_PROGRAMS += test/fuzz/pq_masternode
+test_fuzz_pq_masternode_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
+test_fuzz_pq_masternode_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_MASTERNODE
+test_fuzz_pq_masternode_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_pq_masternode_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
+test_fuzz_pq_masternode_LDADD = $(test_test_organiclife_LDADD)
+
+EXTRA_PROGRAMS += test/fuzz/pq_shielded
+test_fuzz_pq_shielded_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
+test_fuzz_pq_shielded_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_SHIELDED
+test_fuzz_pq_shielded_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_pq_shielded_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
+test_fuzz_pq_shielded_LDADD = $(test_test_organiclife_LDADD)
+
+EXTRA_PROGRAMS += test/fuzz/pq_service
+test_fuzz_pq_service_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
+test_fuzz_pq_service_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_SERVICE
+test_fuzz_pq_service_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_pq_service_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
+test_fuzz_pq_service_LDADD = $(test_test_organiclife_LDADD)
+
+EXTRA_PROGRAMS += test/fuzz/pq_journal
+test_fuzz_pq_journal_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
+test_fuzz_pq_journal_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_JOURNAL
+test_fuzz_pq_journal_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_pq_journal_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
+test_fuzz_pq_journal_LDADD = $(test_test_organiclife_LDADD)

@@ -14,11 +14,14 @@
 #include "keystore.h"
 #include "net_processing.h"
 #include "net.h"
+#include "netbase.h"
 #include "pubkey.h"
 #include "pow.h"
+#include "pqtransaction.h"
 #include "script/sign.h"
 #include "serialize.h"
 #include "tiertwo/tiertwo_sync_state.h"
+#include "utiltime.h"
 #include "util/system.h"
 #include "validation.h"
 
@@ -31,8 +34,11 @@
 
 // Tests this internal-to-validation.cpp method:
 extern bool AddOrphanTx(const CTransactionRef& tx, NodeId peer);
+extern bool IsRecentlyRejectedTransaction(const CTransaction& tx);
+extern void AddRecentlyRejectedTransaction(const CTransaction& tx);
 extern void EraseOrphansFor(NodeId peer);
 extern unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans);
+extern bool AlreadyHave(const CInv& inv);
 struct COrphanTx {
     CTransactionRef tx;
     NodeId fromPeer;
@@ -392,6 +398,147 @@ BOOST_AUTO_TEST_CASE(DoS_mapOrphans)
     LimitOrphanTxSize(10);
     BOOST_CHECK(mapOrphanTransactions.size() <= 10);
     LimitOrphanTxSize(0);
+    LOCK(g_cs_orphans);
+    BOOST_CHECK(mapOrphanTransactions.empty());
+}
+
+BOOST_AUTO_TEST_CASE(DoS_v2_orphans_are_keyed_by_witness_hash)
+{
+    LimitOrphanTxSize(0);
+    const auto make = [](unsigned char signatureByte) {
+        CMutableTransaction tx;
+        tx.nVersion = 3;
+        tx.nType = CTransaction::TxType::PQ;
+        tx.sapData = nullopt;
+        tx.vin.emplace_back(COutPoint(uint256S("42"), 0));
+        tx.vout.emplace_back(COIN, pq::GetScript(pq::KeyID{}));
+        pq::Payload payload;
+        payload.version = 2;
+        payload.mode = pq::TRANSFER;
+        payload.authorizations.resize(1);
+        payload.authorizations[0].signature.fill(signatureByte);
+        tx.extraPayload = pq::EncodePayload(payload);
+        return MakeTransactionRef(tx);
+    };
+    const CTransactionRef first = make(1);
+    const CTransactionRef second = make(2);
+    BOOST_REQUIRE(first->HasPQWitness());
+    BOOST_REQUIRE(second->HasPQWitness());
+    BOOST_REQUIRE(first->GetHash() == second->GetHash());
+    BOOST_REQUIRE(first->GetWitnessHash() != second->GetWitnessHash());
+    {
+        LOCK(g_cs_orphans);
+        BOOST_REQUIRE(AddOrphanTx(first, 1));
+        BOOST_REQUIRE(AddOrphanTx(second, 2));
+        BOOST_CHECK_EQUAL(mapOrphanTransactions.count(first->GetWitnessHash()), 1U);
+        BOOST_CHECK_EQUAL(mapOrphanTransactions.count(second->GetWitnessHash()), 1U);
+        BOOST_CHECK_EQUAL(mapOrphanTransactions.count(first->GetHash()), 0U);
+    }
+    LimitOrphanTxSize(0);
+    BOOST_CHECK(mapOrphanTransactions.empty());
+}
+
+BOOST_AUTO_TEST_CASE(DoS_v2_recent_rejects_reset_before_witness_lookup)
+{
+    const auto make = [](unsigned char signatureByte) {
+        CMutableTransaction tx;
+        tx.nVersion = 3;
+        tx.nType = CTransaction::TxType::PQ;
+        tx.sapData = nullopt;
+        tx.vin.emplace_back(COutPoint(uint256S("43"), 0));
+        tx.vout.emplace_back(COIN, pq::GetScript(pq::KeyID{}));
+        pq::Payload payload;
+        payload.version = 2;
+        payload.mode = pq::TRANSFER;
+        payload.authorizations.resize(1);
+        payload.authorizations[0].signature.fill(signatureByte);
+        tx.extraPayload = pq::EncodePayload(payload);
+        return CTransaction(tx);
+    };
+    const CTransaction first = make(1);
+    const CTransaction second = make(2);
+    BOOST_REQUIRE(first.HasPQWitness());
+    BOOST_REQUIRE(first.GetHash() == second.GetHash());
+    BOOST_REQUIRE(first.GetWitnessHash() != second.GetWitnessHash());
+    LOCK(cs_main);
+    const CBlockIndex* previousTip = chainActive.Tip();
+    BOOST_REQUIRE(previousTip);
+    CBlockIndex fakeTip;
+    const uint256 fakeHash = uint256S("9001");
+    fakeTip.phashBlock = &fakeHash;
+    fakeTip.pprev = const_cast<CBlockIndex*>(previousTip);
+    fakeTip.nHeight = previousTip->nHeight + 1;
+    fakeTip.nTime = previousTip->nTime + 1;
+    BOOST_REQUIRE(mapBlockIndex.emplace(fakeHash, &fakeTip).second);
+    AddRecentlyRejectedTransaction(first);
+    BOOST_CHECK(IsRecentlyRejectedTransaction(first));
+    BOOST_CHECK(!IsRecentlyRejectedTransaction(second));
+    chainActive.SetTip(&fakeTip);
+    BOOST_CHECK(!IsRecentlyRejectedTransaction(first));
+    AddRecentlyRejectedTransaction(first);
+    BOOST_CHECK(IsRecentlyRejectedTransaction(first));
+    chainActive.SetTip(const_cast<CBlockIndex*>(previousTip));
+    mapBlockIndex.erase(fakeHash);
+    BOOST_CHECK(!IsRecentlyRejectedTransaction(first));
+}
+
+BOOST_AUTO_TEST_CASE(DoS_v2_orphan_limits_and_inv_non_censorship)
+{
+    LimitOrphanTxSize(0);
+    const auto make = [](const uint256& prevout, unsigned char signatureByte) {
+        CMutableTransaction tx;
+        tx.nVersion = 3;
+        tx.nType = CTransaction::TxType::PQ;
+        tx.sapData = nullopt;
+        tx.vin.emplace_back(COutPoint(prevout, 0));
+        tx.vout.emplace_back(COIN, pq::GetScript(pq::KeyID{}));
+        pq::Payload payload;
+        payload.version = 2;
+        payload.mode = pq::TRANSFER;
+        payload.authorizations.resize(1);
+        payload.authorizations[0].signature.fill(signatureByte);
+        tx.extraPayload = pq::EncodePayload(payload);
+        return MakeTransactionRef(tx);
+    };
+    const auto first = make(uint256S("44"), 1);
+    const auto second = make(uint256S("44"), 2);
+    const auto third = make(uint256S("44"), 3);
+    BOOST_REQUIRE(first->HasPQWitness());
+    BOOST_REQUIRE(first->GetHash() == second->GetHash());
+    {
+        LOCK(g_cs_orphans);
+        BOOST_REQUIRE(AddOrphanTx(first, 1));
+        // One witness variant per (txid, peer), at most two per txid.
+        BOOST_CHECK(!AddOrphanTx(make(uint256S("44"), 4), 1));
+        BOOST_REQUIRE(AddOrphanTx(second, 2));
+        BOOST_CHECK(!AddOrphanTx(third, 3));
+        for (unsigned i = 0; i < DEFAULT_MAX_ORPHAN_TRANSACTIONS_PER_PEER; ++i) {
+            const auto tx = make(ArithToUint256(arith_uint256(0x500 + i)), static_cast<unsigned char>(i + 10));
+            BOOST_CHECK(AddOrphanTx(tx, 7));
+        }
+        const auto overLimit = make(ArithToUint256(arith_uint256(0x600)), 20);
+        BOOST_CHECK(!AddOrphanTx(overLimit, 7));
+    }
+    {
+        LOCK(cs_main);
+        // A witness-keyed orphan must not suppress an INV for its txid, while
+        // exact map keys (including non-witness txids) still short-circuit.
+        BOOST_CHECK(!AlreadyHave(CInv(MSG_TX, first->GetHash())));
+        BOOST_CHECK(AlreadyHave(CInv(MSG_TX, first->GetWitnessHash())));
+    }
+    CMutableTransaction plainM;
+    plainM.vin.emplace_back(COutPoint(uint256S("55"), 0));
+    plainM.vout.emplace_back(COIN, pq::GetScript(pq::KeyID{}));
+    const auto plain = MakeTransactionRef(plainM);
+    {
+        LOCK(g_cs_orphans);
+        BOOST_REQUIRE(AddOrphanTx(plain, 8));
+    }
+    {
+        LOCK(cs_main);
+        BOOST_CHECK(AlreadyHave(CInv(MSG_TX, plain->GetHash())));
+    }
+    LimitOrphanTxSize(0);
     BOOST_CHECK(mapOrphanTransactions.empty());
 }
 
@@ -441,6 +588,112 @@ BOOST_AUTO_TEST_CASE(DoS_tiertwo_sync_state_thread_safety)
 
     g_tiertwo_sync_state.AddedMasternodeWinner(hashes[0]);
     BOOST_CHECK(g_tiertwo_sync_state.GetlastMasternodeWinner() > 0);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(DoS_orphan_inv_tests, RegTestingSetup)
+
+BOOST_AUTO_TEST_CASE(DoS_same_peer_v2_orphan_inv_does_not_reask)
+{
+    LimitOrphanTxSize(0);
+    CConnman::Options options;
+    options.nSendBufferMaxSize = 1000000;
+    options.nReceiveFloodSize = 1000000;
+    connman->Init(options);
+    const auto* tip = WITH_LOCK(cs_main, return chainActive.Tip());
+    BOOST_REQUIRE(tip);
+    SetMockTime(tip->GetBlockTime());
+
+    CNode peer1(9001, NODE_NETWORK, 0, INVALID_SOCKET,
+        CAddress(LookupNumeric("198.51.100.1", 7777), NODE_NETWORK), 0, 0, "", true);
+    CNode peer2(9002, NODE_NETWORK, 0, INVALID_SOCKET,
+        CAddress(LookupNumeric("198.51.100.2", 7777), NODE_NETWORK), 0, 0, "", true);
+    for (CNode* node : {&peer1, &peer2}) {
+        peerLogic->InitializeNode(node);
+        node->nVersion = PROTOCOL_VERSION;
+        node->SetSendVersion(PROTOCOL_VERSION);
+        node->nRecvVersion = PROTOCOL_VERSION;
+        node->fSuccessfullyConnected = true;
+    }
+    struct Cleanup {
+        PeerLogicValidation* logic;
+        CNode* first;
+        CNode* second;
+        ~Cleanup()
+        {
+            LimitOrphanTxSize(0);
+            bool update = false;
+            logic->FinalizeNode(first->GetId(), update);
+            logic->FinalizeNode(second->GetId(), update);
+            SetMockTime(0);
+        }
+    } cleanup{peerLogic.get(), &peer1, &peer2};
+
+    CMutableTransaction mtx;
+    mtx.nVersion = 3;
+    mtx.nType = CTransaction::PQ;
+    mtx.sapData = nullopt;
+    mtx.vin.emplace_back(COutPoint(uint256S("42"), 0));
+    mtx.vout.emplace_back(COIN, pq::GetScript(pq::KeyID{}));
+    pq::Payload payload;
+    payload.version = 2;
+    payload.mode = pq::TRANSFER;
+    payload.authorizations.resize(1);
+    payload.authorizations[0].signature.fill(1);
+    mtx.extraPayload = pq::EncodePayload(payload);
+    const CTransactionRef orphan = MakeTransactionRef(mtx);
+    BOOST_REQUIRE(orphan->HasPQWitness());
+    {
+        LOCK(g_cs_orphans);
+        BOOST_REQUIRE(AddOrphanTx(orphan, peer1.GetId()));
+    }
+    BOOST_REQUIRE(!IsInitialBlockDownload());
+
+    const auto receive = [&](CNode& sender, const CDataStream& payload) {
+        CMessageHeader header(Params().MessageStart(), NetMsgType::INV, payload.size());
+        const uint256 checksum = Hash(payload.begin(), payload.end());
+        std::copy_n(checksum.begin(), CMessageHeader::CHECKSUM_SIZE, header.pchChecksum);
+        CDataStream wire(SER_NETWORK, PROTOCOL_VERSION);
+        wire << header;
+        CNetMessage message(Params().MessageStart(), SER_NETWORK, PROTOCOL_VERSION);
+        BOOST_REQUIRE_EQUAL(message.readHeader(wire.data(), wire.size()), int(wire.size()));
+        BOOST_REQUIRE_EQUAL(message.readData(payload.data(), payload.size()), int(payload.size()));
+        {
+            LOCK(sender.cs_vProcessMsg);
+            sender.nProcessQueueSize += payload.size() + CMessageHeader::HEADER_SIZE;
+            sender.vProcessMsg.push_back(std::move(message));
+        }
+        std::atomic<bool> interrupted{false};
+        BOOST_REQUIRE(!sender.fPauseSend);
+        peerLogic->ProcessMessages(&sender, interrupted);
+        BOOST_CHECK(sender.vProcessMsg.empty());
+        BOOST_CHECK(!sender.fDisconnect);
+    };
+    CDataStream inventory(SER_NETWORK, PROTOCOL_VERSION);
+    inventory << std::vector<CInv>{CInv(MSG_TX, orphan->GetHash())};
+    receive(peer1, inventory);
+    {
+        LOCK(peer1.cs_inventory);
+        BOOST_CHECK(peer1.setAskFor.empty());
+        BOOST_CHECK(peer1.mapAskFor.empty());
+    }
+    receive(peer1, inventory);
+    {
+        LOCK(peer1.cs_inventory);
+        BOOST_CHECK(peer1.setAskFor.empty());
+        BOOST_CHECK(peer1.mapAskFor.empty());
+    }
+    receive(peer2, inventory);
+    {
+        LOCK(peer2.cs_inventory);
+        BOOST_CHECK_EQUAL(peer2.setAskFor.count(orphan->GetHash()), 1U);
+        BOOST_CHECK(!peer2.mapAskFor.empty());
+    }
+    {
+        LOCK(cs_mapAlreadyAskedFor);
+        mapAlreadyAskedFor.erase(CInv(MSG_TX, orphan->GetHash()));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

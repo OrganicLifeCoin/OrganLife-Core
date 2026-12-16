@@ -31,7 +31,7 @@ from .siphash import siphash256
 from .util import hex_str_to_bytes
 
 MIN_VERSION_SUPPORTED = 60001
-MY_VERSION = 70926
+MY_VERSION = 70929  # src/version.h, PROTOCOL_VERSION
 MY_SUBVERSION = "/python-mininode-tester:0.0.3/"
 MY_RELAY = 1  # from version 70001 onwards, fRelay should be appended to version messages (BIP37)
 
@@ -324,7 +324,7 @@ class CInv:
 
     def __repr__(self):
         return "CInv(type=%s hash=%064x)" \
-            % (self.typemap[self.type], self.hash)
+            % (self.typemap.get(self.type, self.type), self.hash)
 
 
 class CBlockLocator:

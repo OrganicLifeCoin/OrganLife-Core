@@ -585,6 +585,67 @@ struct ManagerTestAccess : BasicTestingSetup {
         BOOST_CHECK(!locked); // A persisted nil-unlock is not an active lock.
         BOOST_CHECK(lock.IsNull());
     }
+
+    void CheckLockedForkCommitmentAndFutureEquivocation()
+    {
+        LOCK(cs_main);
+        const uint256 parentHash = uint256S("99");
+        const uint256 committeeHash = pqquorum::Commitment(height.committee);
+        pqanchor::ChainState mirror(*evoDb, Params());
+        BOOST_REQUIRE(mirror.SetInitialCommittee(99, height.committee, reason));
+        BOOST_REQUIRE(mirror.RecordAnchor(99, parentHash, {}, reason, 100));
+        height.anchor = pqanchor::ID(99, parentHash, committeeHash);
+        const uint256 b1 = uint256S("33");
+        const uint256 b2 = uint256S("44");
+        height.localBlock = b1;
+        height.round = std::make_unique<pqquorum::RoundState>(
+            Params().GetConsensus().hashGenesisBlock, height.anchor, height.height, height.committee);
+
+        // Lock on B1 in round 0.
+        pqquorum::Certificate prevoteQuorum;
+        for (uint16_t m = 0; m < 3; ++m) {
+            auto v = SignedVote(m, 0, pqquorum::Purpose::PREVOTE);
+            prevoteQuorum.statement = v.statement;
+            prevoteQuorum.signatures.push_back(v.signatures[0]);
+        }
+        pqquorum::Statement dummy;
+        BOOST_REQUIRE(height.round->Prevote(b1, nullptr, dummy, reason));
+        BOOST_REQUIRE(height.round->Precommit(&prevoteQuorum, b1, dummy, reason));
+        BOOST_REQUIRE(height.round->lockedValue() == b1);
+
+        // Simulate local PoS reorg to B2 while locked on B1.
+        pqquorum::Certificate commitB1;
+        for (uint16_t m = 0; m < 3; ++m) {
+            auto v = SignedVote(m, 0, pqquorum::Purpose::PRECOMMIT);
+            commitB1.statement = v.statement;
+            commitB1.signatures.push_back(v.signatures[0]);
+        }
+        height.localBlock = b2;
+
+        // Without B1 validated in mapBlockIndex, RecordCommitment must reject.
+        BOOST_CHECK(!manager.RecordCommitment(height, commitB1, reason));
+        BOOST_CHECK_EQUAL(reason, "pq-finality-commit-locked-unvalidated");
+
+        // With B1 locally validated in mapBlockIndex, RecordCommitment verifies
+        // and relays PQCMT without corrupting active-chain anchor state.
+        CBlockIndex b1Index;
+        b1Index.nHeight = int(height.height);
+        b1Index.nStatus = BLOCK_VALID_SCRIPTS | BLOCK_HAVE_DATA;
+        b1Index.phashBlock = &b1;
+        struct EraseIndex { uint256 h; ~EraseIndex() { mapBlockIndex.erase(h); } } guard{b1};
+        mapBlockIndex.emplace(b1, &b1Index);
+        BOOST_CHECK(manager.RecordCommitment(height, commitB1, reason));
+        BOOST_CHECK(!height.committed);
+
+        // Future-round equivocation by the same member at the same future round
+        // must be rejected and recorded in manager.conflicts.
+        auto future1 = SignedVote(1, 5, pqquorum::Purpose::PREVOTE);
+        BOOST_REQUIRE(Accept(future1));
+        height.localBlock = b1;
+        auto future2 = SignedVote(1, 5, pqquorum::Purpose::PREVOTE);
+        BOOST_CHECK(!Accept(future2));
+        BOOST_CHECK_EQUAL(manager.conflicts.count(height.committee[1].registration), 1U);
+    }
 };
 }
 
@@ -624,6 +685,11 @@ BOOST_AUTO_TEST_CASE(inbox_preserves_quorum_before_same_batch_round_pruning)
 BOOST_AUTO_TEST_CASE(status_reports_stored_anchors_and_actual_runtime_locks)
 {
     CheckReportedState();
+}
+
+BOOST_AUTO_TEST_CASE(locked_fork_commitment_and_future_equivocation)
+{
+    CheckLockedForkCommitmentAndFutureEquivocation();
 }
 
 BOOST_AUTO_TEST_CASE(runtime_can_continue_beyond_round_99)

@@ -13,7 +13,7 @@
 WalletTestingSetupBase::WalletTestingSetupBase(const std::string& chainName,
                                                const std::string& wallet_name,
                                                std::unique_ptr<WalletDatabase> db) :
-        SaplingTestingSetup(chainName), m_wallet(wallet_name, std::move(db))
+        TestingSetup(chainName), m_wallet(wallet_name, std::move(db))
 {
     bool fFirstRun;
     m_wallet.LoadWallet(fFirstRun);

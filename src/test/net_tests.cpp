@@ -10,6 +10,7 @@
 #include "serialize.h"
 #include "span.h"
 #include "streams.h"
+#include "validation.h"
 #include "version.h"
 
 #include <atomic>
@@ -208,6 +209,22 @@ BOOST_AUTO_TEST_CASE(cnode_simple_test)
     std::unique_ptr<CNode> pnode2(new CNode(id++, NODE_NETWORK, height, hSocket, addr, 1, 1, pszDest, fInboundIn));
     BOOST_CHECK(pnode2->fInbound == true);
     BOOST_CHECK(pnode2->fFeeler == false);
+}
+
+BOOST_AUTO_TEST_CASE(cnode_disconnect_old_protocol_preserves_disconnect)
+{
+    in_addr ipv4Addr;
+    ipv4Addr.s_addr = 0xa0b0c001;
+    CAddress addr = CAddress(CService(ipv4Addr, 7777), NODE_NETWORK);
+    CNode node(/*idIn=*/101, NODE_NETWORK, /*height=*/0, INVALID_SOCKET, addr, 0, 0, "", false);
+    node.fDisconnect = true;
+    BOOST_CHECK(node.DisconnectOldProtocol(ActiveProtocol(), ActiveProtocol()));
+    BOOST_CHECK(node.fDisconnect);
+    node.fDisconnect = false;
+    BOOST_CHECK(!node.DisconnectOldProtocol(ActiveProtocol(), ActiveProtocol()));
+    BOOST_CHECK(!node.fDisconnect);
+    BOOST_CHECK(node.DisconnectOldProtocol(ActiveProtocol() - 1, ActiveProtocol()));
+    BOOST_CHECK(node.fDisconnect);
 }
 
 BOOST_AUTO_TEST_CASE(cnode_askfor_thread_safety_stress)

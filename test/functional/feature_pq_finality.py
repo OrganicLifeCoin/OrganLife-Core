@@ -8,7 +8,8 @@ finalized-anchor protection."""
 from pathlib import Path
 import time
 
-from test_framework.mininode import MESSAGEMAP, P2PInterface
+from feature_pq_peer_auth import Peer as AuthPeer
+from test_framework.mininode import MESSAGEMAP
 from test_framework.permissions import make_private_directory
 from test_framework.test_framework import PivxTestFramework
 from test_framework.authproxy import JSONRPCException
@@ -31,13 +32,15 @@ class PQFrame:
         self.payload = stream.read()
 
 
-class Peer(P2PInterface):
+class Peer(AuthPeer):
     def peer_connect(self, *args, **kwargs):
         connect = super().peer_connect(*args, **kwargs)
         self.magic_bytes = bytes.fromhex("9bcf211d")
         self.on_connection_send_msg.nVersion = 70929
+        self.on_connection_send_msg.nTime = self.mocktime
         return connect
 
+    def on_pqframe(self, message): pass
     def on_pqprop(self, message): pass
     def on_pqvote(self, message): pass
     def on_pqcmt(self, message): pass
@@ -54,39 +57,27 @@ class PQFinalityTest(PivxTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 7
         base = ["-connect=0", "-dnsseed=0", "-discover=0", "-staking=0",
-                "-createwalletbackups=0", "-nuparams=pq_masternodes:1",
-                "-pqfinalitytimeoutscale=200"]
-        self.extra_args = [base + ["-staking=1"],           # 0: controller, stakes
-                           base + ["-disablewallet"],       # 1-4: operators
-                           base + ["-disablewallet"],
-                           base + ["-disablewallet"],
-                           base + ["-disablewallet"],
-                           base + ["-staking=1"],           # 5: second staker (island B)
-                           base + ["-disablewallet"]]       # 6: fifth operator
-
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 7
-        base = ["-connect=0", "-dnsseed=0", "-discover=0", "-staking=0",
                 "-whitelist=127.0.0.1",
                 "-createwalletbackups=0", "-nuparams=pq_masternodes:1",
-                "-pqfinalitytimeoutscale=200"]
-        self.extra_args = [base + ["-staking=1"],           # 0: controller, stakes
+                "-pqfinalitytimeoutscale=200", "-nuparams=PoS:155", "-nuparams=PoS_v2:155"]
+        self.extra_args = [base[:],           # 0: controller, stakes
                            base + ["-disablewallet"],       # 1-4: operators
                            base + ["-disablewallet"],
                            base + ["-disablewallet"],
                            base + ["-disablewallet"],
-                           base + ["-staking=1"],           # 5: second staker (island B)
+                           base[:],           # 5: second staker (island B)
                            base + ["-disablewallet"]]       # 6: fifth operator
         self.mocktime = int(time.time())
 
-    def mine(self, node, address, count=1):
+    def mine(self, node, address, count=1, quorum=False):
         """Advances mock time and produces blocks through the internal miner."""
         hashes = []
         for _ in range(count):
+            if quorum:
+                before = self.anchors(node)
             def produce():
                 self.mocktime += 60
-                set_node_times(self.nodes, self.mocktime)
+                set_node_times([node for node in self.nodes if node.running], self.mocktime)
                 try:
                     hashes.extend(node.generatetoaddress(1, address))
                     return True
@@ -95,6 +86,8 @@ class PQFinalityTest(PivxTestFramework):
                         raise
                     return False
             wait_until(produce, timeout=180)
+            if quorum:
+                self.wait_anchor(node, before + 1, timeout=50)
         return hashes
 
     # --- helpers -----------------------------------------------------------
@@ -147,7 +140,10 @@ class PQFinalityTest(PivxTestFramework):
         self.staker.encryptwallet("finality-test")
         self.staker.walletpassphrase("finality-test", 999999)
         self.staker_addr = self.staker.getnewpqaddress(str(staker_root / "mining.dat"))["address"]
-        self.controller.sendpqtoaddress(self.staker_addr, 100, str(root / "fund-staker.dat"))
+        # Multiple independent kernels allow the island to extend more than
+        # once without waiting for its own coinstake to mature.
+        for i in range(4):
+            self.controller.sendpqtoaddress(self.staker_addr, 100, str(root / ("fund-staker%d.dat" % i)))
         self.mine(self.controller, self.mining, 20)
         self.sync_blocks(self.nodes[0:5])
 
@@ -186,14 +182,16 @@ class PQFinalityTest(PivxTestFramework):
         self.bootstrap = "%d:%s:%s" % (
             tip_height, tip_hash,
             ":".join("%s:%s" % (reg, keys[reg]) for reg in self.registrations))
-        args = ["-pqbootstrap=" + self.bootstrap]
+        args = ["-pqbootstrap=" + self.bootstrap, "-mocktime=%d" % self.mocktime]
         for n in [1, 2, 3, 4]:
-            self.restart_node(n, self.extra_args[n] + args +
-                              ["-pqoperatorcredentials=" + str(self.credentials[n - 1]),
-                               "-pqoperatorid=" + self.registrations[n - 1]])
+            self.restart_node(n, self.operator_args(n, ["-mocktime=%d" % self.mocktime], bootstrap=False))
+            assert_equal(self.nodes[n].initpqjournal(), True)
+            self.restart_node(n, self.operator_args(n, ["-mocktime=%d" % self.mocktime]))
         self.restart_node(0, self.extra_args[0] + args)
+        self.restart_node(5, self.extra_args[5] + args)
+        self.staker.walletpassphrase("finality-test", 999999)
         self.controller.walletpassphrase("finality-test", 999999)
-        set_node_times(self.nodes, self.mocktime)
+        set_node_times([node for node in self.nodes if node.running], self.mocktime)
         for i in range(5):
             for j in range(i + 1, 5):
                 self.connect_nodes(i, j)
@@ -210,16 +208,19 @@ class PQFinalityTest(PivxTestFramework):
             assert_equal(self.finality(self.nodes[n])["member"], True)
         assert_equal(self.finality(self.controller)["member"], False)  # controller is passive
 
-    def operator_args(self, n, extra=None):
-        args = self.extra_args[n] + ["-pqbootstrap=" + self.bootstrap,
-                                     "-pqoperatorcredentials=" + str(self.credentials[n - 1]),
-                                     "-pqoperatorid=" + self.registrations[n - 1]]
+    def operator_args(self, n, extra=None, bootstrap=True):
+        index = 4 if n == 6 else n - 1
+        args = self.extra_args[n] + ["-pqoperatorcredentials=" + str(self.credentials[index]),
+                                     "-pqoperatorid=" + self.registrations[index]]
+        if bootstrap:
+            args.append("-pqbootstrap=" + self.bootstrap)
         return args + (extra or [])
 
     def start_operator(self, n, extra=None):
-        self.start_node(n, self.operator_args(n, extra))
-        for i in range(self.num_nodes):
-            if i != n:
+        self.start_node(n, self.operator_args(n, (extra or []) + ["-mocktime=%d" % self.mocktime]))
+        self.nodes[n].setmocktime(self.mocktime)
+        for i in range(5 if n != 6 else 6):
+            if i != n and self.nodes[i].running:
                 self.connect_nodes(i, n)
 
     def mn_payment(self, node, height):
@@ -231,26 +232,26 @@ class PQFinalityTest(PivxTestFramework):
         # 4-of-4 online: anchors advance with PoS; the certificate for an
         # anchor height appears in a subsequent block's FINALITY coinbase.
         start = self.anchors(self.controller)
-        self.mine(self.controller, self.mining, 6)
+        self.mine(self.controller, self.mining, 6, quorum=True)
         self.wait_tip(self.controller, start + 6)
         self.wait_anchor(self.controller, start + 2)
         height = self.anchors(self.controller)
         found = False
-        for h in range(height + 1, self.tip(self.controller) + 1):
+        for h in range(start + 1, self.tip(self.controller) + 1):
             if self.coinbase_mode(self.controller, h) == FINALITY_MODE:
                 found = True
                 break
         assert found, "no FINALITY coinbase certificate after the anchor advanced"
         info = self.finality(self.nodes[1])
         assert_greater_than(info["voting_height"], self.H0)
-        assert_equal(info["locked"], True)
+        assert_equal(self.controller.getblockhash(height), self.finality(self.controller)["anchor_hash"])
 
     def test_three_of_four(self):
         # One operator stopped: finality continues with 3-of-4, then the
         # operator returns and catches up.
         self.stop_node(2)
         start = self.anchors(self.controller)
-        self.mine(self.controller, self.mining, 4)
+        self.mine(self.controller, self.mining, 4, quorum=True)
         self.wait_tip(self.controller, start + 4)
         self.wait_anchor(self.controller, start + 2)
         self.start_operator(2)
@@ -269,15 +270,17 @@ class PQFinalityTest(PivxTestFramework):
         self.quorum_loss_addr = self.controller.getnewpqaddress(
             str(Path(self.controller.datadir) / "quorum-loss.dat"))["address"]
         txid = self.controller.sendpqtoaddress(self.quorum_loss_addr, 1,
-                                               str(Path(self.controller.datadir) / "quorum-loss-tx.dat"))
+                                               str(Path(self.controller.datadir) / "quorum-loss-tx.dat"))["txid"]
         self.mine(self.controller, self.mining, 2)
-        block = self.controller.getblock(self.controller.getbestblockhash(), 1)
-        assert txid in block["tx"], "transaction must confirm without finality quorum"
+        assert any(txid in self.controller.getblock(self.controller.getblockhash(h), 1)["tx"]
+                   for h in range(tip_before + 5, tip_before + 7)), "transaction must confirm without finality quorum"
         assert_equal(self.anchors(self.controller), anchor_before)
         anchor_hash = self.finality(self.controller)["anchor_hash"]
         assert_equal(self.controller.getblockhash(anchor_before), anchor_hash)
         self.start_operator(2)
         self.start_operator(4)
+        self.sync_blocks(self.nodes[:6])
+        self.wait_anchor(self.controller, anchor_before + 1, timeout=50)
 
     def test_partition_heal(self):
         # Island A (controller + 3 operators) keeps finalizing; island B (one
@@ -285,43 +288,59 @@ class PQFinalityTest(PivxTestFramework):
         # island B adopts the finalized branch and finality resumes everywhere.
         anchor_before = self.anchors(self.controller)
         tip_before = self.tip(self.controller)
+        self.sync_blocks(self.nodes[:6])
+        # Drain the last certificate before measuring the isolated side.
+        for n in (4, 5):
+            self.wait_anchor(self.nodes[n], anchor_before, timeout=45)
+        self.disconnect_nodes(0, 5)
         for i in range(4):
             self.disconnect_nodes(i, 4)
-        self.mine(self.controller, self.mining, 3)
+        wait_until(lambda: not self.nodes[4].getpeerinfo() and not self.nodes[5].getpeerinfo(), timeout=10)
+        self.connect_nodes(4, 5)
+        self.mine(self.controller, self.mining, 3, quorum=True)
         self.wait_tip(self.controller, tip_before + 3)
         self.wait_anchor(self.controller, anchor_before + 2)
         # Island B keeps producing PoS blocks with no finality progress.
         self.mine(self.nodes[5], self.staker_addr, 2)
-        assert_equal(self.anchors(self.nodes[4]), anchor_before)
-        assert_equal(self.anchors(self.nodes[5]), anchor_before)
+        # Votes sent before isolation can still certify a shared ancestor
+        # once the delayed carrier is mined. No island block can be certified.
+        for n in (4, 5):
+            island = self.finality(self.nodes[n])
+            assert anchor_before <= island["anchor_height"] <= tip_before
+            assert_equal(island["anchor_hash"], self.controller.getblockhash(island["anchor_height"]))
         # Ensure island A's chain is strictly heavier, then heal.
-        self.mine(self.controller, self.mining, 3)
+        self.mine(self.controller, self.mining, 3, quorum=True)
         self.wait_tip(self.controller, tip_before + 6)
         for i in range(4):
             self.connect_nodes(i, 4)
         self.connect_nodes(0, 5)
-        self.sync_blocks(timeout=180)
+        self.sync_blocks(self.nodes[:6], timeout=180)
         anchor = self.finality(self.controller)
         assert_greater_than(anchor["anchor_height"], anchor_before)
         for n in [1, 2, 3, 4, 5]:
+            self.wait_anchor(self.nodes[n], anchor["anchor_height"], timeout=45)
             other = self.finality(self.nodes[n])
             assert_equal(other["anchor_height"], anchor["anchor_height"])
             assert_equal(other["anchor_hash"], anchor["anchor_hash"])
         assert_equal(self.tip(self.nodes[5]), self.tip(self.controller))
-        self.wait_anchor(self.controller, anchor["anchor_height"] + 1)
+        self.mine(self.controller, self.mining, quorum=True)
 
     def test_crash_no_double_sign(self):
         # SIGKILL an operator right after it voted; on restart its journal
         # replays and finality continues on a single finality chain.
         anchor_before = self.anchors(self.controller)
         self.nodes[1].process.kill()
-        self.nodes[1].wait_until_stopped()
+        crashed = self.nodes[1]
+        assert crashed.process.wait(timeout=30) != 0
+        crashed.running = crashed.rpc_connected = False
+        crashed.process = crashed.rpc = None
         time.sleep(1)
         self.start_operator(1)
-        self.mine(self.controller, self.mining, 4)
+        self.mine(self.controller, self.mining, 4, quorum=True)
         self.wait_anchor(self.controller, anchor_before + 2)
         anchor = self.finality(self.controller)
         for n in [2, 3, 4]:
+            self.wait_anchor(self.nodes[n], anchor["anchor_height"], timeout=45)
             assert_equal(self.finality(self.nodes[n])["anchor_hash"], anchor["anchor_hash"])
 
     def test_malformed_messages(self):
@@ -329,7 +348,9 @@ class PQFinalityTest(PivxTestFramework):
                                  (b"pqprop", b"\x01" + b"\x00" * 55),
                                  (b"pqvote", b"\x01" + b"\x00" * 100),
                                  (b"pqcmt", b"\x02" + b"\x00" * 200)]:
-            peer = self.controller.add_p2p_connection(Peer())
+            peer = Peer()
+            peer.mocktime = self.mocktime
+            self.controller.add_p2p_connection(peer)
             frame = PQFrame(payload)
             frame.command = command
             peer.send_message(frame)
@@ -348,7 +369,7 @@ class PQFinalityTest(PivxTestFramework):
                    "operator_publickey": operator, "payout_address": payout,
                    "service": "127.0.0.1:51415"}
         reg5 = self.controller.sendpqmasternode("register", options, str(root / "register5.dat"))["txid"]
-        self.mine(self.controller, self.mining, 2)
+        self.mine(self.controller, self.mining, 2, quorum=True)
         destination = root / "credentials" / "5"
         self.controller.exportpqoperator(operator, str(destination))
         self.credentials.append(destination)
@@ -356,18 +377,25 @@ class PQFinalityTest(PivxTestFramework):
         self.payouts.append(payout)
         # Bring the fifth operator online; the committee grows to five at an
         # anchor advance once the registration is mature.
+        # Sync the passive node through the registration carrier before
+        # initializing its operator journal against the local registry.
+        self.restart_node(6, self.extra_args[6] + ["-pqbootstrap=" + self.bootstrap, "-mocktime=%d" % self.mocktime])
+        self.connect_nodes(0, 6)
+        self.sync_blocks([self.controller, self.nodes[6]])
+        self.restart_node(6, self.operator_args(6, ["-mocktime=%d" % self.mocktime], bootstrap=False))
+        assert_equal(self.nodes[6].initpqjournal(), True)
+        self.stop_node(6)
         self.start_operator(6)
         deadline = time.time() + 420
         while time.time() < deadline:
             if self.finality(self.controller)["committee_size"] == 5:
                 break
-            self.mine(self.controller, self.mining, 2)
-            self.wait_anchor(self.controller, self.anchors(self.controller) + 1)
+            self.mine(self.controller, self.mining, 2, quorum=True)
         assert_equal(self.finality(self.controller)["committee_size"], 5)
         # All committee members sign every height: all eligible.
         members = [item for item in self.controller.listpqmasternodes() if not item["revoked"]]
         for item in members:
-            assert_equal(item["eligible"], True, item["registration"])
+            assert item["eligible"], item["registration"]
         # Whole 6 OLC share, 1% operator commission, rotation over winners.
         height = self.tip(self.controller)
         paid_windows = []
@@ -377,17 +405,15 @@ class PQFinalityTest(PivxTestFramework):
                 continue
             total = sum(out["value"] for out in outputs)
             assert_equal(total, MN_SHARE)
-            paid_windows.append(outputs[0]["address"])
+            paid_windows.append(outputs[0]["scriptPubKey"]["hex"])
         assert len(set(paid_windows)) >= 3, "winners must rotate: %s" % paid_windows
-        # Three-of-five continues after losing two members.
+        # Four of five satisfies floor(2N/3)+1 after losing one member.
         anchor_before = self.anchors(self.controller)
         self.stop_node(6)
-        self.stop_node(4)
         tip_before = self.tip(self.controller)
-        self.mine(self.controller, self.mining, 3)
+        self.mine(self.controller, self.mining, 3, quorum=True)
         self.wait_tip(self.controller, tip_before + 3)
         self.wait_anchor(self.controller, anchor_before + 1)
-        self.start_operator(4)
         self.start_operator(6)
 
     def test_finalized_anchor_protection(self):
@@ -409,7 +435,7 @@ class PQFinalityTest(PivxTestFramework):
         # while the durable anchor store keeps protecting finality.
         anchor = self.finality(self.controller)["anchor_height"]
         anchor_hash = self.finality(self.controller)["anchor_hash"]
-        self.restart_node(4, self.operator_args(4, ["-reindex-chainstate"]))
+        self.restart_node(4, self.operator_args(4, ["-reindex-chainstate", "-mocktime=%d" % self.mocktime]))
         for i in range(4):
             self.connect_nodes(i, 4)
         wait_until(lambda: self.finality(self.nodes[4])["validated"], timeout=60)

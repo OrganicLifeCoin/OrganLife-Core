@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The OrganicLife Coin developers
 // Distributed under the MIT software license, see the accompanying file COPYING.
 #include <pqquorum.h>
+#include <pqservice.h>
 #include <boost/test/unit_test.hpp>
 #include <algorithm>
 #include <chrono>
@@ -44,6 +45,45 @@ struct QuorumFixture {
 }
 
 BOOST_FIXTURE_TEST_SUITE(pqquorum_tests, QuorumFixture)
+
+BOOST_AUTO_TEST_CASE(bundle_and_equivocation_validation)
+{
+    auto a = certificate(1);
+    auto first = pqquorum::Encode(a);
+    auto verify = [&](const pqquorum::Certificate& b) {
+        auto proof = first;
+        const auto second = pqquorum::Encode(b);
+        proof.insert(proof.end(), second.begin(), second.end());
+        pqquorum::Member offender;
+        std::string reason;
+        return pqservice::VerifyConflict(proof, a.statement, members, offender, reason) &&
+            offender.registration == members.front().registration;
+    };
+    BOOST_CHECK(!verify(a));
+    statement.value = uint256S("45");
+    auto b = certificate(1);
+    BOOST_CHECK(verify(b));
+    b.signatures[0].bytes[0] ^= 1;
+    BOOST_CHECK(!verify(b));
+    statement.round++;
+    BOOST_CHECK(!verify(certificate(1)));
+    std::vector<pqquorum::Certificate> bundle;
+    for (int i = 0; i < 4; ++i) {
+        bundle.push_back(certificate());
+        ++statement.height;
+    }
+    auto encoded = pqquorum::EncodeBundle(bundle);
+    std::vector<pqquorum::Certificate> decoded;
+    BOOST_REQUIRE(pqquorum::DecodeBundle(encoded, decoded));
+    BOOST_CHECK_EQUAL(decoded.size(), 4U);
+    encoded.push_back(0);
+    BOOST_CHECK(!pqquorum::DecodeBundle(encoded, decoded));
+    BOOST_CHECK(decoded.empty());
+    bundle.push_back(certificate());
+    BOOST_CHECK(pqquorum::EncodeBundle(bundle).empty());
+    bundle.erase(bundle.begin()+1);
+    BOOST_CHECK(pqquorum::EncodeBundle(bundle).empty());
+}
 
 BOOST_AUTO_TEST_CASE(restore_preserves_explicit_nil_votes)
 {

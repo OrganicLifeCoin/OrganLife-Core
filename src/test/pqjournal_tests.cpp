@@ -572,7 +572,10 @@ BOOST_AUTO_TEST_CASE(journal_compaction_preserves_state_and_bounds_file)
         (1 + 4 + 32 + 32 + 32) +
         (1 + 4 + 4 + 1 + 32 + 32 + 32 + mldsa44::SIGNATURE_SIZE + 32) +
         (1 + 4 + 4 + 32 + 32);
-    BOOST_CHECK_EQUAL(fs::file_size(file), expectedSize);
+    // Height 1 compacts, then heights 2..6 append vote, lock and finality.
+    const auto perHeight = (1 + 4 + 32 + 32 + 32) +
+        (1 + 4 + 4 + 1 + 32 + 32 + 32 + mldsa44::SIGNATURE_SIZE + 32) + (1 + 4 + 4 + 32 + 32);
+    BOOST_CHECK_EQUAL(fs::file_size(file), expectedSize + 5 * perHeight);
     auto reloaded = env.Load();
     BOOST_REQUIRE(reloaded);
     BOOST_CHECK_EQUAL(reloaded->FinalizedHeight(), 6U);

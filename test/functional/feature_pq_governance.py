@@ -10,7 +10,7 @@ import time
 from test_framework.authproxy import JSONRPCException
 from test_framework.bech32 import CHARSET, convertbits
 from test_framework.test_framework import PivxTestFramework
-from test_framework.util import assert_equal, set_node_times, wait_until
+from test_framework.util import assert_equal, assert_raises_rpc_error, set_node_times, wait_until
 
 
 class PQGovernanceTest(PivxTestFramework):
@@ -69,6 +69,9 @@ class PQGovernanceTest(PivxTestFramework):
         payment_address = self.pq_address(node, "proposal-payment")
 
         self.mine(mining_address, 101)
+        # Mature more than one coinbase so pending mempool conflicts are
+        # exercised instead of failing during wallet funding selection.
+        self.mine(mining_address, 2)
         if self.options.pq_masternode:
             root = Path(node.datadir)
             node.sendpqmasternode("register", {
@@ -82,6 +85,9 @@ class PQGovernanceTest(PivxTestFramework):
         start = node.getnextsuperblock()
         proposal = node.createpqproposal(
             "pq-test", "https://example.invalid/pq-test", 1, start, payment_address, 10)
+        assert_raises_rpc_error(-4, "pqgov-proposal-pending", node.createpqproposal,
+                                "pq-test", "https://example.invalid/pq-test", 1, start,
+                                payment_address, 10)
         self.mine(mining_address)
 
         info = node.getbudgetinfo("pq-test")
@@ -100,12 +106,20 @@ class PQGovernanceTest(PivxTestFramework):
             proposal["proposal_hash"], 5, info[0]["BlockEnd"] + 10)
         self.mine(mining_address)
         vote_txid = node.castgovvote(proposal["proposal_hash"], "yes", [lock["outpoint"]])
+        assert_raises_rpc_error(-4, "pqgov-cast-lock-pending", node.castgovvote,
+                                proposal["proposal_hash"], "yes", [lock["outpoint"]])
         self.mine(mining_address)
         assert node.gettransaction(vote_txid)["confirmations"] > 0
         status = node.getgovvotestatus(proposal["proposal_hash"])
         assert_equal(status["coin_yes"], 5)
         assert_equal(status["coin_no"], 0)
+        assert_equal(status["voting_closes"], info[0]["BlockStart"] - 1)
 
+        # No budget RPC may repopulate the index before the payout.
+        self.restart_node(0, self.extra_args[0])
+        node = self.nodes[0]
+        node.walletpassphrase("pq-governance-passphrase", 0)
+        assert node.verifychain(10)
         self.mine(mining_address, start - node.getblockcount() - 1)
         payout_block = self.mine(mining_address)[0]
         assert_equal(node.getblockcount(), start)

@@ -10,6 +10,7 @@
 #endif
 
 #include "chainparams.h"
+#include <sodium.h>
 #include "util/system.h"
 #include "chartutilstests.h"
 #include "governance_dialog_tests.h"
@@ -48,8 +49,15 @@ Q_IMPORT_PLUGIN(QGifPlugin);
 extern void noui_connect();
 
 // This is all you need to run all the tests
+#include <wallet/pqprover.h>
+
 int main(int argc, char *argv[])
 {
+#if defined(ENABLE_WALLET) && defined(ENABLE_PQ_SHIELDED_EXPERIMENT)
+    if (argc == 2 && std::string(argv[1]) == "--pq-proof-worker") return pqshwallet::WorkerMain();
+#endif
+    if (sodium_init() < 0)
+        return 1;
     SetupEnvironment();
     if (!SetupNetworking())
         return 1;

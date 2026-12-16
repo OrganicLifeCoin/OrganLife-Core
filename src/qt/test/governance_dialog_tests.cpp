@@ -57,6 +57,7 @@
 #include <QStyle>
 #include <QtTest/qtest_widgets.h>
 #include <QTimer>
+#include <QWindow>
 #include <QToolButton>
 #include <QWidget>
 #include <cstdlib>
@@ -2253,6 +2254,50 @@ void GovernanceDialogTests::roundedContainerDialogsEmitFramePacingDiagnostics()
              "qtutils should emit frame pacing summary after dialog pop animation");
 }
 
+void GovernanceDialogTests::roundedDialogStaysCenteredFromFirstPaint()
+{
+    struct PaintTracker : QObject {
+        QVector<QPoint> centers;
+        bool eventFilter(QObject* object, QEvent* event) override
+        {
+            // Cocoa may report a stale QWidget position during exposure.
+            // Observe the actual native surface used for presentation.
+            if (event->type() == QEvent::Paint) {
+                if (auto* window = static_cast<QWidget*>(object)->windowHandle())
+                    centers.append(window->geometry().center());
+            }
+            return false;
+        }
+    } tracker;
+    QWidget host;
+    host.setStyleSheet(GUIUtil::loadStyleSheet());
+    host.resize(1000, 760);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    MNModel model(nullptr);
+    MasterNodeWizardDialog dialog(nullptr, &model, &host);
+    dialog.installEventFilter(&tracker);
+    dialog.show();
+    QTRY_VERIFY(!tracker.centers.isEmpty());
+    QTRY_VERIFY(!dialog.property("dialogPopAnimationRunning").toBool());
+    const QPoint expected = host.mapToGlobal(host.rect().center());
+    for (const QPoint& center : tracker.centers) {
+        QVERIFY2((center - expected).manhattanLength() <= 2, "Dialog moved during opening");
+    }
+
+    // A close during the next opening must not leave the old animation
+    // running or finish a later use of the same dialog.
+    dialog.hide();
+    dialog.show();
+    dialog.close();
+    QTRY_VERIFY(!dialog.isVisible());
+    dialog.show();
+    QTRY_VERIFY(!dialog.property("dialogPopAnimationRunning").toBool());
+    QVERIFY(dialog.isVisible());
+    QVERIFY(!dialog.property("dialogCloseAnimationRunning").toBool());
+    dialog.reject();
+}
+
 void GovernanceDialogTests::roundedContainerDialogsKeepCenterLockedThroughoutPopFrames()
 {
     const QString qtUtilsSource = resolveQtSourceFile("qtutils.cpp");
@@ -2337,9 +2382,9 @@ void GovernanceDialogTests::roundedContainerDialogsNonPerformanceModeAnimatesWho
              "Non-performance mode should run the longer scale duration");
     QVERIFY2(source.contains(QStringLiteral("const DialogAnimationTiming kDefaultDialogAnimationTiming")),
              "Shared animation timing table should be declared once for consistency");
-    QVERIFY2(source.contains(QStringLiteral("{370, 300, 0.75}")),
-             "Performance timing preset should include reduced overshoot");
-    QVERIFY2(source.contains(QStringLiteral("{440, 340, 0.75}")),
+    QVERIFY2(source.contains(QStringLiteral("{144, 96, 0.0}")),
+             "Performance mode should settle quickly without overshoot");
+    QVERIFY2(source.contains(QStringLiteral("{220, 160, 0.35}")),
              "Standard timing preset should include reduced overshoot");
     QVERIFY2(functionSlice.contains(QStringLiteral("timing.opacityMs")),
              "Non-performance mode should run the longer opacity duration");
@@ -4010,7 +4055,7 @@ void GovernanceDialogTests::mainScreensExposeSharedContentCardRoles()
         {QStringLiteral("send.cpp"), {QStringLiteral("recipientFormCard")}},
         {QStringLiteral("receivewidget.cpp"), {QStringLiteral("ui->layoutQR")}},
         {QStringLiteral("addresseswidget.cpp"), {QStringLiteral("ui->listAddresses"), QStringLiteral("ui->emptyContainer")}},
-        {QStringLiteral("masternodeswidget.cpp"), {QStringLiteral("ui->listMn"), QStringLiteral("ui->emptyContainer")}},
+        {QStringLiteral("masternodeswidget.cpp"), {QStringLiteral("ui->left")}},
         {QStringLiteral("governancewidget.cpp"), {QStringLiteral("ui->mainContainer"), QStringLiteral("ui->emptyContainer")}},
         {QStringLiteral("settings/settingswidget.cpp"), {QStringLiteral("ui->stackedWidgetContainer")}}
     };
@@ -4285,7 +4330,7 @@ void GovernanceDialogTests::mainScreenWidgetsNormalizePremiumRailGutters()
          }},
         {QStringLiteral("masternodeswidget.cpp"), {
              QStringLiteral("ui->container_right->setContentsMargins(0, 0, 0, 0);"),
-             QStringLiteral("ui->verticalLayout_4->removeItem(ui->verticalSpacer_8);")
+             QStringLiteral("ui->columns->setSpacing(18);")
         }},
         {QStringLiteral("coldstakingwidget.cpp"), {
              QStringLiteral("ui->rightContainer->setContentsMargins(0, 0, 0, 0);"),
@@ -4345,7 +4390,7 @@ void GovernanceDialogTests::mainScreenWidgetsRemoveOuterHeaderInsets()
         {QStringLiteral("send.cpp"), QStringLiteral("ui->left->setContentsMargins(0, 0, 0, 0);")},
         {QStringLiteral("receivewidget.cpp"), QStringLiteral("ui->left->setContentsMargins(0,0,0,20);")},
         {QStringLiteral("addresseswidget.cpp"), QStringLiteral("ui->left->setContentsMargins(0,0,0,20);")},
-        {QStringLiteral("masternodeswidget.cpp"), QStringLiteral("ui->left->setContentsMargins(0,0,0,20);")},
+        {QStringLiteral("masternodeswidget.cpp"), QStringLiteral("ui->pageLayout->setContentsMargins(28, 24, 28, 26);")},
         {QStringLiteral("coldstakingwidget.cpp"), QStringLiteral("ui->left->setContentsMargins(0,0,0,20);")}
     };
 
@@ -4387,8 +4432,8 @@ void GovernanceDialogTests::premiumRailOptionTilesWrapTextAndUseTighterStackSpac
              QStringLiteral("ui->verticalLayout_4->setSpacing(6);")
          }},
         {QStringLiteral("masternodeswidget.cpp"), {
-             QStringLiteral("ui->container_right->setSpacing(6);"),
-             QStringLiteral("ui->verticalLayout_4->setSpacing(6);")
+             QStringLiteral("ui->container_right->setSpacing(12);"),
+             QStringLiteral("ui->collateralLayout->setSpacing(8);")
         }},
         {QStringLiteral("coldstakingwidget.cpp"), {
              QStringLiteral("ui->rightContainer->setSpacing(6);"),
@@ -4846,7 +4891,13 @@ void GovernanceDialogTests::dashboardStatusBadgesExposeRestrainedSemanticStates(
     QVERIFY(stakingGlow != nullptr);
     if (stakingGlow) QVERIFY(stakingGlow->blurRadius() <= 16.0);
 
+    auto* syncStatus = widget.findChild<QLabel*>("dashboardSyncStatus");
+    QVERIFY(syncStatus);
+    widget.walletSynced(true);
+    widget.setNumConnections(1);
+    QCOMPARE(syncStatus->text(), QStringLiteral("Synced"));
     widget.setNumConnections(0);
+    QCOMPARE(syncStatus->text(), QStringLiteral("Offline"));
     QCOMPARE(connections->property("statusState").toString(), QStringLiteral("danger"));
     QVERIFY(qobject_cast<QGraphicsDropShadowEffect*>(connections->graphicsEffect()) != nullptr);
     widget.setNumConnections(1);
@@ -5010,6 +5061,16 @@ void GovernanceDialogTests::transactionsNavigationShowsFocusedActivityView()
     QCoreApplication::processEvents();
     QVERIFY(!dashboard->property("transactionsOnly").toBool());
     QVERIFY(topCards->isVisible());
+    QVERIFY(dashboardButton->isChecked());
+
+    // Dashboard shortcuts also change the selected rail item.
+    auto* send = mainWindow.findChild<QToolButton*>("btnSend");
+    auto* receive = mainWindow.findChild<QToolButton*>("btnReceive");
+    QVERIFY(send && receive);
+    mainWindow.goToSend();
+    QVERIFY(send->isChecked() && !dashboardButton->isChecked());
+    mainWindow.goToReceive();
+    QVERIFY(receive->isChecked() && !send->isChecked());
 }
 
 void GovernanceDialogTests::dashboardChartFilterExcludesPremine()
@@ -5237,6 +5298,10 @@ void GovernanceDialogTests::masternodeWidgetDoesNotExposeLegacyConfiguredMastern
         return;
     }
 
+    auto* amount = widget.findChild<QLabel*>("collateralAmount");
+    QVERIFY(amount && amount->isVisible());
+    QVERIFY(amount->contentsRect().height() >= amount->fontMetrics().height());
+    QVERIFY(amount->width() >= amount->sizeHint().width());
     QVERIFY(emptyState->isVisible());
     QVERIFY(!masternodeList->isVisible());
     QCOMPARE(mnModel.rowCount(), 0);

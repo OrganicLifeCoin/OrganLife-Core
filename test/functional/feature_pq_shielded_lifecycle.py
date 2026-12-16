@@ -9,7 +9,6 @@ import subprocess
 
 from test_framework.messages import ser_string
 from test_framework.test_framework import PivxTestFramework
-from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
@@ -107,7 +106,7 @@ class ShieldedLifecycleTest(PivxTestFramework):
         transfer_id = miner.sendrawtransaction(transfer, True)
         self.sync_mempools()
         conflict = self.fixture("transfer", locktime=1)
-        assert_raises_rpc_error(-26, "shielded-experiment-mempool-full", miner.sendrawtransaction, conflict, True)
+        assert_raises_rpc_error(-26, "shielded-experiment-mempool-conflict", miner.sendrawtransaction, conflict, True)
         transfer_block = miner.generatetoaddress(1, address)[0]
         self.sync_all()
         assert transfer_id in peer.getblock(transfer_block)["tx"]
@@ -151,15 +150,13 @@ class ShieldedLifecycleTest(PivxTestFramework):
         self.pool(withdrawal, 9, 3)
         assert_equal(miner.getbestblockhash(), withdrawal_block)
         assert miner.verifychain(4)
-        # Crash an existing partial coin-DB write before the pool's final batch.
+        # Crash after the coin and pool batch, before EvoDB publication.
         peer.invalidateblock(withdrawal_block)
         self.restart_node(1, self.extra_args[1] + ["-dbcrashratio=1", "-dbbatchsize=1"])
         peer.reconsiderblock(withdrawal_block)
         with peer.assert_debug_log(["Simulating a crash. Goodbye."]):
             self.stop_node(1)
-        peer.assert_start_raises_init_error(self.extra_args[1],
-            "Inconsistent block databases.*-reindex", ErrorMatch.PARTIAL_REGEX)
-        self.start_node(1, self.extra_args[1] + ["-reindex"])
+        self.start_node(1, self.extra_args[1])
         self.pool(withdrawal, 9, 3)
         assert_equal(peer.getbestblockhash(), withdrawal_block)
         assert peer.verifychain(4)

@@ -4,8 +4,10 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#define BOOST_TEST_NO_MAIN
 #define BOOST_TEST_MODULE OrganicLife Test Suite
 
+#include <sodium.h>
 #include "test/test_organiclife.h"
 
 #include "blockassembler.h"
@@ -76,6 +78,7 @@ namespace {
 struct CoreTestRuntime {
     CoreTestRuntime()
     {
+        if (sodium_init() < 0) throw std::runtime_error("libsodium initialization failed");
         if (!SetupNetworking()) throw std::runtime_error("Test networking initialization failed");
         SetRPCWarmupFinished();
     }
@@ -141,7 +144,6 @@ BasicTestingSetup::BasicTestingSetup(const std::string& chainName)
     ResetTierTwoAndSporks();
     SeedInsecureRand();
     evoDb.reset(new CEvoDB(1 << 20, true, true));
-    deterministicMNManager.reset(new CDeterministicMNManager(*evoDb));
     governanceVoteIndex.reset(new CGovernanceVoteIndex(*evoDb));
 }
 
@@ -179,10 +181,6 @@ TestingSetup::TestingSetup(const std::string& chainName) : BasicTestingSetup(cha
         g_connman = std::make_unique<CConnman>(0x1337, 0x1337); // Deterministic randomness for tests.
         connman = g_connman.get();
 
-        // Register EvoNotificationInterface
-        pEvoNotificationInterface = new EvoNotificationInterface();
-        RegisterValidationInterface(pEvoNotificationInterface);
-
         // Ideally we'd move all the RPC tests to the functional testing framework
         // instead of unit tests, but for now we need these here.
         RegisterAllCoreRPCCommands(tableRPC);
@@ -190,7 +188,6 @@ TestingSetup::TestingSetup(const std::string& chainName) : BasicTestingSetup(cha
         pblocktree.reset(new CBlockTreeDB(1 << 20, true));
         pcoinsdbview.reset(new CCoinsViewDB(1 << 23, true));
         pcoinsTip.reset(new CCoinsViewCache(pcoinsdbview.get()));
-        llmq::InitLLMQSystem(*evoDb, &scheduler, true);
         if (!LoadGenesisBlock()) {
             throw std::runtime_error("Error initializing block database");
         }
@@ -212,7 +209,6 @@ TestingSetup::TestingSetup(const std::string& chainName) : BasicTestingSetup(cha
 TestingSetup::~TestingSetup()
 {
         scheduler.stop();
-        llmq::InterruptLLMQSystem();
         threadGroup.interrupt_all();
         threadGroup.join_all();
         GetMainSignals().FlushBackgroundCallbacks();
@@ -221,12 +217,10 @@ TestingSetup::~TestingSetup()
         g_connman.reset();
         peerLogic.reset();
         UnloadBlockIndex();
-        delete pEvoNotificationInterface;
         pcoinsTip.reset();
         pcoinsdbview.reset();
         pblocktree.reset();
         pSporkDB.reset();
-        llmq::DestroyLLMQSystem();
 }
 
 // Test chain only available on regtest
@@ -354,3 +348,17 @@ pqanchor::Store* GetPQAnchorStore() { return nullptr; }
 CScheduler& GetNodeScheduler() { throw std::logic_error("daemon scheduler unavailable in unit tests"); }
 bool StartWalletStakingThread(CWallet*) { throw std::logic_error("daemon staking unavailable in unit tests"); }
 void StopWalletStakingThread(CWallet*) { throw std::logic_error("daemon staking unavailable in unit tests"); }
+
+#include <wallet/pqprover.h>
+
+int main(int argc, char* argv[])
+{
+#if defined(ENABLE_WALLET) && defined(ENABLE_PQ_SHIELDED_EXPERIMENT)
+    if (argc == 2 && std::string(argv[1]) == "--pq-proof-worker") return pqshwallet::WorkerMain();
+#endif
+#ifdef BOOST_TEST_ALTERNATIVE_INIT_API
+    return boost::unit_test::unit_test_main(&init_unit_test, argc, argv);
+#else
+    return boost::unit_test::unit_test_main(&init_unit_test_suite, argc, argv);
+#endif
+}

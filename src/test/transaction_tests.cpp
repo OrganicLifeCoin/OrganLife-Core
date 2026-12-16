@@ -85,7 +85,13 @@ std::string FormatScriptFlags(unsigned int flags)
     return ret.substr(0, ret.size() - 1);
 }
 
-BOOST_FIXTURE_TEST_SUITE(transaction_tests, TestingSetup)
+// These vectors test legacy script semantics, independently of PQ admission.
+struct LegacyTransactionSetup : TestingSetup {
+    LegacyTransactionSetup() {
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQ, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    }
+};
+BOOST_FIXTURE_TEST_SUITE(transaction_tests, LegacyTransactionSetup)
 
 BOOST_AUTO_TEST_CASE(tx_valid)
 {
@@ -420,7 +426,7 @@ BOOST_AUTO_TEST_CASE(test_IsStandard)
 
     // Check dust with default relay fee:
     CAmount nDustThreshold = GetDustThreshold(dustRelayFee);
-    BOOST_CHECK_EQUAL(nDustThreshold, 5460);
+    BOOST_CHECK_EQUAL(nDustThreshold, 200200);
     // dust:
     t.vout[0].nValue = nDustThreshold - 1;
     BOOST_CHECK(!IsStandardTx(t, 0, reason));

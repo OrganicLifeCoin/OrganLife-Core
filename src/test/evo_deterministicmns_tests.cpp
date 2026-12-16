@@ -84,9 +84,10 @@ BOOST_AUTO_TEST_CASE(dmn_getlistforblock_genesis_anchor)
         genesis.pprev = nullptr;
         genesis.phashBlock = &Params().GetConsensus().hashGenesisBlock;
 
-        deterministicMNManager->SetTipIndex(&genesis);
+        CDeterministicMNManager manager(*evoDb);
+        manager.SetTipIndex(&genesis);
         CDeterministicMNList list;
-        BOOST_CHECK_NO_THROW(list = deterministicMNManager->GetListAtChainTip());
+        BOOST_CHECK_NO_THROW(list = manager.GetListAtChainTip());
         BOOST_CHECK_EQUAL(list.GetAllMNsCount(), 0u);
         BOOST_CHECK_EQUAL(list.GetHeight(), -1);
     }

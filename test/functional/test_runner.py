@@ -53,7 +53,7 @@ if os.name == 'posix':
 TEST_EXIT_PASSED = 0
 TEST_EXIT_SKIPPED = 77
 
-BASE_SCRIPTS= [
+LEGACY_SCRIPTS = [
     # Scripts that are run by the travis build process.
 
     # Longest test should go first, to favor running tests in parallel
@@ -74,25 +74,6 @@ BASE_SCRIPTS= [
     'wallet_import_rescan.py',                  # ~ 204 sec
     'p2p_invalid_block.py',                     # ~ 213 sec
     'feature_reindex.py',                       # ~ 205 sec
-    'feature_pq_only.py',
-    'feature_pq_mainnet.py',
-    'feature_pq_governance.py',
-    'feature_pq_governance.py --pq-masternode',
-    'feature_pq_startup.py',
-    'feature_pq_wallet_backups.py',
-    'feature_pq_wallet_backups.py --mainnet',
-    'feature_pq_registry.py',
-    'feature_pq_operator.py',
-    'feature_pq_operator_recovery.py',
-    'feature_pq_masternode_wallet.py',
-    'feature_pq_masternode_payments.py',
-    'feature_pq_masternode_payments.py --pos',
-    'feature_pq_peer_auth.py',
-    'feature_pq_finality_smoke.py',
-    'feature_pq_cache.py',
-    'feature_pq_pos.py',
-    'feature_pq_pos.py --pq-registry',
-    'feature_pq_deep_reorg.py',
     'rpc_scantxoutset.py',
     'feature_logging.py',                       # ~ 195 sec
     'wallet_multiwallet.py',                    # ~ 190 sec
@@ -166,6 +147,8 @@ BASE_SCRIPTS= [
     'feature_forkguard_recovery.py',
     'feature_help.py',                          # ~ 30 sec
     'feature_shutdown.py',
+    'mining_getblocktemplate_longpoll.py',
+    'p2p_sendheaders.py',
 
     # Don't append tests at the end to avoid merge conflicts
     # Put them in a random line within the section that fits their approximate run-time
@@ -225,21 +208,6 @@ EXTENDED_SCRIPTS = [
     'sapling_fillblock.py',                     # ~ 780 sec
     'feature_fee_estimation.py',                # ~ 360 sec
     # vv Tests less than 5m vv
-    'feature_pq_finality_smoke.py --round-recovery',
-    'feature_pq_finality_smoke.py --reindex',
-    'feature_pq_finality_smoke.py --automatic-bootstrap',
-    'feature_pq_finality_smoke.py --automatic-bootstrap --reindex',
-    'feature_pq_finality_smoke.py --automatic-bootstrap --crash-recovery',
-    'feature_pq_finality_smoke.py --committee-transitions',
-    'feature_pq_finality_smoke.py --collateral-spend',
-    'feature_pq_finality_smoke.py --crash-recovery',
-    'feature_pq_finality_smoke.py --bootstrap-mismatch',
-    'feature_pq_finality_smoke.py --conflicting-fork',
-    'feature_pq_finality_smoke.py --certified-fork',
-    'feature_pq_finality_smoke.py --peer-fork',
-    'feature_pq_finality_smoke.py --service-envelopes',
-    'feature_pq_finality_smoke.py --service-heartbeats',
-    'feature_pq_finality_smoke.py --emergency-recovery',
     # vv Tests less than 2m vv
     # vv Tests less than 60s vv
     #'p2p_feefilter.py',
@@ -293,13 +261,58 @@ LEGACY_SKIP_TESTS = [
 ]
 
 # Place the lists with the longest tests (on average) first
-ALL_SCRIPTS = EXTENDED_SCRIPTS + TIERTWO_SCRIPTS + SAPLING_SCRIPTS + BASE_SCRIPTS
-
-NON_SCRIPTS = [
-    # Optional experimental build and an explicitly supplied standalone prover.
+BASE_SCRIPTS = [
+    'p2p_pq_legacy_inv_crash.py',
+    'feature_pq_finality.py',
+    'feature_pq_finality_smoke.py --catch-up',
+    'feature_pq_finality_smoke.py --catch-up --encrypted',
+    'feature_pq_only.py',
+    'feature_pq_hd.py',
+    'feature_pq_hd.py --encrypted',
+    'feature_pq_transport.py',
+    'feature_pq_transport.py --mainnet',
+    'feature_pq_mainnet.py',
+    'feature_pq_governance.py',
+    'feature_pq_governance.py --pq-masternode',
+    'feature_pq_startup.py',
+    'feature_pq_wallet_backups.py',
+    'feature_pq_wallet_backups.py --mainnet',
+    'feature_pq_registry.py',
+    'feature_pq_operator.py',
+    'feature_pq_operator_recovery.py',
+    'feature_pq_masternode_wallet.py',
+    'feature_pq_masternode_payments.py',
+    'feature_pq_masternode_payments.py --pos',
+    'feature_pq_peer_auth.py',
+    'feature_pq_finality_smoke.py',
+    'feature_pq_cache.py',
+    'feature_pq_flush_recovery.py',
+    'feature_pq_pos.py',
+    'feature_pq_pos.py --pq-registry',
+    'feature_pq_deep_reorg.py',
+    'feature_pq_finality_smoke.py --round-recovery',
+    'feature_pq_finality_smoke.py --reindex',
+    'feature_pq_finality_smoke.py --automatic-bootstrap',
+    'feature_pq_finality_smoke.py --automatic-bootstrap --reindex',
+    'feature_pq_finality_smoke.py --automatic-bootstrap --crash-recovery',
+    'feature_pq_finality_smoke.py --committee-transitions',
+    'feature_pq_finality_smoke.py --collateral-spend',
+    'feature_pq_finality_smoke.py --crash-recovery',
+    'feature_pq_finality_smoke.py --bootstrap-mismatch',
+    'feature_pq_finality_smoke.py --conflicting-fork',
+    'feature_pq_finality_smoke.py --certified-fork',
+    'feature_pq_finality_smoke.py --peer-fork',
+    'feature_pq_finality_smoke.py --service-envelopes',
+    'feature_pq_finality_smoke.py --service-heartbeats',
+    'feature_pq_finality_smoke.py --emergency-recovery',
     'feature_pq_shielded_experiment.py',
     'feature_pq_shielded_lifecycle.py',
     'feature_pq_shielded_wallet.py',  # Optional node with native wallet proving.
+]
+ALL_SCRIPTS = EXTENDED_SCRIPTS + TIERTWO_SCRIPTS + SAPLING_SCRIPTS + LEGACY_SCRIPTS + BASE_SCRIPTS
+
+NON_SCRIPTS = [
+    # Optional experimental build and an explicitly supplied standalone prover.
     # These are python files that live in the functional tests directory, but are not test scripts.
     "combine_logs.py",
     "create_cache.py",
@@ -396,7 +409,7 @@ def main():
             if len(test_list) == 0:
                 # No individual tests (or sub-list) have been specified.
                 # Run all base tests, and optionally run extended tests.
-                test_list = TIERTWO_SCRIPTS + SAPLING_SCRIPTS + BASE_SCRIPTS
+                test_list = list(BASE_SCRIPTS)
                 if args.extended:
                     # place the EXTENDED_SCRIPTS first since the three longest ones
                     # are there and the list is shorter
@@ -477,7 +490,7 @@ def run_tests(test_list, src_dir, build_dir, exeext, tmpdir, jobs=1, enable_cove
     else:
         coverage = None
 
-    if len(test_list) > 1 and jobs > 1:
+    if len(test_list) > 1 and jobs > 1 and any(t not in BASE_SCRIPTS for t in test_list):
         # Populate cache
         # Send a ping message every 5 minutes to not get stalled on Travis.
         import threading
@@ -589,7 +602,11 @@ class TestHandler:
 
     def get_next(self):
         while self.num_running < self.num_jobs and self.test_list:
-            # Add tests
+            # Each standalone prover can use several GiB. Never overlap it
+            # with another proof or with multi-node finality scenarios.
+            if self.jobs and (self.test_list[0].startswith("feature_pq_shielded") or
+                              any(job[0].startswith("feature_pq_shielded") for job in self.jobs)):
+                break
             self.num_running += 1
             t = self.test_list.pop(0)
             portseed = len(self.test_list) + self.portseed_offset
@@ -597,6 +614,9 @@ class TestHandler:
             log_stdout = tempfile.SpooledTemporaryFile(max_size=2**16)
             log_stderr = tempfile.SpooledTemporaryFile(max_size=2**16)
             test_argv = t.split()
+            if test_argv[0] in ("feature_pq_shielded_experiment.py", "feature_pq_shielded_lifecycle.py"):
+                prover = os.path.join(self.tests_dir, "../../contrib/pq-shielded-prototype/target/release/pq-shielded-stark-benchmark")
+                test_argv.append("--fixture-prover=" + os.environ.get("OLC_FIXTURE_PROVER", prover))
             testdir = "{}/{}_{}".format(self.tmpdir, re.sub(".py$", "", test_argv[0]), portseed)
             tmpdir_arg = ["--tmpdir={}".format(testdir)]
             self.jobs.append((t,

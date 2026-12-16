@@ -7,6 +7,7 @@ class PQWidgetTests : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
+    void faqWithoutModels();
     void backupIsOptional();
     void masternodeControllerNavigation_data();
     void masternodeControllerNavigation();
@@ -19,8 +20,10 @@ private Q_SLOTS:
     void actualWalletUnloadQuiescesModel();
     void balancePollingDoesNotInvertChainLock();
     void shieldedReceiverAndSendEntry();
+    void shieldedPreflightRejectsDustAndRollsBackKeys();
     void standardReceiveUsesPQAddressAndBackup();
     void standardSendUsesPQBackupAndHistory();
+    void restoreProgressDialogBlocksCloseWhileRunning();
     void chartPeriodsExistBeforeFirstReward();
 };
 #endif

@@ -145,8 +145,8 @@ class PQPoSTest(PivxTestFramework):
             assert_equal(node.listbanned(), [])
             assert node.getconnectioncount() > 0
 
-        # Reproduce two stakers extending equal-work branches. Local arrival
-        # order must not keep otherwise connected nodes on equal-work forks.
+        # Equal-work PoS competitors cannot displace the locally accepted tip
+        # by varying header bits. Both peers must converge on the next block.
         for depth in (1, 3, 1):
             self.log.info("Rejoining equal-work PoS branches of depth %d", depth)
             self.disconnect_nodes(0, 1)
@@ -172,15 +172,17 @@ class PQPoSTest(PivxTestFramework):
             assert tips[0] != tips[1]
             assert_equal(headers[0]["height"], headers[1]["height"])
             assert_equal(headers[0]["chainwork"], headers[1]["chainwork"])
-            expected = min(tips, key=lambda tip: int(tip, 16))
             self.connect_nodes(0, 1)
-            self.sync_blocks(timeout=20)
+            for node, tip in zip(self.nodes, tips):
+                node.syncwithvalidationinterfacequeue()
+                assert_equal(node.getbestblockhash(), tip)
+            expected = self.mine(mining_address, node_index=0, sync=False)[0]
+            self.sync_blocks(timeout=30)
             for node in self.nodes:
                 assert_equal(node.getbestblockhash(), expected)
                 assert_equal(node.listbanned(), [])
 
-        # On-disk block indices lose their arrival sequence on restart. The
-        # choice must still agree without the peer forcing a heavier branch.
+        # The heavier branch must survive restart.
         for index in range(self.num_nodes):
             self.restart_node(index, extra_args=self.extra_args[index] + ["-mocktime=%d" % self.mocktime])
             assert_equal(self.nodes[index].getbestblockhash(), expected)

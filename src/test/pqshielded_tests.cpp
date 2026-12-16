@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying file COPYING.
 #include <test/test_organiclife.h>
 #include <pqshielded.h>
+#include <undo.h>
 #include <pqshieldedstate.h>
 #include <chainparams.h>
 #include <streams.h>
@@ -281,7 +282,7 @@ BOOST_AUTO_TEST_CASE(owned_note_public_state_tracks_undo_and_rejects_corruption)
     view.SetPQShieldedRecord(nk, pqshielded::Bytes{1});
     BOOST_CHECK_THROW(pqshielded::LookupNote(view, commitment, nullifier), std::ios_base::failure);
 }
-BOOST_AUTO_TEST_CASE(public_activation_follows_parent_median_and_reverses)
+BOOST_AUTO_TEST_CASE(public_activation_disabled_even_after_old_deadlines)
 {
     constexpr int height = 100000;
     for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
@@ -298,7 +299,8 @@ BOOST_AUTO_TEST_CASE(public_activation_follows_parent_median_and_reverses)
         BOOST_REQUIRE_EQUAL(before, start - 1);
         BOOST_REQUIRE_EQUAL(at, start);
         BOOST_CHECK(!pqshielded::Active(*params, height, before));
-        BOOST_CHECK(pqshielded::Active(*params, height, at));
+        BOOST_CHECK(!pqshielded::Active(*params, height, at));
+        BOOST_CHECK(!pqshielded::Active(*params, height, INT64_MAX));
         auto tx = Transaction(1, pq::KeyID{});
         pqshielded::Payload payload;
         payload.statement = Statement(1, 0, 0, 1, 1, 1);
@@ -307,7 +309,7 @@ BOOST_AUTO_TEST_CASE(public_activation_follows_parent_median_and_reverses)
         std::string reason;
         BOOST_CHECK(!pq::CheckContext(CTransaction(tx), *params, height, reason, before));
         BOOST_CHECK_EQUAL(reason, "bad-shielded-experiment-not-active");
-        BOOST_REQUIRE(pq::CheckContext(CTransaction(tx), *params, height, reason, at));
+        BOOST_REQUIRE(!pq::CheckContext(CTransaction(tx), *params, height, reason, at));
         CCoinsViewDB database(1 << 20, true);
         CCoinsViewCache view(&database);
         pqshielded::RecordUndo init, next;
@@ -315,10 +317,7 @@ BOOST_AUTO_TEST_CASE(public_activation_follows_parent_median_and_reverses)
         BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
         BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height, init, at, before));
         BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height + 1, next, at + 1, at));
-        BOOST_CHECK_EQUAL(pqshielded::RequirePool(view).frontier.Count(), 0U);
-        BOOST_REQUIRE(pqshielded::RestoreChanges(view, init));
         BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
-        BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height, next, at, before));
     }
 }
 
@@ -354,7 +353,7 @@ BOOST_AUTO_TEST_CASE(local_activation_structure_and_fee_accounting)
         for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
             auto params = CreateChainParams(network);
             BOOST_CHECK(pq::CheckStructure(transaction, *params, reason));
-            BOOST_CHECK(pq::CheckContext(transaction, *params, 100000, reason, pqshielded::MAINNET_MTP));
+            BOOST_CHECK(!pq::CheckContext(transaction, *params, 100000, reason, INT64_MAX));
             BOOST_CHECK(!pq::CheckContext(transaction, *params, 200, reason));
         }
         auto large = tx;
@@ -413,6 +412,266 @@ BOOST_AUTO_TEST_CASE(block_proof_count_budget)
     BOOST_CHECK(!CheckBlock(block, two, false, false, false));
     BOOST_CHECK_EQUAL(two.GetRejectReason(), "bad-blk-shielded-experiment-count");
 }
+BOOST_FIXTURE_TEST_CASE(shielded_replacement_is_a_nonmutating_quote, RegTestingSetup)
+{
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    std::string reason;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view,
+        PoolStatement(pqshielded::LoadPool(view), 0, 10 * COIN, 0, 1, 0, 1), changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    const auto funded = pqshielded::LoadPool(view);
+    const auto make = [&](CAmount fee, uint64_t digest) {
+        auto tx = Transaction(1, pq::KeyID{});
+        pqshielded::Payload payload;
+        payload.statement = PoolStatement(funded, 1, 0, 0, fee, 1, 1, digest);
+        payload.proof = {1};
+        tx.extraPayload = pqshielded::EncodePayload(payload);
+        return CTransaction(tx);
+    };
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    const auto first = make(1, 100);
+    pool.addUnchecked(first.GetHash(), entry.Fee(1).FromTx(first));
+    CTransactionRef victim;
+    BOOST_REQUIRE(pool.CheckPQShielded(make(COIN, 100), view, 201, reason, &victim));
+    BOOST_REQUIRE(victim);
+    BOOST_CHECK(victim->GetHash() == first.GetHash());
+    BOOST_CHECK(pool.exists(first.GetHash()));
+    BOOST_CHECK(!pool.CheckPQShielded(make(2, 100), view, 201, reason, &victim));
+    BOOST_CHECK(!victim);
+    for (unsigned i = 1; i < 8; ++i) {
+        const auto tx = make(2, 100 + 2 * i);
+        pool.addUnchecked(tx.GetHash(), entry.Fee(2).FromTx(tx));
+    }
+    BOOST_CHECK(!pool.CheckPQShielded(make(2, 300), view, 201, reason, &victim));
+    BOOST_CHECK_EQUAL(reason, "shielded-experiment-mempool-full");
+    BOOST_REQUIRE(pool.CheckPQShielded(make(COIN, 300), view, 201, reason, &victim));
+    BOOST_REQUIRE(victim);
+    BOOST_CHECK(victim->GetHash() == first.GetHash());
+    BOOST_CHECK_EQUAL(pool.size(), 8U);
+}
+
+BOOST_FIXTURE_TEST_CASE(shielded_parent_outputs_are_rejected_before_confirmation, RegTestingSetup)
+{
+    mldsa44::Key key;
+    BOOST_REQUIRE(key.Generate());
+    const auto id = pq::GetID(key.GetPublicKey(), Params().NetworkIDString());
+    BOOST_REQUIRE(id);
+    const CScript script = pq::GetScript(*id);
+
+    CMutableTransaction parentM;
+    parentM.nVersion = 3;
+    parentM.nType = CTransaction::PQ;
+    parentM.sapData = nullopt;
+    parentM.vin.emplace_back(GetRandHash(), 0);
+    parentM.vout.emplace_back(100 * COIN, script);
+    parentM.extraPayload = std::vector<unsigned char>{1, pqshielded::MODE};
+    const CTransactionRef parent = MakeTransactionRef(parentM);
+    BOOST_REQUIRE(pqshielded::IsExperiment(*parent));
+
+    CMutableTransaction childM;
+    childM.nVersion = 3;
+    childM.nType = CTransaction::PQ;
+    childM.sapData = nullopt;
+    childM.vin.emplace_back(parent->GetHash(), 0);
+    childM.vout.emplace_back(99 * COIN, script);
+    pq::Payload payload;
+    payload.mode = pq::TRANSFER;
+    payload.authorizations.resize(1);
+    payload.authorizations[0].public_key = key.GetPublicKey();
+    payload.authorizations[0].signature.fill(0);
+    childM.extraPayload = pq::EncodePayload(payload);
+    const std::vector<CTxOut> prevouts{parent->vout[0]};
+    const auto context = pq::SignatureContext(Params().NetworkIDString());
+    BOOST_REQUIRE(context);
+    const auto message = pq::SignatureMessage(childM, prevouts, payload,
+                                              Params().GetConsensus().hashGenesisBlock, 0);
+    std::vector<unsigned char> signature;
+    BOOST_REQUIRE(!message.empty());
+    BOOST_REQUIRE(key.Sign(message, *context, signature));
+    BOOST_REQUIRE_EQUAL(signature.size(), payload.authorizations[0].signature.size());
+    std::copy(signature.begin(), signature.end(), payload.authorizations[0].signature.begin());
+    childM.extraPayload = pq::EncodePayload(payload);
+
+    TestMemPoolEntryHelper entry;
+    mempool.clear();
+    BOOST_REQUIRE(mempool.addUnchecked(parent->GetHash(), entry.FromTx(*parent)));
+    CValidationState state;
+    {
+        LOCK(cs_main);
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, state, MakeTransactionRef(childM), false, nullptr, true));
+    }
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "unconfirmed-shielded-output");
+    BOOST_CHECK(!mempool.exists(childM.GetHash()));
+    mempool.clear();
+}
+
+BOOST_FIXTURE_TEST_CASE(shielded_replacement_capacity_requires_extra_input_room, RegTestingSetup)
+{
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    std::string reason;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view,
+        PoolStatement(pqshielded::LoadPool(view), 0, 10 * COIN, 0, 1, 0, 1), changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    const auto funded = pqshielded::LoadPool(view);
+    const auto make = [&](CAmount fee, uint64_t digest, bool twoInputs = false) {
+        auto tx = Transaction(1, pq::KeyID{});
+        if (twoInputs) tx.vin.emplace_back(GetRandHash(), 0);
+        pqshielded::Payload payload;
+        payload.statement = PoolStatement(funded, 1, 0, 0, fee, twoInputs ? 2 : 1, 1, digest);
+        payload.proof = {1};
+        tx.extraPayload = pqshielded::EncodePayload(payload);
+        return CTransaction(tx);
+    };
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    const CTransaction victim = make(1, 100);
+    pool.addUnchecked(victim.GetHash(), entry.Fee(1).FromTx(victim));
+    const CTransaction replacement = make(1000, 300);
+    const CTxMemPoolEntry replacementEntry = entry.Fee(1000).FromTx(replacement);
+    const CTxMemPoolEntry victimEntry = entry.Fee(1).FromTx(victim);
+    const size_t after = pool.DynamicMemoryUsage() - victimEntry.DynamicMemoryUsage() +
+                         replacementEntry.DynamicMemoryUsage();
+    BOOST_CHECK(pool.ReplacementFits(MakeTransactionRef(victim), replacementEntry, after));
+    BOOST_CHECK(!pool.ReplacementFits(MakeTransactionRef(victim), replacementEntry, after - 1));
+    const CTransaction twoInputReplacement = make(1000, 300, true);
+    const CTxMemPoolEntry twoInputEntry = entry.Fee(1000).FromTx(twoInputReplacement);
+    const size_t twoInputAfter = pool.DynamicMemoryUsage() - victimEntry.DynamicMemoryUsage() +
+                                 twoInputEntry.DynamicMemoryUsage();
+    BOOST_CHECK(!pool.ReplacementFits(MakeTransactionRef(victim), twoInputEntry, twoInputAfter));
+    BOOST_CHECK(pool.ReplacementFits(MakeTransactionRef(victim), twoInputEntry, twoInputAfter + 128));
+}
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+BOOST_FIXTURE_TEST_CASE(shielded_full_queue_tie_evicts_larger_transaction, RegTestingSetup)
+{
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    std::string reason;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view,
+        PoolStatement(pqshielded::LoadPool(view), 0, 10 * COIN, 0, 1, 0, 1), changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    const auto funded = pqshielded::LoadPool(view);
+    const auto make = [&](CAmount fee, uint64_t digest, size_t proofSize) {
+        auto tx = Transaction(1, pq::KeyID{});
+        pqshielded::Payload payload;
+        payload.statement = PoolStatement(funded, 1, 0, 0, fee, 1, 1, digest);
+        payload.proof.assign(proofSize, 1);
+        tx.extraPayload = pqshielded::EncodePayload(payload);
+        return CTransaction(tx);
+    };
+    const CTransaction smaller = make(10, 100, 1);
+    const CTransaction larger = make(10, 200, 1000);
+    BOOST_REQUIRE_GT(larger.GetTotalSize(), smaller.GetTotalSize());
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(smaller.GetHash(), entry.Fee(10).FromTx(smaller));
+    pool.addUnchecked(larger.GetHash(), entry.Fee(10).FromTx(larger));
+    for (uint64_t i = 0; i < 6; ++i) {
+        const CTransaction other = make(20, 300 + 2 * i, 1);
+        pool.addUnchecked(other.GetHash(), entry.Fee(20).FromTx(other));
+    }
+    BOOST_REQUIRE_EQUAL(pool.GetPQShieldedPending().size(), 8U);
+    const CTransaction replacement = make(COIN, 500, 1);
+    CTransactionRef victim;
+    BOOST_REQUIRE_MESSAGE(pool.CheckPQShielded(replacement, view, 201, reason, &victim), reason);
+    BOOST_REQUIRE(victim);
+    BOOST_CHECK(victim->GetHash() == larger.GetHash());
+}
+
+BOOST_FIXTURE_TEST_CASE(reorg_evicts_descendants_of_shielded_parent, RegTestingSetup)
+{
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    std::string reason;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view,
+        PoolStatement(pqshielded::LoadPool(view), 0, 10 * COIN, 0, 1, 0, 1), changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    const auto funded = pqshielded::LoadPool(view);
+    auto parentM = Transaction(1, pq::KeyID{});
+    pqshielded::Payload shieldedPayload;
+    shieldedPayload.statement = PoolStatement(funded, 1, 0, 0, 1, 1, 1, 100);
+    shieldedPayload.proof = {1};
+    parentM.extraPayload = pqshielded::EncodePayload(shieldedPayload);
+    const CTransaction parent(parentM);
+    BOOST_REQUIRE(pqshielded::IsExperiment(parent));
+
+    CMutableTransaction childM;
+    childM.nVersion = 3;
+    childM.nType = CTransaction::PQ;
+    childM.sapData = nullopt;
+    childM.vin.emplace_back(COutPoint(parent.GetHash(), 0));
+    childM.vout.emplace_back(89, pq::GetScript(pq::KeyID{}));
+    pq::Payload childPayload;
+    childPayload.mode = pq::TRANSFER;
+    childPayload.authorizations.resize(1);
+    childM.extraPayload = pq::EncodePayload(childPayload);
+    const CTransaction child(childM);
+
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    BOOST_REQUIRE(pool.addUnchecked(child.GetHash(), entry.FromTx(child)));
+    BOOST_REQUIRE(pool.addUnchecked(parent.GetHash(), entry.FromTx(parent)));
+    BOOST_CHECK_EQUAL(pool.GetEntry(parent.GetHash())->GetCountWithDescendants(), 1U);
+    pool.UpdateTransactionsFromBlock({parent.GetHash()});
+    BOOST_REQUIRE_EQUAL(pool.GetEntry(parent.GetHash())->GetCountWithDescendants(), 2U);
+
+    LOCK(cs_main);
+    pool.removeForReorg(&view, 201, 0);
+    BOOST_CHECK(pool.exists(parent.GetHash()));
+    BOOST_CHECK(!pool.exists(child.GetHash()));
+    BOOST_CHECK_EQUAL(pool.GetEntry(parent.GetHash())->GetCountWithDescendants(), 1U);
+}
+
+BOOST_FIXTURE_TEST_CASE(shielded_replacement_restore_skips_expired_victim, RegTestingSetup)
+{
+    CCoinsViewDB database(1 << 20, true);
+    CCoinsViewCache view(&database);
+    view.SetBestBlock(uint256S("01"));
+    pqshielded::RecordChanges changes;
+    pqshielded::RecordUndo undo;
+    std::string reason;
+    BOOST_REQUIRE(pqshielded::PreparePoolTransition(view,
+        PoolStatement(pqshielded::LoadPool(view), 0, 10 * COIN, 0, 1, 0, 1), changes, reason));
+    BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, undo));
+    const auto funded = pqshielded::LoadPool(view);
+    auto tx = Transaction(1, pq::KeyID{});
+    pqshielded::Payload payload;
+    payload.statement = PoolStatement(funded, 1, 0, 0, 1, 1, 1, 100);
+    payload.proof = {1};
+    tx.extraPayload = pqshielded::EncodePayload(payload);
+    const CTransaction victim(tx);
+    TestMemPoolEntryHelper entry;
+    entry.Time(100).Fee(1);
+    const CTxMemPoolEntry previousEntry = entry.FromTx(victim);
+    CTxMemPool pool(CFeeRate(0));
+    BOOST_REQUIRE(pool.addUnchecked(victim.GetHash(), previousEntry));
+    pool.removeRecursive(victim, MemPoolRemovalReason::REPLACED);
+    BOOST_CHECK(!pool.exists(victim.GetHash()));
+    BOOST_CHECK(!RestoreReplacedTransaction(pool, MakeTransactionRef(victim), previousEntry, 101));
+    BOOST_CHECK(!pool.exists(victim.GetHash()));
+    const auto restored = RestoreReplacedTransaction(pool, MakeTransactionRef(victim), previousEntry, 100);
+    BOOST_REQUIRE(restored);
+    BOOST_CHECK(restored->GetHash() == victim.GetHash());
+    BOOST_CHECK(pool.exists(victim.GetHash()));
+    pool.removeRecursive(victim, MemPoolRemovalReason::EXPIRY);
+}
+#endif
+
 BOOST_FIXTURE_TEST_CASE(mempool_budget_cleanup_and_state_conflicts, RegTestingSetup)
 {
     CCoinsViewDB database(1 << 20, true);
@@ -437,7 +696,15 @@ BOOST_FIXTURE_TEST_CASE(mempool_budget_cleanup_and_state_conflicts, RegTestingSe
     TestMemPoolEntryHelper entry;
     pool.addUnchecked(first.GetHash(), entry.Fee(1).FromTx(first));
     BOOST_CHECK(!pool.CheckPQShielded(CTransaction(second), view, 201, reason));
-    BOOST_CHECK_EQUAL(reason, "shielded-experiment-mempool-full");
+    BOOST_CHECK_EQUAL(reason, "shielded-experiment-mempool-conflict");
+    auto independent = tx;
+    auto independentPayload = payload;
+    independentPayload.statement = PoolStatement(funded, 1, 0, 0, 1, 1, 1, 200);
+    independent.extraPayload = pqshielded::EncodePayload(independentPayload);
+    BOOST_REQUIRE(pool.CheckPQShielded(CTransaction(independent), view, 201, reason));
+    pool.addUnchecked(independent.GetHash(), entry.FromTx(CTransaction(independent)));
+    BOOST_CHECK_EQUAL(pool.GetPQShieldedPending().size(), 2U);
+    pool.removeRecursive(CTransaction(independent));
     pool.removeRecursive(first);
     BOOST_REQUIRE(pool.CheckPQShielded(CTransaction(second), view, 201, reason));
     pool.addUnchecked(first.GetHash(), entry.FromTx(first));
@@ -493,7 +760,7 @@ BOOST_AUTO_TEST_CASE(record_changes_reject_invalid_or_unsupported_storage)
     CCoinsViewCache view(&unsupported);
     pqshielded::RecordUndo undo;
     BOOST_CHECK(!pqshielded::ApplyChanges(view, {{pqshielded::Bytes(65), pqshielded::Bytes{2}}}, undo));
-    BOOST_CHECK(!pqshielded::ApplyChanges(view, {{{1}, pqshielded::Bytes(16385)}}, undo));
+    BOOST_CHECK(!pqshielded::ApplyChanges(view, {{{1}, pqshielded::Bytes(pqshielded::MAX_RECORD_VALUE + 1)}}, undo));
     BOOST_CHECK(undo.entries.empty());
     view.SetPQShieldedRecord({1}, pqshielded::Bytes{2});
     BOOST_CHECK(!view.Flush());
@@ -792,6 +1059,19 @@ BOOST_AUTO_TEST_CASE(typed_pool_bounds_roots_and_duplicate_commitments)
     BOOST_REQUIRE(pqshielded::PreparePoolTransition(view, PoolStatement(current, 1, 0, 0, 0, 2, 2, 1000), changes, reason));
     pqshielded::RecordUndo full_window;
     BOOST_REQUIRE(pqshielded::ApplyChanges(view, changes, full_window));
+    CBlockUndo stored, decoded;
+    stored.vtxundo.resize(1);
+    BOOST_REQUIRE(pqshielded::EncodeUndoDelta(full_window, stored.shielded));
+    BOOST_CHECK_LT(stored.shielded.size(), 2048U);
+    CDataStream disk(SER_DISK, 0);
+    disk << stored << CBlockUndo{};
+    disk >> decoded;
+    BOOST_CHECK(decoded.shielded == stored.shielded);
+    BOOST_CHECK_EQUAL(decoded.vtxundo.size(), 1U);
+    decoded.shielded[1] ^= 1;
+    BOOST_CHECK(!pqshielded::RestoreUndoDelta(view, decoded.shielded));
+    disk >> decoded;
+    BOOST_CHECK(decoded.shielded.empty() && decoded.vtxundo.empty() && disk.empty());
     BOOST_REQUIRE(pqshielded::SaveBlockUndo(view, uint256S("02"), full_window));
     BOOST_REQUIRE(pqshielded::UndoBlock(view, uint256S("02")));
     BOOST_CHECK(pqshielded::LoadPool(view).frontier.Root() == current.frontier.Root());

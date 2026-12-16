@@ -9,6 +9,8 @@
 #undef private
 
 #include "activemasternode.h"
+#include <evo/evodb.h>
+#include <bls/bls_worker.h>
 #include "evo/deterministicmns.h"
 #include "llmq/quorums_connections.h"
 
@@ -64,7 +66,8 @@ BOOST_FIXTURE_TEST_CASE(get_quorum_relay_members, BasicTestingSetup)
 
 BOOST_FIXTURE_TEST_CASE(dkg_handler_preserves_session_when_init_fails, RegTestingSetup)
 {
-    auto& dkgManager = *llmq::quorumDKGSessionManager;
+    CBLSWorker worker;
+    llmq::CDKGSessionManager dkgManager(evoDb->GetRawDB(), worker);
     auto& handler = dkgManager.dkgSessionHandlers.at(Consensus::LLMQ_TEST);
 
     auto oldSession = std::make_shared<llmq::CDKGSession>(handler.params, dkgManager.blsWorker, dkgManager);

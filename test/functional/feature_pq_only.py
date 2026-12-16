@@ -36,13 +36,16 @@ class PQOnlyTest(PivxTestFramework):
         for command in [
                 "getnewaddress", "dumpprivkey", "importprivkey", "dumpwallet",
                 "signmessage", "sendtoaddress", "getnewstakingaddress", "delegatestake",
-                "createmultisig", "verifymessage", "validateaddress",
+                "createmultisig", "verifymessage",
                 "createrawtransaction", "signrawtransaction", "getbestsaplinganchor",
                 "getbestchainlock", "mnsync", "spork", "getmasternodecount",
                 "generateblskeypair", "listquorums", "generate",
                 "setgenerate"]:
             assert_raises_rpc_error(-32601, "Method not found", getattr(miner, command))
 
+        assert miner.validateaddress(mining_address)["ismine"]
+        assert not miner.validateaddress(receive_address)["ismine"]
+        assert not miner.validateaddress(receive_address + "a")["isvalid"]
         blocks = miner.generatetoaddress(1, mining_address)
         first_reward = miner.getblock(blocks[0], 2)["tx"][0]["vout"][0]["value"]
         assert_equal(miner.getwalletinfo()["immature_balance"], first_reward)
@@ -80,7 +83,39 @@ class PQOnlyTest(PivxTestFramework):
         assert_equal(miner.getbalance(), sum(coin["amount"] for coin in miner.listpqunspent()))
         for node in self.nodes:
             assert_equal(node.getwalletinfo()["unlocked_until"], 0)
-        assert receiver.gettransaction(payment["txid"])["confirmations"] > 0
+        incoming = receiver.gettransaction(payment["txid"])
+        outgoing = miner.gettransaction(payment["txid"])
+        assert incoming["confirmations"] > 0
+        assert_equal(incoming["amount"], 5)
+        assert_equal(incoming["details"][0]["category"], "receive")
+        assert_equal(outgoing["amount"], -5)
+        assert_equal(outgoing["fee"], -payment["fee"])
+        assert_equal(outgoing["details"][0]["category"], "send")
+        assert_equal(receiver.listtransactions()[0]["amount"], 5)
+        assert_equal(receiver.listsinceblock()["transactions"][0]["amount"], 5)
+        outputs = [{"txid": payment["txid"], "vout": incoming["details"][0]["vout"]}]
+        assert receiver.lockunspent(False, outputs)
+        assert_equal(receiver.listlockunspent(), outputs)
+        assert receiver.lockunspent(True)
+        assert_equal(receiver.listlockunspent(), [])
+        receiver.setlabel(mining_address, "first miner")
+        # Advance mocktime well past TIMESTAMP_WINDOW (2h) and unlock via RPC before rescan
+        # to verify P0-06 (walletpassphrase must never populate legacy keypool / nTimeFirstKey).
+        future_time = receiver.getblockheader(receiver.getbestblockhash())["time"] + 86400
+        receiver.setmocktime(future_time)
+        receiver.walletpassphrase("pq-only-passphrase", 600)
+        receiver.walletlock()
+        self.restart_node(1, self.extra_args[1] + ["-rescan"])
+        receiver = self.nodes[1]
+        assert_equal(receiver.getbalance(), 5)
+        assert_equal(receiver.validateaddress(mining_address)["label"], "first miner")
+        miner.walletpassphrase("pq-only-passphrase", 600)
+        miner.generatetoaddress(3, mining_address)
+        merged = miner.consolidatepqutxos()
+        summary = miner.gettransaction(merged["txid"])
+        assert_equal(summary["amount"], 0)
+        assert_equal(summary["fee"], -merged["fee"])
+        assert_equal([item["category"] for item in summary["details"]], ["send", "receive"])
 
 
 if __name__ == "__main__":

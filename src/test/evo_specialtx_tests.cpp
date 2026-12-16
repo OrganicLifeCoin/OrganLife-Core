@@ -14,6 +14,7 @@
 #include "core_io.h"
 #include "evo/providertx.h"
 #include "evo/governancevotetx.h"
+#include "evo/evodb.h"
 #include "evo/specialtx_validation.h"
 #include "llmq/quorums_commitment.h"
 #include "messagesigner.h"
@@ -567,6 +568,7 @@ BOOST_AUTO_TEST_CASE(gov_votecast_accepts_same_block_lock_without_mempool_lookup
                              pq::GetScript(recipientKey.id), 100 * COIN,
                              proposalStart, GetRandHash());
     BOOST_REQUIRE(g_budgetman.AddPQProposal(proposal, govActivationHeight - 1, GetTime()));
+    evoDb->Write(std::make_pair(EVODB_GOV_PROPOSAL, proposal.GetHash()), proposal);
     const uint256 proposalHash = proposal.GetHash();
     const CAmount lockAmount = 40 * COIN;
     const uint32_t unlockHeight = proposal.GetBlockEnd() + 1;

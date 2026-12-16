@@ -4,6 +4,7 @@
 #include "blockassembler.h"
 #include "chainparams.h"
 #include "coins.h"
+#include "masternode-payments.h"
 #include "miner.h"
 #include "pqaddress.h"
 #include "pqtransaction.h"
@@ -60,6 +61,25 @@ void ConnectMainnetBlock(const CBlock& block)
 
 BOOST_FIXTURE_TEST_SUITE(pq_mainnet_tests, TestingSetup)
 
+BOOST_AUTO_TEST_CASE(first_hardened_stake_block_resets_difficulty_once)
+{
+    const auto& consensus = Params().GetConsensus();
+    const auto first = consensus.vUpgrades[Consensus::UPGRADE_POS].nActivationHeight;
+    BOOST_REQUIRE(Params().PQHardeningActive(first));
+    CBlockIndex previous, parent;
+    parent.pprev = &previous;
+    parent.nHeight = first - 1;
+    parent.nTime = 100000;
+    previous.nTime = parent.nTime - consensus.nTargetSpacing;
+    auto powTarget = UintToArith256(consensus.posLimitV2);
+    powTarget >>= 12;
+    parent.nBits = powTarget.GetCompact();
+    const auto limit = UintToArith256(consensus.posLimitV2).GetCompact();
+    BOOST_CHECK_EQUAL(GetNextWorkRequired(&parent, nullptr), limit);
+    ++parent.nHeight;
+    BOOST_CHECK(GetNextWorkRequired(&parent, nullptr) != limit);
+}
+
 BOOST_AUTO_TEST_CASE(mainnet_height_one_two_pq_premine_and_empty_registry)
 {
     struct ResetTime { ~ResetTime() { SetMockTime(0); } } reset;
@@ -106,6 +126,26 @@ BOOST_AUTO_TEST_CASE(mainnet_height_one_two_pq_premine_and_empty_registry)
     BOOST_REQUIRE_EQUAL(heightTwo.vtx.front()->vout.front().nValue, GetBlockValue(2));
     ConnectMainnetBlock(heightTwo);
     BOOST_CHECK_EQUAL(chainActive.Height(), 2);
+}
+
+BOOST_AUTO_TEST_CASE(pq_hardening_boundaries)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto test = CreateChainParams(CBaseChainParams::TESTNET);
+    const auto reg = CreateChainParams(CBaseChainParams::REGTEST);
+    BOOST_CHECK(!main->PQHardeningActive(-1));
+    BOOST_CHECK(main->PQHardeningActive(0));
+    BOOST_CHECK(!test->PQHardeningActive(239999));
+    BOOST_CHECK(test->PQHardeningActive(240000));
+    BOOST_CHECK(!reg->PQHardeningActive(2 * reg->GetConsensus().nBudgetCycleBlocks - 1));
+    BOOST_CHECK(reg->PQHardeningActive(2 * reg->GetConsensus().nBudgetCycleBlocks));
+}
+
+BOOST_AUTO_TEST_CASE(mainnet_pos_staking_allowed_without_legacy_dmn)
+{
+    CBlockIndex postPos{};
+    postPos.nHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_POS].nActivationHeight;
+    BOOST_CHECK(CanBuildRequiredMasternodePayment(&postPos));
 }
 
 BOOST_AUTO_TEST_CASE(mainnet_equal_work_forks_converge_independent_of_arrival)

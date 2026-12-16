@@ -24,7 +24,7 @@ BOOST_FIXTURE_TEST_CASE(test_simple_shielded_invalid, TestingSetup)
         CValidationState state;
 
         BOOST_CHECK(!CheckTransaction(newTx, state, false));
-        BOOST_CHECK(state.GetRejectReason() == "bad-txns-vin-empty");
+        BOOST_CHECK(state.GetRejectReason() == "bad-pq-only-transaction");
     }
     {
         CMutableTransaction newTx(tx);
@@ -34,7 +34,7 @@ BOOST_FIXTURE_TEST_CASE(test_simple_shielded_invalid, TestingSetup)
         newTx.sapData->vShieldedSpend[0].nullifier = GetRandHash();
 
         BOOST_CHECK(!CheckTransaction(newTx, state, false));
-        BOOST_CHECK(state.GetRejectReason() == "bad-txns-vout-empty");
+        BOOST_CHECK(state.GetRejectReason() == "bad-pq-only-transaction");
     }
     {
         // Ensure that nullifiers are never duplicated within a transaction.
@@ -90,7 +90,7 @@ BOOST_FIXTURE_TEST_CASE(test_simple_shielded_invalid, TestingSetup)
         newTx.sapData->vShieldedSpend.emplace_back();
 
         BOOST_CHECK(!CheckTransaction(newTx, state, false));
-        BOOST_CHECK(state.GetRejectReason() == "bad-txns-invalid-sapling");
+        BOOST_CHECK(state.GetRejectReason() == "bad-pq-only-transaction");
     }
 }
 
