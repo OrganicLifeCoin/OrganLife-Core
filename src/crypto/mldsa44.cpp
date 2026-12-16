@@ -3,6 +3,18 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <crypto/mldsa44.h>
+#include <crypto/pqverifycache.h>
+#include <cstdlib>
+#include <mutex>
+#include <sodium.h>
+
+extern "C" void olc_ensure_sodium_init(void)
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (sodium_init() < 0) std::abort();
+    });
+}
 
 #define MLD_CONFIG_FILE "crypto/mldsa44_config.h"
 #include <crypto/mldsa-native/mldsa_native.h>
@@ -65,10 +77,8 @@ bool Key::Sign(Span<const unsigned char> message, Span<const unsigned char> cont
     }
     // Keep inputs valid even when the caller reuses the output vector as input.
     std::array<unsigned char, SIGNATURE_SIZE> result{};
-    size_t size = 0;
-    if (olc_mldsa44_signature(result.data(), &size, Data(message), message.size(),
-                              Data(context), context.size(), m_secret.data()) != 0 ||
-        size != SIGNATURE_SIZE) {
+    if (olc_mldsa44_signature(result.data(), Data(message), message.size(),
+                              Data(context), context.size(), m_secret.data()) != 0) {
         signature.clear();
         return false;
     }
@@ -81,7 +91,10 @@ bool Verify(Span<const unsigned char> public_key, Span<const unsigned char> mess
 {
     if (public_key.size() != PUBLIC_KEY_SIZE || signature.size() != SIGNATURE_SIZE ||
         context.size() > MAX_CONTEXT_SIZE) return false;
-    return olc_mldsa44_verify(signature.data(), signature.size(), Data(message), message.size(),
+    static PQVerifyCache<65536> cache;
+    return cache.Check({public_key, message, context, signature}, [&] {
+        return olc_mldsa44_verify(signature.data(), Data(message), message.size(),
                               Data(context), context.size(), public_key.data()) == 0;
+    });
 }
 } // namespace mldsa44

@@ -19,7 +19,7 @@ constexpr size_t SIGNATURE_SIZE = 2420;
 constexpr size_t MAX_CONTEXT_SIZE = 255;
 using PublicKey = std::array<unsigned char, PUBLIC_KEY_SIZE>;
 
-// Experimental cryptography only: no wallet or consensus integration.
+// ML-DSA-44 signing key used by wallets and node operators.
 class Key
 {
     std::vector<unsigned char, secure_allocator<unsigned char>> m_secret;
