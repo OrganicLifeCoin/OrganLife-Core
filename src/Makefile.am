@@ -395,7 +395,6 @@ pq_server_sources = \
   stakeinput.cpp \
   chain.cpp \
   checkpoints.cpp \
-  consensus/params.cpp \
   consensus/tx_verify.cpp \
   flatfile.cpp \
   evo/evodb.cpp \
@@ -582,6 +581,7 @@ pq_common_sources = \
   budget/budgetproposal.cpp \
   budget/budgetutil.cpp \
   chainparams.cpp \
+  consensus/params.cpp \
   consensus/upgrades.cpp \
   coins.cpp \
   compressor.cpp \
