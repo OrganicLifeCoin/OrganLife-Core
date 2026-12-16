@@ -80,19 +80,20 @@ MasterNodeWizardDialog::MasterNodeWizardDialog(WalletModel* model, MNModel* _mnM
 
     QString collateralAmountStr = GUIUtil::formatBalance(mnModel->getMNCollateralRequiredAmount());
     ui->labelMessage1a->setText(formatHtmlContent(
-                formatParagraph(tr("To create a OrganicLife Masternode you must dedicate %1 "
-                        "to the network (however, these coins are still yours and will never leave your possession).").arg(collateralAmountStr)) +
-                formatParagraph(tr("You can deactivate the node and unlock the coins at any time."))));
+                formatParagraph(tr("Registering a masternode locks %1 as collateral in your wallet.").arg(collateralAmountStr)) +
+                formatParagraph(tr("The coins remain yours. Deactivate the node to unlock them."))));
 
     // Frame 3
     setCssProperty(ui->labelTitle3, "text-title-dialog");
     setCssProperty(ui->labelMessage3, "text-main-grey");
 
-    ui->labelMessage3->setText(formatHtmlContent(
-                formatParagraph(tr("The registration transaction will embed the %1 collateral, "
-                        "which remains yours and is locked while the node runs.").arg(collateralAmountStr))));
-    if (Params().SupportsPQ()) ui->labelMessage3->setText(ui->labelMessage3->text() +
-        formatParagraph(tr("Keys are saved in this wallet before the final fee confirmation. Encryption and backups are optional in wallet settings. Cancelling sends no coins; unused keys are retained.")));
+    QString message3 = formatParagraph(tr("The registration transaction will embed the %1 collateral, "
+                    "which remains yours and is locked while the node runs.").arg(collateralAmountStr));
+    if (Params().SupportsPQ()) message3 +=
+        formatParagraph(tr("After this wizard, review and confirm the registration and fee before keys are created. "
+                           "Encryption and backups are optional in wallet settings. Cancelling the wizard sends no coins "
+                           "and creates no keys; if the fee changes before signing, no transaction is sent."));
+    ui->labelMessage3->setText(formatHtmlContent(message3));
 
     initCssEditLine(ui->lineEditName);
     // MN alias must not contain spaces or "#" character

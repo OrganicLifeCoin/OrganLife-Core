@@ -1,5 +1,19 @@
 <RCC>
     <qresource prefix="/icons">
+        <file alias="wallet-dash">res/icons/wallet-dash.svg</file>
+        <file alias="wallet-send">res/icons/wallet-send.svg</file>
+        <file alias="wallet-receive">res/icons/wallet-receive.svg</file>
+        <file alias="wallet-transactions">res/icons/wallet-transactions.svg</file>
+        <file alias="wallet-governance">res/icons/wallet-governance.svg</file>
+        <file alias="wallet-master">res/icons/wallet-master.svg</file>
+        <file alias="wallet-nodes">res/icons/wallet-nodes.svg</file>
+        <file alias="wallet-key">res/icons/wallet-key.svg</file>
+        <file alias="wallet-add">res/icons/wallet-add.svg</file>
+        <file alias="wallet-info">res/icons/wallet-info.svg</file>
+        <file alias="wallet-settings">res/icons/wallet-settings.svg</file>
+        <file alias="wallet-empty">res/icons/wallet-empty.svg</file>
+        <file alias="wallet-rewards">res/icons/wallet-rewards.svg</file>
+        <file alias="wallet-address">res/icons/wallet-address.svg</file>
         <file alias="bitcoin">res/icons/bitcoin.png</file>
         <file alias="bitcoin_testnet">res/icons/bitcoin_testnet.png</file>
         <file alias="bitcoin_regtest">res/icons/bitcoin_regtest.png</file>

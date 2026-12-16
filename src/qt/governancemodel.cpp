@@ -150,7 +150,8 @@ std::list<ProposalInfo> GovernanceModel::getProposals(const ProposalInfo::Status
         CScript payee;
         CAmount amount;
         uint256 proposalHash;
-        if (g_budgetman.GetPQPayment(height, payee, amount, proposalHash)) funded.insert(proposalHash);
+        if (!g_budgetman.GetPQPayment(height, payee, amount, proposalHash)) break;
+        funded.insert(proposalHash);
     }
     allocatedAmount = 0;
     for (const auto& prop : g_budgetman.GetAllProposalsOrdered()) {

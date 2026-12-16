@@ -26,6 +26,8 @@
 #include <utilstrencodings.h>
 #include <QApplication>
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QTimer>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLineEdit>
@@ -34,7 +36,7 @@
 #include <QSettings>
 #include <QUuid>
 
-#define DECORATION_SIZE 65
+#define DECORATION_SIZE 76
 #define NUM_ITEMS 3
 #define REQUEST_START_ALL 1
 #define REQUEST_START_MISSING 2
@@ -55,17 +57,19 @@ public:
         MNRow* row = static_cast<MNRow*>(holder);
         QString label = index.data(Qt::DisplayRole).toString();
         QString address = index.sibling(index.row(), MNModel::ADDRESS).data(Qt::DisplayRole).toString();
-        QString status = index.sibling(index.row(), MNModel::STATUS).data(Qt::DisplayRole).toString();
+        const auto status = index.sibling(index.row(), MNModel::STATUS);
         bool wasCollateralAccepted = index.sibling(index.row(), MNModel::WAS_COLLATERAL_ACCEPTED).data(Qt::DisplayRole).toBool();
-        row->updateView("Address: " + address, label, status, wasCollateralAccepted);
+        row->updateView(address, label, status.data().toString(), status.data(MNModel::RegistrationStateRole).toString(),
+                        wasCollateralAccepted, isLightTheme);
     }
 
     QColor rectColor(bool isHovered, bool isSelected) override
     {
-        return getRowColor(isLightTheme, isHovered, isSelected);
+        if (isHovered || isSelected) return QColor(isLightTheme ? "#E9F4E8" : "#1C3327");
+        return Qt::transparent;
     }
 
-    ~MNHolder() override{}
+    ~MNHolder() override { delete cachedRow; }
 
     bool isLightTheme;
     MNRow* cachedRow = nullptr;
@@ -86,38 +90,44 @@ MasterNodesWidget::MasterNodesWidget(OrganicLifeGUI *parent) :
 
     this->setStyleSheet(parent->styleSheet());
 
-    /* Containers */
-    setCssProperty(ui->left, "screen-main-surface");
-    ui->left->setContentsMargins(0,0,0,20);
-    ui->right->setAttribute(Qt::WA_StyledBackground, true);
-    setCssProperty(ui->right, "screen-side-rail");
-    ui->right->setContentsMargins(0,10,0,0);
-    ui->container_right->setContentsMargins(0, 0, 0, 0);
-    ui->container_right->setSpacing(6);
-    ui->verticalLayout_4->removeItem(ui->verticalSpacer_8);
-    delete ui->verticalSpacer_8;
-    ui->verticalSpacer_8 = nullptr;
-    ui->verticalLayout_4->setSpacing(6);
+    setAttribute(Qt::WA_StyledBackground, true);
+    setCssProperty(this, "payment-page");
+    ui->pageLayout->setContentsMargins(28, 24, 28, 26);
+    ui->pageLayout->setSpacing(22);
+    ui->columns->setSpacing(18);
+    ui->headerLayout->setContentsMargins(0, 0, 0, 0);
+    ui->headerLayout->setSpacing(12);
     ui->containerHeader->setAttribute(Qt::WA_StyledBackground, true);
     setCssProperty(ui->containerHeader, "screen-header-band");
-    ui->listMn->setProperty("designRole", QStringLiteral("content-card"));
-    ui->emptyContainer->setProperty("designRole", QStringLiteral("content-card"));
-    ui->emptyContainer->setAttribute(Qt::WA_StyledBackground, true);
-
-    /* Light Font */
-    QFont fontLight;
-    fontLight.setWeight(QFont::Light);
-
-    /* Title */
+    ui->containerHeader->setProperty("designRole", "page-heading");
     setCssProperty(ui->labelTitle, "screen-header-title");
-    ui->labelTitle->setFont(fontLight);
     setCssProperty(ui->labelSubtitle1, "screen-header-subtitle");
-    ui->labelSubtitle1->setWordWrap(true);
+    setCssProperty(ui->pushButtonSave, "dashboard-action-primary");
+    setCssProperty({ui->pushButtonStartAll, ui->pushButtonStartMissing}, "dashboard-action-secondary");
 
-    /* Buttons */
-    setCssBtnPrimary(ui->pushButtonSave);
-    setCssBtnPrimary(ui->pushButtonStartAll);
-    setCssBtnPrimary(ui->pushButtonStartMissing);
+    setCssProperty(ui->left, "screen-main-surface");
+    ui->left->setProperty("designRole", QStringLiteral("content-card"));
+    ui->registryLayout->setContentsMargins(0, 0, 0, 0);
+    ui->registryLayout->setSpacing(0);
+    ui->registryHeader->setContentsMargins(20, 18, 20, 16);
+    ui->registryHeader->setSpacing(10);
+    ui->emptyLayout->setAlignment(Qt::AlignVCenter);
+    ui->emptyLayout->setSpacing(10);
+    ui->noteLayout->setContentsMargins(18, 14, 18, 14);
+    ui->noteLayout->setSpacing(10);
+    ui->registryNote->setVisible(Params().SupportsPQ());
+
+    setCssProperty(ui->right, "screen-side-rail");
+    ui->container_right->setContentsMargins(0, 0, 0, 0);
+    ui->container_right->setSpacing(12);
+    ui->collateralCard->setAttribute(Qt::WA_StyledBackground, true);
+    setCssProperty(ui->collateralCard, "dashboard-balance-card");
+    ui->collateralLayout->setContentsMargins(20, 18, 20, 20);
+    ui->collateralLayout->setSpacing(8);
+    ui->collateralHint->setMaximumWidth(215);
+    ui->collateralCard->setMinimumHeight(144);
+    ui->collateralCard->setVisible(false);
+    updateIcons(isLightTheme());
 
     /* Coin control */
     this->coinControlDialog = new CoinControlDialog(this);
@@ -125,15 +135,14 @@ MasterNodesWidget::MasterNodesWidget(OrganicLifeGUI *parent) :
     /* Options */
     setCssProperty(ui->btnAbout, "screen-side-option", true);
     ui->btnAbout->setTitleClassAndText("btn-title-grey", tr("What is a Masternode?"));
-    ui->btnAbout->setSubTitleClassAndText("text-subtitle", tr("FAQ explaining what Masternodes are"));
+    ui->btnAbout->setSubTitleClassAndText("text-subtitle", tr("How nodes support the network."));
     setCssProperty(ui->btnAboutController, "screen-side-option", true);
     ui->btnAboutController->setTitleClassAndText("btn-title-grey", tr("What is a Controller?"));
-    ui->btnAboutController->setSubTitleClassAndText("text-subtitle", tr("FAQ explaining what is a Masternode Controller"));
+    ui->btnAboutController->setSubTitleClassAndText("text-subtitle", tr("Managing a remote node from your wallet."));
     setCssProperty(ui->btnCoinControl, "screen-side-option", true);
-    ui->btnCoinControl->setTitleClassAndText("btn-title-grey", "Coin Control");
+    ui->btnCoinControl->setTitleClassAndText("btn-title-grey", tr("Coin Control"));
     ui->btnCoinControl->setSubTitleClassAndText("text-subtitle", "Select the source of coins to create a Masternode");
 
-    setCssProperty(ui->listMn, "container");
     ui->listMn->setItemDelegate(delegate);
     ui->listMn->setIconSize(QSize(DECORATION_SIZE, DECORATION_SIZE));
     ui->listMn->setMinimumHeight(NUM_ITEMS * (DECORATION_SIZE + 2));
@@ -141,8 +150,8 @@ MasterNodesWidget::MasterNodesWidget(OrganicLifeGUI *parent) :
     ui->listMn->setSelectionBehavior(QAbstractItemView::SelectRows);
 
     ui->emptyContainer->setVisible(false);
-    setCssProperty(ui->pushImgEmpty, "img-empty-master");
-    setCssProperty(ui->labelEmpty, "text-empty");
+    ui->pushButtonStartAll->hide();
+    ui->emptyHint->setVisible(Params().SupportsPQ());
 
     connect(ui->pushButtonSave, &QPushButton::clicked, this, &MasterNodesWidget::onCreateMNClicked);
     connect(ui->pushButtonStartAll, &QPushButton::clicked, [this]() {
@@ -163,8 +172,8 @@ MasterNodesWidget::MasterNodesWidget(OrganicLifeGUI *parent) :
         ui->pushButtonStartMissing->setText(tr("Operator keys"));
         ui->pushButtonStartMissing->setEnabled(false);
         ui->btnCoinControl->setEnabled(false);
-        ui->btnCoinControl->setSubTitleClassAndText("text-subtitle", tr("Select up to two fee/funding inputs. Existing collateral cannot fund masternode fees."));
-        ui->labelEmpty->setText(tr("No confirmed PQ registrations"));
+        ui->btnCoinControl->setSubTitleClassAndText("text-subtitle", tr("Choose up to two inputs. Existing collateral cannot pay fees."));
+        ui->labelSubtitle1->setText(tr("Manage your confirmed post-quantum registrations."));
         updateListState();
     }
 }
@@ -186,7 +195,10 @@ void MasterNodesWidget::onPQOperatorsClicked()
     QDialog dialog(this);
     dialog.setObjectName("pqOperatorsDialog");
     dialog.setWindowTitle(tr("Operator keys"));
+    dialog.setProperty("designRole", "wallet-dialog");
     auto* form = new QFormLayout(&dialog);
+    form->setContentsMargins(24, 22, 24, 22);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setSpacing(14);
     auto* explanation = new QLabel(tr("Recovery keys stay in this controller wallet. Wallet encryption and backups are optional. Export produces operator-only credentials, never wallet spending keys. Both exported files are secret: transfer them securely and seal them on the operator host."), &dialog);
     explanation->setWordWrap(true);
@@ -200,13 +212,13 @@ void MasterNodesWidget::onPQOperatorsClicked()
     auto* browse = new QPushButton(tr("Choose private folder…"), &dialog);
     create->setObjectName("createPQOperator");
     exportButton->setObjectName("exportPQOperator");
-    setCssBtnPrimary(create);
+    setCssProperty({create, browse}, "btn-dialog-cancel");
     setCssBtnPrimary(exportButton);
     form->addRow(tr("Operator fingerprint"), &operators);
-    form->addRow(create);
+    form->addRow(QString(), create);
     form->addRow(tr("New credential directory"), &destination);
-    form->addRow(browse);
-    form->addRow(exportButton);
+    form->addRow(QString(), browse);
+    form->addRow(QString(), exportButton);
     const auto refresh = [&] {
         operators.clear();
         if (!controller || controller != walletModel) return;
@@ -258,6 +270,7 @@ void MasterNodesWidget::onPQOperatorsClicked()
         inform(tr("Operator-only credentials written to %1. Transfer and protect both files; remote deployment remains separate.").arg(path));
     });
     auto* close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    setCssProperty(close->button(QDialogButtonBox::Close), "btn-dialog-cancel");
     connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(close);
     dialog.resize(740, dialog.sizeHint().height());
@@ -357,7 +370,7 @@ void MasterNodesWidget::pqOperation(int action)
     CTransactionRef tx;
     CAmount fee;
     std::string reason;
-    if (!wallet->PreparePQMasternodeTransaction(op, backup.toStdString(), tx, fee, reason, &selectedCoins)) {
+    if (!wallet->PreparePQMasternodeTransaction(op, {}, tx, fee, reason, &selectedCoins)) {
         warn(tr("Masternode"), QString::fromStdString(reason)); return;
     }
     const auto actionName = op.action == pqmn::Action::REVOKE ? tr("Revoke") :
@@ -376,6 +389,10 @@ void MasterNodesWidget::pqOperation(int action)
     if (op.action == pqmn::Action::UPDATE) summary += tr("\nChanging the operator clears its service endpoint and payout.");
     if (op.action == pqmn::Action::REVOKE) summary += tr("\nRevocation disables this operator; it does not unlock collateral.");
     if (!ask(tr("Confirm masternode transaction"), summary) || !controller || controller != walletModel) return;
+    if (!backup.isEmpty() && !wallet->BackupWallet(backup.toStdString(), true)) {
+        warn(tr("Masternode"), tr("Wallet backup failed; the transaction was not sent."));
+        return;
+    }
     const auto committed = wallet->CommitTransaction(tx, nullptr, g_connman.get());
     if (committed.status != CWallet::CommitStatus::OK) { warn(tr("Masternode"), QString::fromStdString(committed.ToString())); return; }
     resetCoinControl();
@@ -401,6 +418,22 @@ void MasterNodesWidget::createPQMasternode()
     op.service = LookupNumeric(wizard.service().toStdString());
     const auto backupBase = directory.isEmpty() ? QString() : QDir(directory).filePath("olc-pq-masternode-" + QUuid::createUuid().toString(QUuid::WithoutBraces));
     std::string reason;
+    if (!directory.isEmpty() && (!QFileInfo(directory).isDir() || !QFileInfo(directory).isWritable())) {
+        warn(tr("Error creating masternode"), tr("The wallet backup folder is unavailable."));
+        return;
+    }
+    CAmount quotedFee = 0;
+    if (!wallet->QuotePQRegistration(op, quotedFee, reason, selectedCoins)) {
+        warn(tr("Error creating masternode"), QString::fromStdString(reason)); return;
+    }
+    const auto backup = backupBase.isEmpty() ? QString() : backupBase + ".dat";
+    const auto summary = tr("Name: %1\nService: %2\nCollateral: %3\nFee: %4\nBackup: %5\n\n"
+                            "Create the operator, owner, collateral and payout keys and submit this registration? "
+                            "The collateral and rewards stay in this wallet.")
+        .arg(wizard.alias(), QString::fromStdString(op.service.ToString()),
+             GUIUtil::formatBalance(Params().GetConsensus().nMNCollateralAmt, BitcoinUnits::PIV),
+             GUIUtil::formatBalance(quotedFee, BitcoinUnits::PIV), backup.isEmpty() ? tr("Not requested") : backup);
+    if (!ask(tr("Create Masternode"), summary) || !controller || controller != walletModel) return;
     const auto operatorBackup = backupBase.isEmpty() ? QString() : backupBase + "-wallet-before-registration.dat";
     if (!wallet->PreparePQOperator(operatorBackup.toStdString(), op.operatorKey, reason)) {
         warn(tr("Error creating masternode"), QString::fromStdString(reason)); return;
@@ -415,15 +448,13 @@ void MasterNodesWidget::createPQMasternode()
     op.owner = owner.GetPublicKey(); op.collateralKey = collateral.GetPublicKey();
     CTransactionRef tx;
     CAmount fee;
-    const auto backup = backupBase.isEmpty() ? QString() : backupBase + ".dat";
     if (!wallet->PreparePQMasternodeTransaction(op, backup.toStdString(), tx, fee, reason, &selectedCoins)) {
         warn(tr("Error creating masternode"), QString::fromStdString(reason)); return;
     }
-    const auto summary = tr("Name: %1\nService: %2\nCollateral: %3\nFee: %4\nBackup: %5\n\nThe collateral and rewards stay in this wallet. Create this masternode?")
-        .arg(wizard.alias(), QString::fromStdString(op.service.ToString()),
-             GUIUtil::formatBalance(Params().GetConsensus().nMNCollateralAmt, BitcoinUnits::PIV),
-             GUIUtil::formatBalance(fee, BitcoinUnits::PIV), backup.isEmpty() ? tr("Not requested") : backup);
-    if (!ask(tr("Create Masternode"), summary) || !controller || controller != walletModel) return;
+    if (fee != quotedFee) {
+        warn(tr("Masternode"), tr("The fee changed. Keys were saved, but no transaction was sent."));
+        return;
+    }
     const auto committed = wallet->CommitTransaction(tx, nullptr, g_connman.get());
     if (committed.status != CWallet::CommitStatus::OK) { warn(tr("Masternode"), QString::fromStdString(committed.ToString())); return; }
     QSettings().setValue("pqMasternodeNames/" + QString::fromStdString(Params().GetConsensus().hashGenesisBlock.GetHex()) + "/" +
@@ -477,6 +508,8 @@ void MasterNodesWidget::setMNModel(MNModel* _mnModel)
     }
 
     mnModel = _mnModel;
+    ui->collateralCard->setVisible(mnModel != nullptr);
+    if (mnModel) ui->collateralAmount->setText(GUIUtil::formatBalance(mnModel->getMNCollateralRequiredAmount()));
     ui->listMn->setModel(mnModel);
     ui->listMn->setModelColumn(AddressTableModel::Label);
 
@@ -495,15 +528,22 @@ void MasterNodesWidget::setMNModel(MNModel* _mnModel)
 
 void MasterNodesWidget::updateListState()
 {
-    bool show = mnModel && mnModel->rowCount() > 0;
+    const int count = mnModel ? mnModel->rowCount() : 0;
+    const bool show = count > 0;
+    ui->registryCount->setText(QString::number(count));
     ui->listMn->setVisible(show);
     ui->emptyContainer->setVisible(!show);
     ui->pushButtonStartAll->setVisible(show && !Params().SupportsPQ());
     if (Params().SupportsPQ()) {
         if (menu) menu->hide();
         const auto error = mnModel ? mnModel->registryError() : tr("Registry unavailable");
-        ui->labelSubtitle1->setText(error.isEmpty() ?
-            tr("Confirmed PQ registry · Registration alone does not establish service, reward or finality eligibility.") : error);
+        ui->registryCount->setVisible(error.isEmpty() && walletModel);
+        ui->labelEmpty->setText(error.isEmpty() ? tr("No masternodes registered in this wallet") : tr("Registry unavailable"));
+        ui->emptyHint->setText(error.isEmpty() ? tr("Choose Create Masternode to register your first node.") : error);
+        if (!walletModel && error.isEmpty()) {
+            ui->labelEmpty->setText(tr("No wallet loaded"));
+            ui->emptyHint->setText(tr("Open a wallet to view its masternodes."));
+        }
         ui->pushButtonSave->setEnabled(walletModel && error.isEmpty());
         ui->btnCoinControl->setEnabled(walletModel && error.isEmpty());
         ui->pushButtonStartMissing->setEnabled(walletModel && error.isEmpty());
@@ -513,10 +553,7 @@ void MasterNodesWidget::updateListState()
 void MasterNodesWidget::onMNClicked(const QModelIndex& _index)
 {
     ui->listMn->setCurrentIndex(_index);
-    QRect rect = ui->listMn->visualRect(_index);
-    QPoint pos = rect.topRight();
-    pos.setX(pos.x() - (DECORATION_SIZE * 2));
-    pos.setY(pos.y() + (DECORATION_SIZE * 1.5));
+    ui->listMn->scrollTo(_index);
     if (!this->menu) {
         this->menu = new TooltipMenu(window, this);
         this->menu->setEditBtnText(Params().SupportsPQ() ? tr("Update service") : tr("Start"));
@@ -526,16 +563,19 @@ void MasterNodesWidget::onMNClicked(const QModelIndex& _index)
         connect(this->menu, &TooltipMenu::onEditClicked, this, &MasterNodesWidget::onEditMNClicked);
         connect(this->menu, &TooltipMenu::onDeleteClicked, this, &MasterNodesWidget::onDeleteMNClicked);
         connect(this->menu, &TooltipMenu::onCopyClicked, this, &MasterNodesWidget::onInfoMNClicked);
+        this->menu->findChild<QWidget*>("container")->layout()->setContentsMargins(6, 6, 6, 6);
         this->menu->adjustSize();
     } else {
         this->menu->hide();
     }
     this->index = _index;
-    menu->move(pos);
+    const QRect row = ui->listMn->visualRect(_index);
+    const QPoint anchor = ui->listMn->viewport()->mapTo(this, row.bottomRight());
+    const int y = anchor.y() + menu->height() <= height() ? anchor.y() : anchor.y() - row.height() - menu->height();
+    menu->move(anchor.x() - menu->width() - 12, y);
     menu->show();
 
     // Back to regular status
-    ui->listMn->scrollTo(index);
     ui->listMn->clearSelection();
     ui->listMn->setFocus();
 }
@@ -653,7 +693,7 @@ void MasterNodesWidget::onInfoMNClicked()
         MnInfoDialog dialog(this);
         const auto& r = entry->second;
         dialog.setData(QString::fromStdString(HexStr(r.operatorKey)), index.data().toString(),
-                       QString::fromStdString(r.service.ToString()), QString::fromStdString(r.collateral.hash.GetHex()),
+                       index.sibling(index.row(), MNModel::ADDRESS).data().toString(), QString::fromStdString(r.collateral.hash.GetHex()),
                        QString::number(r.collateral.n), index.sibling(index.row(), MNModel::STATUS).data().toString());
         dialog.exec();
         if (!dialog.exportMN || !controller || controller != walletModel) return;
@@ -674,8 +714,14 @@ void MasterNodesWidget::onInfoMNClicked()
         memory_cleanse(credential.data(), credential.size());
         // Secret export belongs only in the explicit clipboard, not Linux's
         // primary selection (which can be pasted accidentally by middle-click).
-        QApplication::clipboard()->setText(config, QClipboard::Clipboard);
-        inform(tr("Three masternode settings copied. Paste into the existing private VPS configuration and restart that node."));
+        auto* clipboard = QApplication::clipboard();
+        clipboard->setText(config, QClipboard::Clipboard);
+        const auto fingerprint = QCryptographicHash::hash(config.toUtf8(), QCryptographicHash::Sha256);
+        QTimer::singleShot(60000, clipboard, [clipboard, fingerprint] {
+            if (QCryptographicHash::hash(clipboard->text().toUtf8(), QCryptographicHash::Sha256) == fingerprint)
+                clipboard->clear(QClipboard::Clipboard);
+        });
+        inform(tr("Paste the settings into the private VPS configuration within 60 seconds. The clipboard will then clear."));
         return;
     }
     WalletModel::UnlockContext ctx(walletModel->requestUnlock());
@@ -776,8 +822,19 @@ void MasterNodesWidget::onCreateMNClicked()
     resetCoinControl();
 }
 
+void MasterNodesWidget::updateIcons(bool light)
+{
+    const QColor accent(light ? "#287247" : "#A6E581");
+    ui->emptyGraphic->setPixmap(walletIcon("nodes", accent).pixmap(QSize(192, 130)));
+    ui->infoIcon->setPixmap(walletIcon("info", accent).pixmap(QSize(18, 18)));
+    ui->pushButtonSave->setIcon(walletIcon("add", QColor(light ? "#FFFFFF" : "#10281D")));
+    if (Params().SupportsPQ()) ui->pushButtonStartMissing->setIcon(walletIcon("key", QColor(light ? "#205538" : "#DDF5DA")));
+}
+
 void MasterNodesWidget::changeTheme(bool isLightTheme, QString& theme)
 {
+    updateIcons(isLightTheme);
+    coinControlDialog->setStyleSheet(theme);
     static_cast<MNHolder*>(this->delegate->getRowFactory())->isLightTheme = isLightTheme;
 }
 
@@ -787,7 +844,6 @@ void MasterNodesWidget::onCoinControlClicked()
     coinControlDialog->setModel(walletModel);
     coinControlDialog->setSelectionType(true);
     coinControlDialog->refreshDialog();
-    coinControlDialog->setStyleSheet(GUIUtil::loadStyleSheet());
     coinControlDialog->exec();
     ui->btnCoinControl->setActive(coinControlDialog->coinControl->HasSelected());
 }
@@ -801,5 +857,6 @@ void MasterNodesWidget::resetCoinControl()
 
 MasterNodesWidget::~MasterNodesWidget()
 {
+    delete delegate->getRowFactory();
     delete ui;
 }

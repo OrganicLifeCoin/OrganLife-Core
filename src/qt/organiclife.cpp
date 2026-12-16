@@ -9,6 +9,7 @@
 #include "config/pivx-config.h"
 #endif
 
+#include <sodium.h>
 #include "organiclifegui.h"
 
 #include "fs.h"
@@ -756,8 +757,14 @@ WId BitcoinApplication::getMainWinId() const
 }
 
 #ifndef BITCOIN_QT_TEST
+#include <wallet/pqprover.h>
+
 int main(int argc, char* argv[])
 {
+#if defined(ENABLE_WALLET) && defined(ENABLE_PQ_SHIELDED_EXPERIMENT)
+    if (argc == 2 && std::string(argv[1]) == "--pq-proof-worker") return pqshwallet::WorkerMain();
+#endif
+    if (sodium_init() < 0) return EXIT_FAILURE;
 #ifdef WIN32
     util::WinCmdLineArgs winArgs;
     std::tie(argc, argv) = winArgs.get();

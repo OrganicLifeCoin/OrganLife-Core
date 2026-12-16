@@ -275,9 +275,8 @@ void OrganicLifeGUI::connectActions()
     QShortcut *consoleShort = new QShortcut(this);
     consoleShort->setKey(QKeySequence(SHORT_KEY | Qt::Key_C));
     connect(consoleShort, &QShortcut::activated, [this](){
-        navMenu->selectSettings();
-        settingsWidget->showDebugConsole();
         goToSettings();
+        settingsWidget->showDebugConsole();
     });
     connect(topBar, &TopBar::showHide, this, &OrganicLifeGUI::showHide);
     connect(topBar, &TopBar::themeChanged, this, &OrganicLifeGUI::changeTheme);
@@ -587,6 +586,7 @@ void OrganicLifeGUI::detectShutdown()
 
 void OrganicLifeGUI::goToDashboard()
 {
+    navMenu->selectPage(QStringLiteral("dash"));
     topBar->showDashboard();
     dashboard->setTransactionsOnly(false);
     if (stackedContainer->currentWidget() != dashboard) {
@@ -597,6 +597,7 @@ void OrganicLifeGUI::goToDashboard()
 
 void OrganicLifeGUI::goToTransactions()
 {
+    navMenu->selectPage(QStringLiteral("transactions"));
     topBar->showDashboard();
     dashboard->setTransactionsOnly(true);
     if (stackedContainer->currentWidget() != dashboard) {
@@ -607,32 +608,38 @@ void OrganicLifeGUI::goToTransactions()
 
 void OrganicLifeGUI::goToSend()
 {
+    navMenu->selectPage(QStringLiteral("send"));
     showTop(sendWidget);
 }
 
 void OrganicLifeGUI::goToGovernance()
 {
-    if (Params().SupportsPQ() && governanceWidget) showTop(governanceWidget);
+    if (!Params().SupportsPQ() || !governanceWidget) return;
+    navMenu->selectPage(QStringLiteral("governance"));
+    showTop(governanceWidget);
 }
 
 void OrganicLifeGUI::goToMasternodes()
 {
-    if (Params().SupportsPQ() && masternodesWidget) showTop(masternodesWidget);
+    if (!Params().SupportsPQ() || !masternodesWidget) return;
+    navMenu->selectPage(QStringLiteral("master"));
+    showTop(masternodesWidget);
 }
 
 void OrganicLifeGUI::goToSettings(){
+    navMenu->selectPage(QStringLiteral("settings"));
     showTop(settingsWidget);
 }
 
 void OrganicLifeGUI::goToSettingsInfo()
 {
-    navMenu->selectSettings();
-    settingsWidget->showInformation();
     goToSettings();
+    settingsWidget->showInformation();
 }
 
 void OrganicLifeGUI::goToReceive()
 {
+    navMenu->selectPage(QStringLiteral("receive"));
     showTop(receiveWidget);
 }
 
@@ -746,7 +753,7 @@ int OrganicLifeGUI::getNavWidth()
 void OrganicLifeGUI::openFAQ(SettingsFaqWidget::Section section)
 {
     showHide(true);
-    SettingsFaqWidget* dialog = new SettingsFaqWidget(this, nullptr);
+    SettingsFaqWidget* dialog = new SettingsFaqWidget(this, masternodesWidget ? masternodesWidget->modelForFAQ() : nullptr);
     dialog->setSection(section);
     openDialogWithOpaqueBackgroundFullScreen(dialog, this);
     dialog->deleteLater();

@@ -18,6 +18,7 @@
 #include "walletmodel.h"
 
 #include <atomic>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -25,9 +26,19 @@ static const int MAX_SEND_POPUP_ENTRIES = 8;
 
 class OrganicLifeGUI;
 class ClientModel;
+class CWallet;
 class OperationResult;
 class WalletModel;
 class WalletModelTransaction;
+class uint256;
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+// Preflight and start a private proof job without broadcasting. Exposed so the
+// Qt wallet can test fee/dust/backup rollback paths before proving.
+bool PreparePrivatePayment(CWallet& wallet, bool transparent, const std::string& address,
+                           CAmount amount, CAmount shieldedFee, uint256& job, std::string& reason,
+                           const std::function<bool()>& backup);
+#endif
 
 namespace Ui {
 class send;
@@ -97,6 +108,7 @@ private:
 
     SendCustomFeeDialog* customFeeDialog = nullptr;
     bool isCustomFeeSelected = false;
+    CAmount shieldedFee = 2 * CENT;
     bool fDelegationsChecked = false;
 
     int nDisplayUnit;

@@ -27,7 +27,7 @@ public:
     virtual void showEvent(QShowEvent *event) override;
 
 public Q_SLOTS:
-    void selectSettings();
+    void selectPage(const QString& name);
     void setThemeState(bool isLightTheme);
     void setWalletName(const QString& walletName);
 
@@ -36,24 +36,15 @@ Q_SIGNALS:
     void walletLockRequested(QWidget* anchor);
     void walletSelectorRequested();
 
-private Q_SLOTS:
-    void onSendClicked();
-    void onDashboardClicked();
-    void onReceiveClicked();
-    void onSettingsClicked();
-    void onTransactionsClicked();
-    void onGovClicked();
-    void updateButtonStyles();
 private:
     Ui::NavMenuWidget *ui;
-    QList<QWidget*> btns;
+    QList<QToolButton*> btns;
     QToolButton* themeButton{nullptr};
     QToolButton* lockButton{nullptr};
     QToolButton* walletSelectorButton{nullptr};
     QToolButton* transactionsButton{nullptr};
 
     void connectActions();
-    void onNavSelected(QWidget* active, bool startup = false);
 
     bool init = false;
 };

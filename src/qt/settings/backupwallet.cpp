@@ -10,12 +10,41 @@
 #include "qtutils.h"
 #include "pqwalletui.h"
 #include <chainparams.h>
+#include <net.h>
+#include <wallet/wallet.h>
+#include <QFutureWatcher>
+#include <QInputDialog>
+#include <QProgressDialog>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <QGraphicsDropShadowEffect>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QFileDialog>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <memory>
+
+RunningProgressDialog::RunningProgressDialog(const QString& labelText,
+                                               const QString& cancelButtonText,
+                                               int minimum, int maximum, QWidget* parent)
+    : QProgressDialog(labelText, cancelButtonText, minimum, maximum, parent)
+{
+}
+
+void RunningProgressDialog::reject()
+{
+    if (!m_running) QProgressDialog::reject();
+}
+
+void RunningProgressDialog::closeEvent(QCloseEvent* event)
+{
+    if (m_running) {
+        event->ignore();
+        return;
+    }
+    QProgressDialog::closeEvent(event);
+}
 
 SettingsBackupWallet::SettingsBackupWallet(OrganicLifeGUI* _window, QWidget *parent) :
     PWidget(_window, parent),
@@ -27,6 +56,26 @@ SettingsBackupWallet::SettingsBackupWallet(OrganicLifeGUI* _window, QWidget *par
     automaticBackup->setEnabled(false);
     automaticBackup->setToolTip(tr("Optional. Without a current backup, losing this wallet file can lose your coins. Unencrypted wallets also produce unencrypted backups."));
     ui->verticalLayout_9->addWidget(automaticBackup);
+    pqBackupStatus = new QLabel(this);
+    pqBackupStatus->setObjectName("pqBackupStatus");
+    pqBackupStatus->setWordWrap(true);
+    ui->verticalLayout_9->addWidget(pqBackupStatus);
+    auto* actions = new QHBoxLayout();
+    ui->verticalLayout_9->addLayout(actions);
+    createPhrase = new QPushButton(tr("Create recovery phrase"), this);
+    restorePhrase = new QPushButton(tr("Restore from file"), this);
+    consolidate = new QPushButton(tr("Consolidate outputs"), this);
+    createPhrase->setObjectName("pqCreatePhrase");
+    restorePhrase->setObjectName("pqRestorePhrase");
+    consolidate->setObjectName("pqConsolidate");
+    for (auto* button : {createPhrase, restorePhrase, consolidate}) {
+        actions->addWidget(button);
+        setCssBtnSecondary(button);
+        button->setEnabled(false);
+    }
+    connect(createPhrase, &QPushButton::clicked, this, [this] { setupPhrase(false); });
+    connect(restorePhrase, &QPushButton::clicked, this, [this] { setupPhrase(true); });
+    connect(consolidate, &QPushButton::clicked, this, &SettingsBackupWallet::consolidateOutputs);
     connect(automaticBackup, &QCheckBox::toggled, this, [this](bool enabled) {
         if (!walletModel) return;
         QPointer<WalletModel> selectedWallet(walletModel);
@@ -70,10 +119,110 @@ SettingsBackupWallet::SettingsBackupWallet(OrganicLifeGUI* _window, QWidget *par
 
 void SettingsBackupWallet::loadWalletModel()
 {
+    const bool active = walletModel && Params().SupportsPQ();
+    const bool hd = active && walletModel->getWallet()->HasPQHD();
+    pqBackupStatus->setVisible(active);
+    pqBackupStatus->setText(hd ?
+        tr("Deterministic keys enabled. Keep wallet backups for older keys and labels.") :
+        tr("Existing random keys need a wallet backup. A new recovery phrase only covers future keys. "
+           "Encrypt your wallet before creating or restoring a phrase."));
+    for (auto* button : {createPhrase, restorePhrase}) {
+        button->setVisible(active && !hd);
+        button->setEnabled(active && !hd);
+    }
+    consolidate->setVisible(active);
+    consolidate->setEnabled(active);
     QSignalBlocker blocker(automaticBackup);
     automaticBackup->setVisible(Params().SupportsPQ());
     automaticBackup->setEnabled(bool(walletModel));
     automaticBackup->setChecked(walletModel && !PQWalletUI::backupDirectory(walletModel).isEmpty());
+}
+
+void SettingsBackupWallet::setupPhrase(bool restore)
+{
+    QPointer<WalletModel> selected(walletModel);
+    if (!selected) return;
+    if (selected->getEncryptionStatus() == WalletModel::Unencrypted) {
+        warn(tr("Recovery phrase"), tr("Encrypt the wallet first."));
+        return;
+    }
+    if (!ask(tr("Recovery phrase"), restore ?
+        tr("Install the phrase from a private file and scan confirmed history? Existing keys will be retained.") :
+        tr("Write 24 words to a new plaintext file? Anyone with this file can spend your funds. "
+           "Use private offline storage. Keep a separate backup for existing keys.")) ||
+        !selected || selected != walletModel) return;
+    const auto filename = restore ? QFileDialog::getOpenFileName(this, tr("Private recovery file")) :
+        QFileDialog::getSaveFileName(this, tr("New offline recovery file"));
+    if (filename.isEmpty() || !selected || selected != walletModel) return;
+    bool ok = true;
+    const int gap = restore ? QInputDialog::getInt(this, tr("Recovery search"),
+        tr("Consecutive unused addresses before stopping"), 20, 1, 1000, 1, &ok) : 20;
+    if (!ok || !selected || selected != walletModel) return;
+    auto unlock = selected->requestUnlock();
+    if (!unlock.isValid() || !selected || selected != walletModel) return;
+    const auto path = GUIUtil::qstringToBoostPath(filename);
+    auto* wallet = selected->getWallet();
+    auto reserver = std::make_shared<WalletRescanReserver>(wallet);
+    if (!reserver->reserve()) {
+        warn(tr("Recovery phrase"), tr("Wallet is currently rescanning. Abort existing rescan or wait."));
+        return;
+    }
+    RunningProgressDialog progress(restore ? tr("Recovering keys and scanning history…") : tr("Saving recovery phrase…"),
+                                   QString(), 0, 0, this);
+    progress.setCancelButton(nullptr);
+    progress.setWindowModality(Qt::ApplicationModal);
+    QFutureWatcher<QString> watcher;
+    connect(&watcher, &QFutureWatcher<QString>::finished, &progress, &QDialog::accept);
+    const auto future = QtConcurrent::run([wallet, path, restore, gap, reserver] {
+        pqhd::Counters counts{};
+        std::string reason;
+        try {
+            if (wallet->SetupPQHD(path, restore, gap, counts, reason, reserver.get())) return QString();
+            return QString::fromStdString(reason);
+        } catch (const std::exception&) {
+            return tr("Recovery operation failed. Check the wallet and file before retrying.");
+        }
+    });
+    watcher.setFuture(future);
+    // The model owns a raw wallet pointer. Abort scanning before waiting so
+    // unloading or relocking cannot hang on a long recovery history scan.
+    connect(selected, &QObject::destroyed, &progress, [wallet, &watcher] {
+        if (wallet) wallet->AbortRescan();
+        watcher.waitForFinished();
+    });
+    if (!watcher.isFinished()) progress.exec();
+    watcher.waitForFinished();
+    progress.setRunning(false);
+    if (!selected || selected != walletModel) return;
+    loadWalletModel();
+    const auto error = watcher.result();
+    if (!error.isEmpty()) warn(tr("Recovery phrase"), error);
+    else inform(tr("Deterministic keys enabled. Keep the phrase private and offline."));
+}
+
+void SettingsBackupWallet::consolidateOutputs()
+{
+    QPointer<WalletModel> selected(walletModel);
+    if (!selected) return;
+    auto unlock = selected->requestUnlock();
+    if (!unlock.isValid() || !selected || selected != walletModel) return;
+    auto* wallet = selected->getWallet();
+    CTransactionRef tx;
+    CAmount fee = 0;
+    std::string reason;
+    if (!wallet->CreatePQConsolidation(0, tx, fee, reason, true)) {
+        warn(tr("Consolidation"), QString::fromStdString(reason));
+        return;
+    }
+    if (!ask(tr("Consolidate outputs"),
+             tr("Merge %1 confirmed outputs at one address? Return %2 to that address and pay %3 in fees.")
+                 .arg(qulonglong(tx->vin.size()))
+                 .arg(BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, tx->vout.front().nValue),
+                      BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, fee))) ||
+        !selected || selected != walletModel) return;
+    const auto result = wallet->CommitTransaction(tx, nullptr, g_connman.get());
+    if (result.status != CWallet::CommitStatus::OK) warn(tr("Consolidation"), QString::fromStdString(result.ToString()));
+    else inform(tr("Consolidation submitted. Wait for confirmation before repeating."));
 }
 
 void SettingsBackupWallet::clearWalletModel()

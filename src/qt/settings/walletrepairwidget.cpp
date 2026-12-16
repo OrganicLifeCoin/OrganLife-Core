@@ -35,11 +35,13 @@ SettingsWalletRepairWidget::SettingsWalletRepairWidget(OrganicLifeGUI* _window, 
                     ui->pushButtonDelete}, "btn-primary");
 
     // Wallet Repair Buttons
-    connect(ui->pushButtonSalvage, &QPushButton::clicked, this, &SettingsWalletRepairWidget::walletSalvage);
+    ui->pushButtonSalvage->hide();
+    ui->labelMessageSalvage->hide();
     connect(ui->pushButtonRescan, &QPushButton::clicked, this, &SettingsWalletRepairWidget::walletRescan);
     connect(ui->pushButtonRecover1, &QPushButton::clicked, this, &SettingsWalletRepairWidget::walletZaptxes1);
     connect(ui->pushButtonRecover2, &QPushButton::clicked, this, &SettingsWalletRepairWidget::walletZaptxes2);
-    connect(ui->pushButtonUpgrade, &QPushButton::clicked, this, &SettingsWalletRepairWidget::walletUpgrade);
+    ui->pushButtonUpgrade->hide();
+    ui->labelMessageUpgrade->hide();
     connect(ui->pushButtonRebuild, &QPushButton::clicked, this, &SettingsWalletRepairWidget::walletReindex);
     connect(ui->pushButtonDelete, &QPushButton::clicked, this, &SettingsWalletRepairWidget::walletResync);
 }

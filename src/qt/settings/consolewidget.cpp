@@ -278,6 +278,9 @@ void SettingsConsoleWidget::messageInternal(int category, const QString& message
 
 static bool PotentiallyDangerousCommand(const QString& cmd)
 {
+    const auto normalized = cmd.trimmed().toLower();
+    if (normalized.startsWith("exportpqoperator") || normalized.startsWith("backupwallet") ||
+        normalized.startsWith("setuppqhd")) return true;
     if (cmd.size() >= 12 && cmd.startsWith(QLatin1String("dumpwallet"))) {
         // at least one char for filename
         return true;

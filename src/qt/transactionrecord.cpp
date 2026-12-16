@@ -12,6 +12,9 @@
 #include "budget/budgetproposal.h"
 #include "pqaddress.h"
 #include "pqtransaction.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 #include "sapling/key_io_sapling.h"
 #include "validation.h"
 #include "wallet/wallet.h"
@@ -489,6 +492,35 @@ std::vector<TransactionRecord> TransactionRecord::decomposeTransaction(const CWa
         }
 
         TransactionRecord record(wtx.GetHash(), wtx.GetTxTime(), wtx.tx->GetTotalSize());
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (pqshielded::IsExperiment(*wtx.tx)) {
+            pqshielded::Payload payload;
+            pqshielded::PublicStatement statement;
+            if (!pqshielded::DecodePayload(*wtx.tx, payload) ||
+                !pqshielded::DecodePublicStatement(payload.statement, statement)) return parts;
+            std::string reason;
+            std::vector<pqshwallet::Note> notes;
+            // Do not infer a private balance from public effects when locked.
+            if (!wallet->FindPQShieldedNotes(*wtx.tx, notes, reason)) return parts;
+            for (const auto& note : notes) {
+                pqCredit += note.value;
+                if (ownedAddress.empty()) ownedAddress = pqshwallet::EncodeAddress(note.recipient);
+            }
+            CAmount shieldedDebit = 0;
+            if (!wallet->GetPQShieldedDebit(statement.nullifiers, shieldedDebit)) return parts;
+            pqDebit += shieldedDebit;
+            if (!pqCredit && !pqDebit) return parts;
+            record.credit = pqCredit;
+            record.debit = -pqDebit;
+            record.address = externalAddress.empty() ? ownedAddress : externalAddress;
+            if (statement.action == 0 && pqDebit) {
+                record.type = !notes.empty() ? TransactionRecord::SendToSelfShieldedAddress : TransactionRecord::SendToShielded;
+            } else if (statement.action == 2) record.type = pqDebit ? TransactionRecord::SendToAddress : TransactionRecord::RecvWithAddress;
+            else record.type = pqDebit ? TransactionRecord::SendToShielded : TransactionRecord::RecvWithShieldedAddress;
+            parts.push_back(record);
+            return parts;
+        }
+#endif
         if (wtx.IsCoinStake()) {
             record.type = TransactionRecord::StakeMint;
             record.address = ownedAddress;

@@ -118,6 +118,16 @@ QVariant MNModel::data(const QModelIndex &index, int role) const
         const auto entry = pqRecord(index);
         return entry ? QVariant(QString::fromStdString(entry->first.GetHex())) : QVariant();
     }
+    if (Params().SupportsPQ() && index.column() == STATUS &&
+        (role == Qt::DisplayRole || role == Qt::EditRole || role == RegistrationStateRole)) {
+        const auto entry = pqRecord(index);
+        if (!entry) return {};
+        const auto& record = entry->second;
+        if (record.revoked) return role == RegistrationStateRole ? QStringLiteral("revoked") : tr("REVOKED");
+        if (record.MatureAt(std::max(0, pqHeight), Params().GetConsensus().MasternodeCollateralMinConf()))
+            return role == RegistrationStateRole ? QStringLiteral("registered") : tr("REGISTERED");
+        return role == RegistrationStateRole ? QStringLiteral("immature") : tr("IMMATURE");
+    }
     if (role == Qt::DisplayRole || role == Qt::EditRole) {
         if (Params().SupportsPQ()) {
             const auto entry = pqRecord(index);
@@ -131,9 +141,6 @@ QVariant MNModel::data(const QModelIndex &index, int role) const
                                          id.left(12) + "…" + id.right(8));
             }
             case ADDRESS: return record.service == CService() ? tr("Endpoint not set") : QString::fromStdString(record.service.ToString());
-            case STATUS: return record.revoked ? tr("REVOKED") :
-                (record.MatureAt(std::max(0, pqHeight), Params().GetConsensus().MasternodeCollateralMinConf()) ?
-                    tr("REGISTERED") : tr("IMMATURE"));
             case PUB_KEY: return QString::fromStdString(HexStr(record.operatorKey));
             case COLLATERAL_ID: return QString::fromStdString(record.collateral.hash.GetHex());
             case COLLATERAL_OUT_INDEX: return QString::number(record.collateral.n);

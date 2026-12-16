@@ -22,7 +22,9 @@ OptionButton::OptionButton(QWidget *parent) :
     setCssProperty(ui->labelArrow3, "ic-arrow");
     setCssProperty(ui->layoutOptions2, "container-options");
     setMinimumHeight(96);
-    ui->layoutOptions2->setContentsMargins(0,12,0,12);
+    ui->layoutOptions2->setContentsMargins(0, 12, 0, 12);
+    ui->horizontalSpacer_8->changeSize(10, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    ui->verticalLayout->setAlignment(Qt::AlignVCenter);
     ui->labelTitleChange->setWordWrap(true);
     ui->labelSubtitleChange->setWordWrap(true);
     ui->labelTitleChange->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);

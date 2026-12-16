@@ -264,7 +264,7 @@ background:transparent;
                       </size>
                      </property>
                      <property name="text">
-                      <string>Public Key:</string>
+                      <string>Public key:</string>
                      </property>
                     </widget>
                    </item>
@@ -314,9 +314,6 @@ background:transparent;
                     <height>1</height>
                    </size>
                   </property>
-                  <property name="styleSheet">
-                   <string notr="true">background-color:#C7C4C2;</string>
-                  </property>
                   <property name="text">
                    <string/>
                   </property>
@@ -365,9 +362,6 @@ background:transparent;
                     <height>1</height>
                    </size>
                   </property>
-                  <property name="styleSheet">
-                   <string notr="true">background-color:#C7C4C2;</string>
-                  </property>
                   <property name="text">
                    <string/>
                   </property>
@@ -388,7 +382,7 @@ background:transparent;
                       </size>
                      </property>
                      <property name="text">
-                      <string>Collaterall tx id:</string>
+                      <string>Collateral transaction ID:</string>
                      </property>
                     </widget>
                    </item>
@@ -431,9 +425,6 @@ background:transparent;
                     <width>16777215</width>
                     <height>1</height>
                    </size>
-                  </property>
-                  <property name="styleSheet">
-                   <string notr="true">background-color:#C7C4C2;</string>
                   </property>
                   <property name="text">
                    <string/>
@@ -486,9 +477,6 @@ background:transparent;
                     <height>1</height>
                    </size>
                   </property>
-                  <property name="styleSheet">
-                   <string notr="true">background-color:#C7C4C2;</string>
-                  </property>
                   <property name="text">
                    <string/>
                   </property>
@@ -531,9 +519,6 @@ background:transparent;
                     <height>1</height>
                    </size>
                   </property>
-                  <property name="styleSheet">
-                   <string notr="true">background-color:#C7C4C2;</string>
-                  </property>
                   <property name="text">
                    <string/>
                   </property>
@@ -554,7 +539,7 @@ background:transparent;
                       <number>0</number>
                      </property>
                      <property name="text">
-                      <string>Copy configuration to run the Masternode on a remote server</string>
+                      <string>Copy configuration for the remote masternode</string>
                      </property>
                      <property name="wordWrap">
                       <bool>true</bool>
@@ -596,9 +581,6 @@ background:transparent;
                     <width>16777215</width>
                     <height>1</height>
                    </size>
-                  </property>
-                  <property name="styleSheet">
-                   <string notr="true">background-color:#C7C4C2;</string>
                   </property>
                   <property name="text">
                    <string/>

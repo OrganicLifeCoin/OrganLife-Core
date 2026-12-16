@@ -12,19 +12,25 @@ MNRow::MNRow(QWidget *parent) :
     ui(new Ui::MNRow)
 {
     ui->setupUi(this);
-    setCssProperty(ui->labelAddress, "text-list-body2");
-    setCssProperty(ui->labelName, "text-list-title1");
-    setCssProperty(ui->labelDate, "text-list-caption-medium");
-    ui->lblDivisory->setStyleSheet("background-color:#C7C4C2;");
+    ui->horizontalLayout->setSpacing(12);
+    ui->verticalLayout->setSpacing(4);
+    ui->verticalLayout->setAlignment(Qt::AlignVCenter);
+    ui->labelName->setTextFormat(Qt::PlainText);
+    ui->labelAddress->setTextFormat(Qt::PlainText);
+    ui->labelName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    ui->labelAddress->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    ui->nodeIcon->setFixedSize(38, 38);
 }
 
-void MNRow::updateView(QString address, const QString& label, QString status, bool wasCollateralAccepted)
+void MNRow::updateView(const QString& address, const QString& label, const QString& status, const QString& state,
+                       bool wasCollateralAccepted, bool light)
 {
+    ui->nodeIcon->setPixmap(walletIcon("master", QColor(light ? "#287247" : "#A6E581")).pixmap(20, 20));
     ui->labelName->setText(label);
-    address = address.size() < 40 ? address : address.left(20) + "..." + address.right(20);
     ui->labelAddress->setText(address);
-    if (!wasCollateralAccepted) status = tr("Collateral tx not found");
-    ui->labelDate->setText(tr("Status: %1").arg(status));
+    ui->labelStatus->setText(wasCollateralAccepted ? status : tr("Collateral tx not found"));
+    ui->labelStatus->setProperty("registrationState", wasCollateralAccepted ? state : QStringLiteral("revoked"));
+    updateStyle(ui->labelStatus);
 }
 
 MNRow::~MNRow()

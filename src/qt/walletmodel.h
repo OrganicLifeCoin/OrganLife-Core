@@ -19,6 +19,7 @@
 #include "support/allocators/zeroafterfree.h"
 
 #include <atomic>
+#include <mutex>
 #include <map>
 #include <vector>
 
@@ -170,7 +171,7 @@ public:
     QString getDisplayName() const;
     bool isPrimaryWallet() const;
 
-    interfaces::WalletBalances GetWalletBalances() { return m_cached_balances; };
+    interfaces::WalletBalances GetWalletBalances() { std::lock_guard<std::mutex> lock(m_balance_mutex); return m_cached_balances; };
 
     CAmount getBalance(const CCoinControl* coinControl = nullptr, bool fIncludeDelegated = true, bool fUnlockedOnly = false, bool fIncludeShielded = true) const;
     CAmount getUnlockedBalance(const CCoinControl* coinControl = nullptr, bool fIncludeDelegated = true, bool fIncludeShielded = true) const;
@@ -396,7 +397,7 @@ private:
     ClientModel* m_client_model{nullptr};
 
     bool fHaveWatchOnly;
-    bool fForceCheckBalanceChanged;
+    std::atomic<bool> fForceCheckBalanceChanged{false};
 
     // Wallet has an options model for wallet-specific options
     // (transaction fee, for example)
@@ -406,6 +407,7 @@ private:
     TransactionTableModel* transactionTableModel;
 
     // Cache balance to be able to detect changes
+    std::mutex m_balance_mutex;
     interfaces::WalletBalances m_cached_balances;
 
     EncryptionStatus cachedEncryptionStatus;

@@ -36,6 +36,7 @@ QString loadStyleSheet();
 
 void setCssProperty(QWidget* wid, const QString& value, bool forceUpdate);
 void bindRoundedDialogMask(QDialog* dialog, QWidget* contentFrame, int radiusPx);
+void fitRoundedDialogBeforeShow(QDialog* dialog);
 bool isLightTheme();
 void setDialogOwnsOpenPosition(QDialog* dialog, bool enabled);
 void setDialogPopAnimationTarget(QDialog* dialog, QWidget* target);
@@ -49,6 +50,16 @@ public:
     {
         setDialogOwnsOpenPosition(this, true);
         setProperty("designRole", "wallet-dialog");
+    }
+
+    void setVisible(bool visible) override
+    {
+        // Position before Qt exposes the native window or paints its first frame.
+        if (visible && !isVisible() && centerOnShow && isWindow()) {
+            fitRoundedDialogBeforeShow(this);
+            centerOnParentOrScreen();
+        }
+        QDialog::setVisible(visible);
     }
 
 protected:
@@ -118,7 +129,9 @@ protected:
         if (!source) source = parentWidget();
 
         if (source && !source->styleSheet().isEmpty()) {
-            setStyleSheet(source->styleSheet());
+            // Qt already inherits the parent's sheet. Installing another copy
+            // reparses the entire wallet theme on every modal opening.
+            if (source != parentWidget()) setStyleSheet(source->styleSheet());
             return;
         }
 
@@ -145,7 +158,8 @@ protected:
             anchorRect = primary->availableGeometry();
         }
         if (anchorRect.isNull()) return;
-        move(anchorRect.center() - QPoint(width() / 2, height() / 2));
+        const QPoint origin = anchorRect.center() - rect().center();
+        if (pos() != origin) move(origin);
     }
 
     void initRoundedContainerFrame(QWidget* frame, int radiusPx = 16)

@@ -15,6 +15,7 @@
 #include "sendconfirmdialog.h"
 #include "txrow.h"
 #include "utiltime.h"
+#include "walletsummarycard.h"
 #include <QHBoxLayout>
 #include <QColor>
 #include <QFrame>
@@ -103,7 +104,7 @@ void SetStatusIcon(QLabel* icon, const QString& resourcePath)
 {
     if (!icon) return;
     icon->setProperty("statusIcon", resourcePath);
-    icon->setPixmap(QPixmap(resourcePath).scaled(13, 13, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    icon->setPixmap(QPixmap(resourcePath).scaled(16, 16, Qt::KeepAspectRatio, Qt::SmoothTransformation));
 }
 
 void ApplyStatusState(QWidget* badge, const QString& state, const QColor& glow = QColor())
@@ -144,32 +145,26 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     setCssProperty(ui->left, "dashboard-shell-left");
     ui->left->setContentsMargins(0,0,0,0);
     ui->verticalLayout22->setContentsMargins(12, 12, 12, 12);
-    ui->verticalLayout22->setSpacing(12);
+    ui->verticalLayout22->setSpacing(4);
     ui->left_top_container->setAttribute(Qt::WA_StyledBackground, true);
     setCssProperty(ui->left_top_container, "dashboard-header-band");
     ui->left_top_container->setMinimumHeight(96);
-    ui->horizontalLayout->setContentsMargins(24, 12, 24, 12);
+    ui->horizontalLayout->setContentsMargins(10, 5, 10, 5);
     ui->horizontalLayout->setSpacing(12);
     ui->verticalLayout_5->setContentsMargins(0, 0, 0, 0);
     ui->verticalLayout_5->setSpacing(4);
-    ui->verticalSpacer->changeSize(0, 10, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    ui->verticalSpacer->changeSize(0, 2, QSizePolicy::Minimum, QSizePolicy::Fixed);
 
-    // Title: V2 greeting band
+    // Transaction and rewards headings
     setCssProperty(ui->labelTitle, "screen-header-title");
     setCssProperty(ui->labelTitle2, "dashboard-feed-title");
     ui->labelTitle2->setMinimumHeight(0);
-    {
-        const int hour = QTime::currentTime().hour();
-        const QString daypart = hour < 5 ? tr("night") : (hour < 12 ? tr("morning") : (hour < 18 ? tr("afternoon") : tr("evening")));
-        ui->labelTitle->setText(tr("Good %1, grower").arg(daypart));
-        ui->labelSubtitle->setText(tr("%1 network").arg(QString::fromStdString(Params().NetworkIDString())));
-    }
-
     /* Subtitle */
     setCssProperty(ui->labelSubtitle, "screen-header-subtitle");
     ui->labelSubtitle->setWordWrap(true);
     setCssProperty(ui->labelMessage, "dashboard-feed-subtitle");
-    ui->labelMessage->setText(tr("staking & masternode income"));
+    ui->labelTitle2->setText(tr("Rewards"));
+    ui->labelMessage->setText(tr("Staking and masternodes"));
 
     // Staking Information
     setCssProperty(ui->labelSquarePiv, "square-chart-piv");
@@ -217,8 +212,8 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     analyticsModule->setFixedHeight(primaryCardHeight);
     setCssProperty(analyticsModule, "dashboard-analytics-card");
     auto* analyticsLayout = new QVBoxLayout(analyticsModule);
-    analyticsLayout->setContentsMargins(16, 10, 16, 10);
-    analyticsLayout->setSpacing(5);
+    analyticsLayout->setContentsMargins(18, 16, 18, 12);
+    analyticsLayout->setSpacing(6);
 
     // The .ui title row is removed here and rebuilt as a fixed-height header
     // widget further below, so the collapsed card keeps a compact header.
@@ -332,7 +327,7 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     setCssProperty(chartContent, "dashboard-chart-body");
     auto* chartContentLayout = new QVBoxLayout(chartContent);
     chartContentLayout->setContentsMargins(0, 2, 0, 0);
-    chartContentLayout->setSpacing(5);
+    chartContentLayout->setSpacing(8);
     chartContentLayout->addWidget(rewardSummaryRow);
     chartContentLayout->addWidget(chartBody, 1);
     analyticsLayout->addWidget(chartContent, 1);
@@ -420,8 +415,8 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     delete ui->horizontalLayout_2;
 
     auto* rootV = new QVBoxLayout(this);
-    rootV->setContentsMargins(38, 28, 36, 30);
-    rootV->setSpacing(14);
+    rootV->setContentsMargins(28, 24, 28, 26);
+    rootV->setSpacing(18);
 
     dashboardHeader = new QWidget(this);
     dashboardHeader->setObjectName("dashboardHeader");
@@ -430,18 +425,16 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     dashboardHeader->setMaximumHeight(82);
     setCssProperty(dashboardHeader, "dashboard-global-header");
     auto* dashboardHeaderLayout = new QHBoxLayout(dashboardHeader);
-    dashboardHeaderLayout->setContentsMargins(6, 0, 6, 0);
+    dashboardHeaderLayout->setContentsMargins(0, 0, 0, 0);
     auto* headingColumn = new QVBoxLayout();
     headingColumn->setSpacing(3);
     auto* heading = new QLabel(tr("Dashboard"), dashboardHeader);
     setCssProperty(heading, "dashboard-global-title");
-    auto* headingSubtitle = new QLabel(tr("Overview of your OrganicLife Coin wallet"), dashboardHeader);
-    setCssProperty(headingSubtitle, "dashboard-global-subtitle");
     headingColumn->addWidget(heading);
-    headingColumn->addWidget(headingSubtitle);
     dashboardHeaderLayout->addLayout(headingColumn, 1);
     auto* balanceColumn = new QVBoxLayout();
-    balanceColumn->setSpacing(2);
+    balanceColumn->setSpacing(3);
+    balanceColumn->setAlignment(Qt::AlignVCenter);
     headerAvailableBalance = new QLabel(tr("-- OLC"), dashboardHeader);
     headerAvailableBalance->setObjectName("headerAvailableBalance");
     headerAvailableBalance->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -449,8 +442,10 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     auto* availableCaption = new QLabel(tr("AVAILABLE BALANCE"), dashboardHeader);
     availableCaption->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     setCssProperty(availableCaption, "dashboard-header-caption");
-    balanceColumn->addWidget(headerAvailableBalance);
+    availableCaption->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     balanceColumn->addWidget(availableCaption);
+    headerAvailableBalance->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    balanceColumn->addWidget(headerAvailableBalance);
 
     auto* statusCluster = new QWidget(dashboardHeader);
     statusCluster->setObjectName("dashboardStatusCluster");
@@ -458,7 +453,7 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     statusCluster->setMaximumHeight(30);
     setCssProperty(statusCluster, "dashboard-status-cluster");
     auto* statusLayout = new QHBoxLayout(statusCluster);
-    statusLayout->setContentsMargins(2, 2, 2, 2);
+    statusLayout->setContentsMargins(0, 0, 0, 0);
     statusLayout->setSpacing(6);
     const auto addStatus = [statusCluster, statusLayout](const QString& name,
                                                          const QString& iconPath,
@@ -471,11 +466,11 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
         item->setAttribute(Qt::WA_StyledBackground, true);
         setCssProperty(item, "dashboard-status-item");
         auto* itemLayout = new QHBoxLayout(item);
-        itemLayout->setContentsMargins(6, 2, 7, 2);
+        itemLayout->setContentsMargins(9, 4, 10, 4);
         itemLayout->setSpacing(4);
         auto* icon = new QLabel(item);
         icon->setObjectName(name + QStringLiteral("Icon"));
-        icon->setFixedSize(14, 14);
+        icon->setFixedSize(16, 16);
         SetStatusIcon(icon, iconPath);
         valueLabel = new QLabel(text, item);
         valueLabel->setObjectName(name + QStringLiteral("Status"));
@@ -520,7 +515,7 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     dashboardConnectionStatus->installEventFilter(this);
     setNumConnections(0);
     setStakingStatusActive(false);
-    balanceColumn->addWidget(statusCluster, 0, Qt::AlignRight);
+    headingColumn->addWidget(statusCluster, 0, Qt::AlignLeft);
     dashboardHeaderLayout->addLayout(balanceColumn);
     rootV->addWidget(dashboardHeader);
 
@@ -528,9 +523,9 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     topCardsContainer->setObjectName("dashboardTopCards");
     auto* topCards = new QHBoxLayout(topCardsContainer);
     topCards->setContentsMargins(0, 0, 0, 0);
-    topCards->setSpacing(24);
+    topCards->setSpacing(18);
 
-    auto* balanceCard = new QWidget(this);
+    auto* balanceCard = new WalletSummaryCard(this);
     balanceCard->setObjectName("balanceCard");
     balanceCard->setProperty("dashboardCardRole", "primary");
     balanceCard->setAttribute(Qt::WA_StyledBackground, true);
@@ -538,8 +533,8 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     balanceCard->setFixedHeight(primaryCardHeight);
     setCssProperty(balanceCard, "dashboard-balance-card");
     auto* balanceCardLayout = new QVBoxLayout(balanceCard);
-    balanceCardLayout->setContentsMargins(20, 16, 20, 16);
-    balanceCardLayout->setSpacing(10);
+    balanceCardLayout->setContentsMargins(22, 20, 22, 22);
+    balanceCardLayout->setSpacing(6);
     auto* brandRow = new QHBoxLayout();
     auto* cardLogo = new QLabel(balanceCard);
     cardLogo->setObjectName(QStringLiteral("dashboardBrandLogo"));
@@ -548,6 +543,7 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     cardLogo->setPixmap(QPixmap(":/img-logo-pivx").scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     brandRow->addWidget(cardLogo, 0, Qt::AlignVCenter);
     auto* cardBrandText = new QVBoxLayout();
+    cardBrandText->setSpacing(0);
     auto* cardBrand = new QLabel(tr("OrganicLife Coin"), balanceCard);
     setCssProperty(cardBrand, "dashboard-card-title");
     auto* cardTagline = new QLabel(tr("Local growth, global roots"), balanceCard);
@@ -555,12 +551,21 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     cardBrandText->addWidget(cardBrand);
     cardBrandText->addWidget(cardTagline);
     brandRow->addLayout(cardBrandText, 1);
+    const auto& network = Params().NetworkIDString();
+    const QString networkName = network == CBaseChainParams::MAIN ? tr("Mainnet") :
+                                network == CBaseChainParams::TESTNET ? tr("Testnet") :
+                                QString::fromStdString(network);
+    auto* networkLabel = new QLabel(networkName, balanceCard);
+    setCssProperty(networkLabel, "dashboard-network");
+    brandRow->addWidget(networkLabel, 0, Qt::AlignVCenter);
     balanceCardLayout->addLayout(brandRow);
+    balanceCardLayout->addSpacing(8);
 
     auto* balanceDivider = new QFrame(balanceCard);
     balanceDivider->setFrameShape(QFrame::HLine);
     setCssProperty(balanceDivider, "dashboard-card-divider");
     balanceCardLayout->addWidget(balanceDivider);
+    balanceCardLayout->addStretch(1);
     auto* totalCaption = new QLabel(tr("Total balance"), balanceCard);
     setCssProperty(totalCaption, "dashboard-card-subtitle");
     balanceCardLayout->addWidget(totalCaption);
@@ -571,24 +576,24 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     statValueStaking = new QLabel(tr("Locked: --  •  Immature: --"), balanceCard);
     setCssProperty(statValueStaking, "dashboard-card-subtitle");
     balanceCardLayout->addWidget(statValueStaking);
+    balanceCardLayout->addStretch(1);
 
     auto* actionRow = new QHBoxLayout();
     actionRow->setSpacing(10);
-    auto* sendButton = new QPushButton(QIcon(":/ic-nav-send"), tr("Send"), balanceCard);
+    sendButton = new QPushButton(tr("Send"), balanceCard);
     sendButton->setIconSize(QSize(18, 18));
     sendButton->setCursor(Qt::PointingHandCursor);
     setCssProperty(sendButton, "dashboard-action-primary");
-    auto* receiveButton = new QPushButton(QIcon(":/ic-nav-receive"), tr("Receive"), balanceCard);
+    receiveButton = new QPushButton(tr("Receive"), balanceCard);
     receiveButton->setIconSize(QSize(18, 18));
     receiveButton->setCursor(Qt::PointingHandCursor);
     setCssProperty(receiveButton, "dashboard-action-secondary");
+    updateActionIcons(light);
     actionRow->addWidget(sendButton);
     actionRow->addWidget(receiveButton);
     connect(sendButton, &QPushButton::clicked, window, &OrganicLifeGUI::goToSend);
     connect(receiveButton, &QPushButton::clicked, window, &OrganicLifeGUI::goToReceive);
     balanceCardLayout->addLayout(actionRow);
-
-    balanceCardLayout->addStretch(1);
 
     // Wrap the two existing reward tiles in the semantic stat row expected by
     // the selected reference and add the third average/reward metric.
@@ -724,19 +729,32 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     ui->layoutWarning->setVisible(true);
     ui->containerWarning->setAttribute(Qt::WA_StyledBackground, true);
     setCssProperty(ui->containerWarning, "dashboard-warning-pill");
-    ui->verticalLayout_21->setContentsMargins(0, 6, 0, 0);
-    ui->horizontalLayout11->setContentsMargins(14, 10, 14, 10);
+    ui->lblDivisory->hide();
+    ui->verticalLayout_21->setContentsMargins(0, 0, 0, 0);
+    ui->horizontalLayout11->setContentsMargins(14, 5, 14, 5);
     ui->horizontalLayout11->setSpacing(0);
-    ui->lblWarning->setText(tr("Please wait until the wallet is fully synced to see your correct balance"));
+    ui->lblWarning->setText(tr("Your balance may change while the wallet syncs."));
     setCssProperty(ui->lblWarning, "dashboard-warning-text");
     setCssProperty(ui->imgWarning, "ic-warning");
 
     //Empty List
     ui->emptyContainer->setVisible(false);
-    setCssProperty(ui->pushImgEmpty, "img-empty-transactions");
-    setCssProperty(ui->labelEmpty, "text-empty");
-    setCssProperty(ui->pushImgEmptyChart, "img-empty-staking-on");
-    ui->pushImgEmptyChart->setVisible(false);
+    ui->verticalLayout12->setSpacing(12);
+    ui->pushImgEmpty->setFixedSize(74, 74);
+    ui->pushImgEmpty->setIcon(QIcon(":/icons/wallet-empty"));
+    ui->pushImgEmpty->setIconSize(QSize(74, 74));
+    ui->pushImgEmpty->setFlat(true);
+    ui->pushImgEmpty->setToolTip(tr("Open FAQ"));
+    ui->pushImgEmpty->setCursor(Qt::PointingHandCursor);
+    setCssProperty(ui->labelEmpty, "dashboard-empty-title");
+    ui->pushImgEmptyChart->hide();
+    auto* rewardsIcon = new QLabel(ui->emptyScreen1);
+    rewardsIcon->setPixmap(QIcon(":/icons/wallet-rewards").pixmap(44, 44));
+    ui->verticalLayout->insertWidget(0, rewardsIcon, 0, Qt::AlignHCenter);
+    ui->verticalLayout_71->setStretch(0, 0);
+    ui->verticalLayout_71->setStretch(1, 0);
+    ui->verticalLayout_71->setAlignment(Qt::AlignVCenter);
+    ui->labelMessageEmpty->setStyleSheet(QString());
     ui->verticalLayout->setSpacing(2);
     ui->verticalSpacer11->changeSize(0, 0, QSizePolicy::Minimum, QSizePolicy::Minimum);
     ui->verticalSpacer_2->changeSize(0, 4, QSizePolicy::Minimum, QSizePolicy::Fixed);
@@ -822,9 +840,18 @@ void DashboardWidget::setTransactionsOnly(bool showTransactionsOnly)
     updateGeometry();
 }
 
+void DashboardWidget::updateSyncLabel(bool synced)
+{
+    if (dashboardSyncStatus) {
+        dashboardSyncStatus->setText(dashboardConnectionCount == 0 ? tr("Offline") :
+                                     (synced ? tr("Synced") : tr("Syncing")));
+    }
+}
+
 void DashboardWidget::setNumConnections(int count)
 {
     dashboardConnectionCount = std::max(0, count);
+    updateSyncLabel(isSync);
     if (dashboardConnectionStatus) {
         dashboardConnectionStatus->setText(dashboardConnectionCount == 1
                                                ? tr("1 connection")
@@ -859,7 +886,7 @@ void DashboardWidget::setStakingStatusActive(bool active)
                      active ? QColor(104, 162, 73, 100) : QColor());
     ui->labelMessageEmpty->setText(active
         ? tr("Staking is active. Your rewards will appear here after your first stake.")
-        : tr("Unlock your wallet for staking to start earning rewards. Only this wallet's rewards appear here."));
+        : tr("Your staking and masternode rewards will appear here."));
 }
 
 void DashboardWidget::setBlockHeight(int height)
@@ -1055,9 +1082,12 @@ void DashboardWidget::updateStatBalances(const interfaces::WalletBalances& balan
     statValueAvailable->setText(available);
     if (headerAvailableBalance) headerAvailableBalance->setText(available);
     if (statValueStaking) {
-        statValueStaking->setText(tr("Locked: %1  •  Immature: %2")
-            .arg(GUIUtil::formatBalance(balances.delegate_balance + balances.coldstaked_balance, unit),
-                 GUIUtil::formatBalance(balances.immature_balance, unit)));
+        QString summary = tr("Locked: %1  •  Immature: %2")
+            .arg(GUIUtil::formatBalance(balances.locked_balance + balances.delegate_balance + balances.coldstaked_balance, unit),
+                 GUIUtil::formatBalance(balances.immature_balance, unit));
+        if (balances.shielded_balance_known)
+            summary += tr("  •  Shielded: %1").arg(GUIUtil::formatBalance(balances.shielded_balance, unit));
+        statValueStaking->setText(summary);
     }
 }
 
@@ -1158,7 +1188,7 @@ void DashboardWidget::updateTransactionViewState(bool hasTransactions, bool hasV
 
 void DashboardWidget::walletSynced(bool sync)
 {
-    if (dashboardSyncStatus) dashboardSyncStatus->setText(sync ? tr("Synced") : tr("Syncing"));
+    updateSyncLabel(sync);
     if (this->isSync != sync) {
         this->isSync = sync;
         ui->layoutWarning->setVisible(!this->isSync);
@@ -1169,8 +1199,15 @@ void DashboardWidget::walletSynced(bool sync)
     }
 }
 
+void DashboardWidget::updateActionIcons(bool light)
+{
+    sendButton->setIcon(walletIcon("send", QColor(light ? "#FFFFFF" : "#10281D")));
+    receiveButton->setIcon(walletIcon("receive", QColor(light ? "#205538" : "#DDF5DA")));
+}
+
 void DashboardWidget::changeTheme(bool lightTheme, QString& theme)
 {
+    updateActionIcons(lightTheme);
     static_cast<TxViewHolder*>(this->txViewDelegate->getRowFactory())->isLightTheme = lightTheme;
     if (ui && ui->listTransactions) ui->listTransactions->viewport()->update();
     SetStatusIcon(dashboardSyncIcon,

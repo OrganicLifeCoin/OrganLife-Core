@@ -23,6 +23,7 @@ NavMenuWidget::NavMenuWidget(OrganicLifeGUI *mainWindow, QWidget *parent) :
     ui(new Ui::NavMenuWidget)
 {
     ui->setupUi(this);
+    setStyleSheet(mainWindow->styleSheet());
     this->setFixedWidth(162);
     this->setAttribute(Qt::WA_StyledBackground, true);
     setCssProperty(ui->navContainer_2, "container-nav");
@@ -53,7 +54,7 @@ NavMenuWidget::NavMenuWidget(OrganicLifeGUI *mainWindow, QWidget *parent) :
         button->setIcon(icon);
         button->setIconSize(QSize(18, 18));
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        button->setFixedHeight(34);
+        button->setFixedSize(148, 36);
         button->setCursor(Qt::PointingHandCursor);
         button->setAutoRaise(true);
         setCssProperty(button, "nav-utility-button");
@@ -65,7 +66,6 @@ NavMenuWidget::NavMenuWidget(OrganicLifeGUI *mainWindow, QWidget *parent) :
     themeButton = new QToolButton(utilityPanel);
     themeButton->setCheckable(true);
     setupUtilityButton(themeButton, tr("Dark mode"), QIcon(":/ic-check-theme-dark"));
-    setThemeState(isLightTheme());
     lockButton = new QToolButton(utilityPanel);
     setupUtilityButton(lockButton, tr("Lock wallet"),
                        QIcon(isLightTheme() ? ":/ic-check-locked-off" : ":/ic-check-locked"));
@@ -82,7 +82,9 @@ NavMenuWidget::NavMenuWidget(OrganicLifeGUI *mainWindow, QWidget *parent) :
     auto setupNavButton = [](QToolButton* btn, const QString& text) {
         btn->setText(text);
         btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        btn->setIconSize(QSize(22, 22));
+        btn->setIconSize(QSize(20, 20));
+        btn->setCursor(Qt::PointingHandCursor);
+        setCssProperty(btn, "nav-page");
         btn->setFixedSize(156, 44);
         btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         btn->setAutoRaise(true);
@@ -117,11 +119,12 @@ NavMenuWidget::NavMenuWidget(OrganicLifeGUI *mainWindow, QWidget *parent) :
     btns.append(ui->btnSettings);
 
     // Match the PQ-only information architecture.
-    for (QWidget* button : btns) ui->verticalLayout_3->removeWidget(button);
+    for (auto* button : btns) ui->verticalLayout_3->removeWidget(button);
     for (int i = 0; i < btns.size(); ++i) {
         ui->verticalLayout_3->insertWidget(i, btns.at(i), 0, Qt::AlignHCenter);
     }
-    onNavSelected(ui->btnDashboard, true);
+    ui->btnDashboard->setChecked(true);
+    setThemeState(isLightTheme());
 
     // Keep the labelled rail compact and aligned to the visual contract.
     ui->verticalLayout_3->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
@@ -147,16 +150,13 @@ void NavMenuWidget::loadWalletModel() {
  * Actions
  */
 void NavMenuWidget::connectActions() {
-    connect(ui->btnDashboard, &QPushButton::clicked, this, &NavMenuWidget::onDashboardClicked);
-    connect(ui->btnSend, &QPushButton::clicked, this, &NavMenuWidget::onSendClicked);
-    connect(ui->btnReceive, &QPushButton::clicked, this, &NavMenuWidget::onReceiveClicked);
-    connect(ui->btnSettings, &QPushButton::clicked, this, &NavMenuWidget::onSettingsClicked);
-    connect(transactionsButton, &QToolButton::clicked, this, &NavMenuWidget::onTransactionsClicked);
-    connect(ui->btnGovernance, &QToolButton::clicked, this, &NavMenuWidget::onGovClicked);
-    connect(ui->btnMaster, &QToolButton::clicked, this, [this]() {
-        window->goToMasternodes();
-        onNavSelected(ui->btnMaster);
-    });
+    connect(ui->btnDashboard, &QToolButton::clicked, window, &OrganicLifeGUI::goToDashboard);
+    connect(ui->btnSend, &QToolButton::clicked, window, &OrganicLifeGUI::goToSend);
+    connect(ui->btnReceive, &QToolButton::clicked, window, &OrganicLifeGUI::goToReceive);
+    connect(ui->btnSettings, &QToolButton::clicked, window, &OrganicLifeGUI::goToSettings);
+    connect(transactionsButton, &QToolButton::clicked, window, &OrganicLifeGUI::goToTransactions);
+    connect(ui->btnGovernance, &QToolButton::clicked, window, &OrganicLifeGUI::goToGovernance);
+    connect(ui->btnMaster, &QToolButton::clicked, window, &OrganicLifeGUI::goToMasternodes);
 
     ui->btnDashboard->setShortcut(QKeySequence(SHORT_KEY | Qt::Key_1));
     ui->btnSend->setShortcut(QKeySequence(SHORT_KEY | Qt::Key_2));
@@ -166,70 +166,25 @@ void NavMenuWidget::connectActions() {
     ui->btnSettings->setShortcut(QKeySequence(SHORT_KEY | Qt::Key_6));
 }
 
-void NavMenuWidget::onSendClicked()
+void NavMenuWidget::selectPage(const QString& name)
 {
-    window->goToSend();
-    onNavSelected(ui->btnSend);
-}
-
-void NavMenuWidget::onDashboardClicked(){
-    window->goToDashboard();
-    onNavSelected(ui->btnDashboard);
-}
-
-void NavMenuWidget::onSettingsClicked(){
-    window->goToSettings();
-    onNavSelected(ui->btnSettings);
-}
-
-void NavMenuWidget::onReceiveClicked()
-{
-    window->goToReceive();
-    onNavSelected(ui->btnReceive);
-}
-
-void NavMenuWidget::onTransactionsClicked()
-{
-    window->goToTransactions();
-    onNavSelected(transactionsButton);
-}
-
-void NavMenuWidget::onGovClicked()
-{
-    window->goToGovernance();
-    onNavSelected(ui->btnGovernance);
-}
-
-void NavMenuWidget::onNavSelected(QWidget* active, bool startup) {
-    QString start = "btn-nav-";
-    for (QWidget* w : btns) {
-        QString clazz = start + w->property("name").toString();
-        if (w == active) {
-            clazz += "-active";
+    for (auto* button : btns) {
+        if (button->property("name").toString() == name) {
+            button->setChecked(true);
+            return;
         }
-        setCssProperty(w, clazz);
-
-        auto* button = qobject_cast<QToolButton*>(w);
-        if (!button) continue;
-        const QString name = w->property("name").toString();
-        QString iconName = name;
-        if (name == QStringLiteral("dash")) iconName = QStringLiteral("dashboard");
-        if (name == QStringLiteral("cold-staking")) iconName = QStringLiteral("cold-staking");
-        const QString iconPath = name == QStringLiteral("transactions")
-            ? QString(w == active ? ":/ic-transaction-staked" : ":/ic-transaction-staked-inactive")
-            : QString(":/ic-rail-%1%2").arg(iconName, w == active ? QStringLiteral("-active") : QString());
-        button->setIcon(QIcon(iconPath));
     }
-    if (!startup) updateButtonStyles();
-}
-
-void NavMenuWidget::selectSettings() {
-    onSettingsClicked();
 }
 
 void NavMenuWidget::setThemeState(bool isLight)
 {
-    if (!themeButton) return;
+    for (auto* button : btns) {
+        const auto name = button->property("name").toString();
+        QIcon icon = walletIcon(name, QColor(isLight ? "#52695F" : "#A0B7AD"));
+        icon.addPixmap(walletIcon(name, QColor(isLight ? "#215F39" : "#B5ED90")).pixmap(48),
+                       QIcon::Normal, QIcon::On);
+        button->setIcon(icon);
+    }
     themeButton->setChecked(!isLight);
     themeButton->setIcon(QIcon(isLight ? ":/ic-check-theme-light-dark" : ":/ic-check-theme-dark"));
     if (lockButton) lockButton->setIcon(QIcon(isLight ? ":/ic-check-locked-off" : ":/ic-check-locked"));
@@ -250,10 +205,6 @@ void NavMenuWidget::showEvent(QShowEvent *event) {
         init = true;
         ui->scrollAreaNav->verticalScrollBar()->setValue(ui->btnDashboard->y());
     }
-}
-
-void NavMenuWidget::updateButtonStyles(){
-    for (QWidget* button : btns) forceUpdateStyle(button, true);
 }
 
 NavMenuWidget::~NavMenuWidget(){

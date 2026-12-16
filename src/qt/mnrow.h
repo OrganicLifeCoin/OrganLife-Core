@@ -19,7 +19,8 @@ public:
     explicit MNRow(QWidget *parent = nullptr);
     ~MNRow();
 
-    void updateView(QString address, const QString& label, QString status, bool wasCollateralAccepted);
+    void updateView(const QString& address, const QString& label, const QString& status, const QString& state,
+                    bool wasCollateralAccepted, bool light);
 
 Q_SIGNALS:
     void onMenuClicked();

@@ -6,6 +6,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #if defined(HAVE_CONFIG_H)
+#include <support/cleanse.h>
 #include "config/pivx-config.h"
 #endif
 
@@ -187,11 +188,14 @@ void AskPassphraseDialog::accept()
     oldpass.reserve(MAX_PASSPHRASE_SIZE);
     newpass1.reserve(MAX_PASSPHRASE_SIZE);
     newpass2.reserve(MAX_PASSPHRASE_SIZE);
-    // TODO: get rid of this .c_str() by implementing SecureString::operator=(std::string)
-    // Alternately, find a way to make this input mlock()'d to begin with.
-    oldpass.assign(ui->passEdit1->text().toStdString().c_str());
-    newpass1.assign(ui->passEdit2->text().toStdString().c_str());
-    newpass2.assign(ui->passEdit3->text().toStdString().c_str());
+    const auto readPassword = [](const QString& text, SecureString& password) {
+        auto bytes = text.toUtf8();
+        password.assign(bytes.constData(), bytes.size());
+        memory_cleanse(bytes.data(), bytes.size());
+    };
+    readPassword(ui->passEdit1->text(), oldpass);
+    readPassword(ui->passEdit2->text(), newpass1);
+    readPassword(ui->passEdit3->text(), newpass2);
 
     switch (mode) {
     case Mode::Encrypt: {

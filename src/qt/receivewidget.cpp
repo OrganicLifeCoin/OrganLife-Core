@@ -35,6 +35,8 @@ ReceiveWidget::ReceiveWidget(OrganicLifeGUI* parent) :
 {
     ui->setupUi(this);
     this->setStyleSheet(parent->styleSheet());
+    setAttribute(Qt::WA_StyledBackground, true);
+    setCssProperty(this, "payment-page");
 
     delegate = new FurAbstractListItemDelegate(
                 DECORATION_SIZE,
@@ -56,6 +58,10 @@ ReceiveWidget::ReceiveWidget(OrganicLifeGUI* parent) :
     ui->verticalLayout->setSpacing(6);
     ui->containerHeader->setAttribute(Qt::WA_StyledBackground, true);
     setCssProperty(ui->containerHeader, "screen-header-band");
+    ui->horizontalSpacer->changeSize(16, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    ui->groupBox->setMinimumHeight(40);
+    ui->pushLeft->setFixedHeight(36);
+    ui->pushRight->setFixedHeight(36);
     ui->layoutQR->setProperty("designRole", QStringLiteral("content-card"));
     ui->layoutQR->setAttribute(Qt::WA_StyledBackground, true);
     ui->horizontalLayout_2->setContentsMargins(28, 24, 28, 24);
@@ -100,11 +106,12 @@ ReceiveWidget::ReceiveWidget(OrganicLifeGUI* parent) :
     ui->pushButtonLabel->setLayoutDirection(Qt::RightToLeft);
     setCssProperty(ui->pushButtonLabel, "btn-secundary-label");
 
-    ui->pushButtonNewAddress->setLayoutDirection(Qt::RightToLeft);
+    ui->pushButtonNewAddress->setMinimumWidth(178);
     setCssProperty(ui->pushButtonNewAddress, "btn-secundary-new-address");
 
     ui->pushButtonCopy->setLayoutDirection(Qt::RightToLeft);
     setCssProperty(ui->pushButtonCopy, "btn-secundary-copy");
+    ui->pushButtonCopy->setEnabled(false);
 
     setCssProperty(ui->labelQrImg, "text-subtitle");
 
@@ -124,7 +131,7 @@ ReceiveWidget::ReceiveWidget(OrganicLifeGUI* parent) :
 
     // My Address search filter
     initCssEditLine(ui->lineEditFilter, true);
-    ui->lineEditFilter->setStyleSheet("font: 14px;");
+    ui->lineEditFilter->setMinimumHeight(38);
     ui->horizontalLayout_6->setContentsMargins(16, 16, 16, 12);
     ui->horizontalLayout_6->setSpacing(10);
     ui->sortWidget->setAttribute(Qt::WA_StyledBackground, true);
@@ -161,10 +168,24 @@ ReceiveWidget::ReceiveWidget(OrganicLifeGUI* parent) :
         ui->pushLeft->setVisible(showShielded);
         ui->pushRight->setVisible(showShielded);
         ui->labelSubtitle2->hide();
-        ui->labelSubtitle1->setText(tr("Share your address or create a payment request to receive OLC."));
+        ui->labelSubtitle1->setText(tr("Share an address or request a payment."));
         ui->pushButtonLabel->hide();
-        ui->labelLabel->hide();
-        ui->labelDate->hide();
+        ui->widget->hide(); // Legacy address label and creation date.
+        ui->verticalSpacer_21->changeSize(0, 8, QSizePolicy::Fixed, QSizePolicy::Fixed);
+        ui->verticalLayoutQr->setContentsMargins(20, 12, 20, 20);
+        ui->layoutQR->setMinimumWidth(380);
+        ui->verticalSpacer11->changeSize(0, 8, QSizePolicy::Fixed, QSizePolicy::Fixed);
+        ui->verticalSpacer_4->changeSize(0, 8, QSizePolicy::Fixed, QSizePolicy::Fixed);
+        ui->verticalSpacer_3->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
+        ui->horizontalLayout_4->setSpacing(12);
+        for (auto* button : {ui->pushButtonNewAddress, ui->pushButtonCopy}) {
+            ui->horizontalLayout_4->setAlignment(button, Qt::AlignVCenter);
+            button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            button->setFixedHeight(42);
+            button->setFocusPolicy(Qt::StrongFocus);
+        }
+        ui->horizontalLayout_4->setStretchFactor(ui->pushButtonNewAddress, 2);
+        ui->horizontalLayout_4->setStretchFactor(ui->pushButtonCopy, 1);
         pqAddresses = new QStringListModel(this);
         ui->listViewAddress->setItemDelegate(new QStyledItemDelegate(ui->listViewAddress));
         ui->listViewAddress->setModel(pqAddresses);
@@ -217,6 +238,7 @@ void ReceiveWidget::clearWalletModel()
     if (pqAddresses) pqAddresses->setStringList({});
     if (info) *info = SendCoinsRecipient();
     pqBackupDirectory.clear();
+    ui->pushButtonCopy->setEnabled(false);
     ui->labelAddress->clear();
     ui->labelAddress->setToolTip(QString());
     ui->labelQrImg->clear();
@@ -271,10 +293,15 @@ void ReceiveWidget::refreshView(const QString& refreshAddress)
         } else if (latestAddress.isEmpty()) {
             latestAddress = addressTableModel->getAddressToShow(shieldedMode);
         }
+        // A shielded receiver needs room for at least two pixels per module
+        // on a standard-density display. Keep the empty state compact.
+        const int qrSize = shieldedMode && Params().SupportsPQ() && !latestAddress.isEmpty() ? 336 : 260;
+        ui->labelQrImg->setFixedSize(qrSize, qrSize);
         if (latestAddress.isEmpty()) {
             ui->labelAddress->setText(tr("Create a new address to receive OLC"));
             ui->labelAddress->setToolTip(QString());
-            ui->labelQrImg->clear();
+            ui->labelQrImg->setPixmap(QIcon(":/icons/wallet-address").pixmap(132, 132));
+            ui->pushButtonCopy->setEnabled(false);
             if (info) info->address.clear();
             return;
         }
@@ -318,6 +345,7 @@ void ReceiveWidget::updateLabel()
 void ReceiveWidget::updateQr(const QString& address)
 {
     info->address = address;
+    ui->pushButtonCopy->setEnabled(!address.isEmpty());
     QString uri = shieldedMode && Params().SupportsPQ() ? address : GUIUtil::formatBitcoinURI(*info);
     ui->labelQrImg->setText("");
 
@@ -396,12 +424,10 @@ void ReceiveWidget::onNewAddressClicked()
         if (shieldedMode) {
             pqshwallet::Recipient receiver;
             std::string reason;
-            if (!operationWallet->getWallet()->GeneratePQShieldedReceiver(receiver, reason)) {
+            if (!operationWallet->getWallet()->GeneratePQShieldedReceiver(receiver, reason, [&] {
+                    return operationWallet && PQWalletUI::backupSnapshot(operationWallet, pqBackupDirectory);
+                })) {
                 inform(QString::fromStdString(reason));
-                return;
-            }
-            if (!PQWalletUI::backupSnapshot(operationWallet, pqBackupDirectory)) {
-                inform(tr("Shielded key saved, but backup failed. Back up the wallet before using this address."));
                 return;
             }
             refreshPQAddresses();
@@ -563,8 +589,8 @@ void ReceiveWidget::onTransparentSelected(bool transparentSelected)
     if (Params().SupportsPQ()) {
         if (info) info->address.clear();
         ui->btnRequest->setVisible(!shieldedMode);
-        ui->labelSubtitle1->setText(shieldedMode ? tr("Scan the QR code or copy the full shielded address to receive OLC.") :
-            tr("Share your address or create a payment request to receive OLC."));
+        ui->labelSubtitle1->setText(shieldedMode ? tr("Scan or copy your shielded address.") :
+            tr("Share an address or request a payment."));
         ui->lineEditFilter->clear();
         refreshPQAddresses();
         refreshView();

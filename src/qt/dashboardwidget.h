@@ -167,6 +167,10 @@ private:
     QPointer<QVariantAnimation> txRowFadeAnimation;
 
     // V2 stat row
+    void updateActionIcons(bool light);
+    void updateSyncLabel(bool synced);
+    QPushButton* sendButton{nullptr};
+    QPushButton* receiveButton{nullptr};
     QLabel* statValueAvailable{nullptr};
     QLabel* statValueStaking{nullptr};
     QLabel* statValueRewards{nullptr};

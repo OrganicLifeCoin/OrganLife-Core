@@ -198,6 +198,7 @@ BITCOIN_QT_H = \
   qt/transactiontablemodel.h \
   qt/utilitydialog.h \
   qt/walletmodel.h \
+  qt/walletsummarycard.h \
   qt/walletmodeltransaction.h \
   qt/prunnable.h \
   qt/pfborderimage.h \
@@ -268,6 +269,20 @@ BITCOIN_QT_H = \
   qt/splash.h
 
 RES_ICONS = \
+  qt/res/icons/wallet-dash.svg \
+  qt/res/icons/wallet-send.svg \
+  qt/res/icons/wallet-receive.svg \
+  qt/res/icons/wallet-transactions.svg \
+  qt/res/icons/wallet-governance.svg \
+  qt/res/icons/wallet-master.svg \
+  qt/res/icons/wallet-nodes.svg \
+  qt/res/icons/wallet-key.svg \
+  qt/res/icons/wallet-add.svg \
+  qt/res/icons/wallet-info.svg \
+  qt/res/icons/wallet-settings.svg \
+  qt/res/icons/wallet-empty.svg \
+  qt/res/icons/wallet-rewards.svg \
+  qt/res/icons/wallet-address.svg \
   qt/res/icons/bitcoin.ico \
   qt/res/icons/bitcoin.icns \
   qt/res/icons/bitcoin.png \

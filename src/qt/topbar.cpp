@@ -850,7 +850,8 @@ void TopBar::onBtnBalanceInfoClicked()
     } else balanceBubble = new BalanceBubble(this);
 
     const auto& balances = walletModel->GetWalletBalances();
-    balanceBubble->updateValues(balances.balance - balances.shielded_balance, balances.shielded_balance, nDisplayUnit);
+    const CAmount transparent = Params().SupportsPQ() ? balances.balance : (balances.balance - balances.shielded_balance);
+    balanceBubble->updateValues(transparent, balances.shielded_balance, nDisplayUnit);
     QPoint pos = this->pos();
     pos.setX(pos.x() + (ui->labelTitle1->width()) + 60);
     pos.setY(pos.y() + 20);
@@ -1341,9 +1342,11 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
     }
     ui->labelTitle1->setText(nLockedBalance > 0 ? tr("Available (Locked included)") : tr("Available"));
 
-    // PIV Total
-    QString totalPiv = GUIUtil::formatBalance(newBalance.balance, nDisplayUnit);
-    QString totalTransparent = GUIUtil::formatBalance(newBalance.balance - newBalance.shielded_balance);
+    // OLC Total
+    const CAmount totalBalance = Params().SupportsPQ() ? (newBalance.balance + newBalance.shielded_balance) : newBalance.balance;
+    const CAmount transparentBalance = Params().SupportsPQ() ? newBalance.balance : (newBalance.balance - newBalance.shielded_balance);
+    QString totalPiv = GUIUtil::formatBalance(totalBalance, nDisplayUnit);
+    QString totalTransparent = GUIUtil::formatBalance(transparentBalance);
     QString totalShielded = GUIUtil::formatBalance(newBalance.shielded_balance);
 
     // PIV

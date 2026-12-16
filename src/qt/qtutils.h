@@ -50,6 +50,7 @@ void applyRoundedDialogMask(QDialog* dialog, QWidget* contentFrame, int radiusPx
 void bindRoundedDialogMask(QDialog* dialog, QWidget* contentFrame, int radiusPx = 16);
 
 //
+QIcon walletIcon(const QString& name, const QColor& color);
 QPixmap encodeToQr(const QString& str, QString& errorStr, const QColor& qrColor = Qt::black, int scale = 4);
 
 QPixmap encodeToQrModern(const QString& str,

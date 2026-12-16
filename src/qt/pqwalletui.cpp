@@ -11,6 +11,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QSettings>
 #include <QUuid>
 
@@ -48,8 +49,20 @@ bool PQWalletUI::backupSnapshot(WalletModel* model, QString& directory)
 {
     if (!model || !Params().SupportsPQ()) return false;
     if (directory.isEmpty()) return true;
-    const QString filename = QDir(directory).filePath("olc-pq-" +
-        QString::fromStdString(Params().NetworkIDString()) + "-" +
-        QUuid::createUuid().toString(QUuid::WithoutBraces) + ".dat");
-    return model->backupWallet(filename, true);
+    const QString prefix = "olc-pq-" + QString::fromStdString(Params().NetworkIDString()) +
+        "-" + backupSettingsKey(model).section('/', -1) + "-";
+    const QDir folder(directory);
+    const QString name = prefix + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".dat";
+    if (!model->backupWallet(folder.filePath(name), true)) return false;
+    // Rotate only snapshots generated for this wallet, never manual copies,
+    // old unscoped names, symlinks or another wallet's files.
+    const auto snapshots = folder.entryList({prefix + "*.dat"}, QDir::Files | QDir::NoSymLinks, QDir::Time);
+    int keep = 9;
+    for (const auto& file : snapshots) {
+        if (file == name) continue;
+        const QString uuid = file.mid(prefix.size(), 36);
+        if (file != prefix + uuid + ".dat" || QUuid(uuid).toString(QUuid::WithoutBraces) != uuid) continue;
+        if (keep-- <= 0) QFile::remove(folder.filePath(file));
+    }
+    return true;
 }

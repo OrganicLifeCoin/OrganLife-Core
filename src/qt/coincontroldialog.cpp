@@ -15,6 +15,7 @@
 #include "optionsmodel.h"
 #include "policy/policy.h"
 #include "pqtransaction.h"
+#include "validation.h"
 #include "txmempool.h"
 #include "wallet/fees.h"
 #include "wallet/wallet.h"
@@ -522,11 +523,13 @@ TotalAmounts CoinControlDialog::getTotals() const
         estimate.nType = CTransaction::PQ;
         estimate.sapData = nullopt;
         pq::Payload payload;
+        if (vCoinControl.size() > pq::LEGACY_MAX_INPUTS) payload.version = 2;
+        const size_t encodedInputs = std::min<size_t>(vCoinControl.size(), pq::MAX_INPUTS);
         for (const auto& out : vCoinControl) {
             estimate.vin.emplace_back(out.outPoint.hash, out.outPoint.n);
-            payload.authorizations.emplace_back();
             t.nAmount += out.value;
         }
+        payload.authorizations.resize(encodedInputs);
         t.nQuantity = vCoinControl.size();
         for (const auto& amount : payAmounts) {
             t.nPayAmount += amount.first;
@@ -541,13 +544,17 @@ TotalAmounts CoinControlDialog::getTotals() const
             if (estimate.vout.empty()) estimate.vout.emplace_back(0, pq::GetScript(pq::KeyID{}));
             estimate.vout.emplace_back(0, pq::GetScript(pq::KeyID{}));
             estimate.extraPayload = pq::EncodePayload(payload);
-            t.nBytes = GetSerializeSize(estimate, PROTOCOL_VERSION);
+            const size_t extraInputs = vCoinControl.size() > encodedInputs ?
+                                       vCoinControl.size() - encodedInputs : 0;
+            t.nBytes = GetSerializeSize(estimate, PROTOCOL_VERSION) + extraInputs * pq::AUTH_SIZE;
             t.nPayFee = GetMinimumFee(t.nBytes, nTxConfirmTarget, mempool);
             if (coinControl->fOverrideFeeRate)
                 t.nPayFee = std::max(GetRequiredFee(t.nBytes), coinControl->nFeeRate.GetFee(t.nBytes));
             t.nPayFee = std::max(t.nPayFee, coinControl->nMinimumTotalFee);
             t.nAfterFee = std::max<CAmount>(0, t.nAmount - t.nPayFee);
-            t.nChange = t.nAmount - t.nPayAmount - (subtractFeeFromAmount ? 0 : t.nPayFee);
+            const CAmount rawChange = t.nAmount - t.nPayAmount - (subtractFeeFromAmount ? 0 : t.nPayFee);
+            t.fInsufficient = rawChange < 0;
+            t.nChange = std::max<CAmount>(0, rawChange);
         }
         return t;
     }
@@ -611,6 +618,7 @@ TotalAmounts CoinControlDialog::getTotals() const
 
         if (t.nPayAmount > 0) {
             t.nChange = t.nAmount - t.nPayFee - t.nPayAmount;
+            t.fInsufficient = t.nChange < 0;
 
             // Never create dust outputs; if we would, just add the dust to the fee.
             CAmount dustThreshold = fSelectTransparent ? GetDustThreshold(dustRelayFee)
@@ -622,6 +630,7 @@ TotalAmounts CoinControlDialog::getTotals() const
 
             if (t.nChange == 0)
                 t.nBytes -= (fSelectTransparent ? CTXOUT_REGULAR_SIZE : SPENDDESCRIPTION_SIZE);
+            if (t.nChange < 0) t.nChange = 0;
         }
 
         // after fee
@@ -635,12 +644,14 @@ void CoinControlDialog::updateLabels()
     if (!model)
         return;
 
-    ui->labelTitle->setText(Params().SupportsPQ() ? tr("Coin Control · select up to two coins") : fSelectTransparent ?
+    const auto inputLimit = WITH_LOCK(cs_main, return Params().PQHardeningActive(chainActive.Height()+1); )
+        ? pq::MAX_INPUTS : pq::LEGACY_MAX_INPUTS;
+    ui->labelTitle->setText(Params().SupportsPQ() ? tr("Coin Control · select up to %1 coins").arg(inputLimit) : fSelectTransparent ?
             "Select OrganicLife Outputs to Spend" :
             "Select Shielded OrganicLife to Spend");
 
     const TotalAmounts& t = getTotals();
-    ui->pushButtonOk->setEnabled(!Params().SupportsPQ() || t.nQuantity <= pq::MAX_INPUTS);
+    ui->pushButtonOk->setEnabled(!Params().SupportsPQ() || t.nQuantity <= inputLimit);
 
     // update SelectAll button state
     // if inputs selected > inputs unselected, set checked (label "Unselect All")
@@ -702,7 +713,7 @@ void CoinControlDialog::updateLabels()
     // Insufficient funds
     QLabel* label = findChild<QLabel*>("labelCoinControlInsuffFunds");
     if (label)
-        label->setVisible(t.nChange < 0);
+        label->setVisible(t.fInsufficient);
 }
 
 void CoinControlDialog::loadAvailableCoin(bool treeMode,

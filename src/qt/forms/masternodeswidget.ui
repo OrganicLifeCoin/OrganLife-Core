@@ -2,455 +2,129 @@
 <ui version="4.0">
  <class>MasterNodesWidget</class>
  <widget class="QWidget" name="MasterNodesWidget">
-  <property name="geometry">
-   <rect>
-    <x>0</x>
-    <y>0</y>
-    <width>629</width>
-    <height>406</height>
-   </rect>
-  </property>
-  <property name="windowTitle">
-   <string notr="true">N/A</string>
-  </property>
-  <layout class="QHBoxLayout" name="horizontalLayout_2" stretch="2,1">
-   <property name="spacing">
-    <number>0</number>
-   </property>
-   <property name="leftMargin">
-    <number>0</number>
-   </property>
-   <property name="topMargin">
-    <number>0</number>
-   </property>
-   <property name="rightMargin">
-    <number>0</number>
-   </property>
-   <property name="bottomMargin">
-    <number>0</number>
-   </property>
+  <layout class="QVBoxLayout" name="pageLayout" stretch="0,1">
    <item>
-    <widget class="QWidget" name="left" native="true">
-     <layout class="QVBoxLayout" name="verticalLayout_3">
-      <property name="leftMargin">
-       <number>0</number>
-      </property>
-      <property name="topMargin">
-       <number>0</number>
-      </property>
-      <property name="rightMargin">
-       <number>0</number>
-      </property>
-      <property name="bottomMargin">
-       <number>0</number>
-      </property>
+    <widget class="QWidget" name="containerHeader">
+     <layout class="QHBoxLayout" name="headerLayout" stretch="1,0,0,0">
       <item>
-       <layout class="QVBoxLayout" name="verticalLayout_2">
-        <property name="spacing">
-         <number>6</number>
-        </property>
-        <item>
-         <widget class="QWidget" name="containerHeader" native="true">
-          <property name="minimumSize">
-           <size>
-            <width>0</width>
-            <height>112</height>
-           </size>
-          </property>
-          <layout class="QHBoxLayout" name="horizontalLayout_3">
-          <property name="spacing">
-           <number>0</number>
-          </property>
-          <property name="leftMargin">
-           <number>20</number>
-          </property>
-          <property name="topMargin">
-           <number>12</number>
-          </property>
-          <property name="rightMargin">
-           <number>20</number>
-          </property>
-          <property name="bottomMargin">
-           <number>12</number>
-          </property>
-          <item>
-           <layout class="QVBoxLayout" name="verticalLayout_8">
-            <property name="spacing">
-             <number>5</number>
-            </property>
-            <item>
-             <widget class="QLabel" name="labelTitle">
-              <property name="text">
-               <string>Masternodes</string>
-              </property>
-             </widget>
-            </item>
-            <item alignment="Qt::AlignTop">
-             <widget class="QLabel" name="labelSubtitle1">
-              <property name="text">
-               <string>Full nodes that incentivize node operators to perform the core consensus functions
-and vote on the treasury system receiving a periodic reward.</string>
-              </property>
-             </widget>
-            </item>
-           </layout>
-          </item>
-          <item>
-           <spacer name="horizontalSpacer">
-            <property name="orientation">
-             <enum>Qt::Horizontal</enum>
-            </property>
-            <property name="sizeHint" stdset="0">
-             <size>
-              <width>40</width>
-              <height>20</height>
-             </size>
-            </property>
-           </spacer>
-          </item>
-          </layout>
-         </widget>
-        </item>
-        <item>
-         <spacer name="verticalSpacer_2">
-          <property name="orientation">
-           <enum>Qt::Vertical</enum>
-          </property>
-          <property name="sizeType">
-           <enum>QSizePolicy::Fixed</enum>
-          </property>
-          <property name="sizeHint" stdset="0">
-           <size>
-            <width>20</width>
-            <height>24</height>
-           </size>
-          </property>
-         </spacer>
-        </item>
-        <item>
-         <layout class="QVBoxLayout" name="verticalLayout_6"/>
-        </item>
-        <item>
-         <widget class="QListView" name="listMn">
-          <property name="mouseTracking">
-           <bool>true</bool>
-          </property>
-         </widget>
-        </item>
-        <item>
-         <widget class="QFrame" name="emptyContainer">
-          <property name="minimumSize">
-           <size>
-            <width>0</width>
-            <height>100</height>
-           </size>
-          </property>
-          <property name="frameShape">
-           <enum>QFrame::StyledPanel</enum>
-          </property>
-          <property name="frameShadow">
-           <enum>QFrame::Raised</enum>
-          </property>
-          <layout class="QVBoxLayout" name="verticalLayout_7" stretch="1,8">
-           <property name="spacing">
-            <number>0</number>
-           </property>
-           <property name="leftMargin">
-            <number>0</number>
-           </property>
-           <property name="topMargin">
-            <number>0</number>
-           </property>
-           <property name="rightMargin">
-            <number>0</number>
-           </property>
-           <property name="bottomMargin">
-            <number>0</number>
-           </property>
-           <item>
-            <spacer name="verticalSpacer">
-             <property name="orientation">
-              <enum>Qt::Vertical</enum>
-             </property>
-             <property name="sizeHint" stdset="0">
-              <size>
-               <width>20</width>
-               <height>20</height>
-              </size>
-             </property>
-            </spacer>
-           </item>
-           <item alignment="Qt::AlignHCenter|Qt::AlignVCenter">
-            <widget class="QFrame" name="emptyScreen">
-             <property name="sizePolicy">
-              <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
-               <horstretch>0</horstretch>
-               <verstretch>0</verstretch>
-              </sizepolicy>
-             </property>
-             <property name="frameShape">
-              <enum>QFrame::StyledPanel</enum>
-             </property>
-             <property name="frameShadow">
-              <enum>QFrame::Raised</enum>
-             </property>
-             <layout class="QVBoxLayout" name="verticalLayout">
-              <property name="spacing">
-               <number>30</number>
-              </property>
-              <property name="leftMargin">
-               <number>0</number>
-              </property>
-              <property name="topMargin">
-               <number>0</number>
-              </property>
-              <property name="rightMargin">
-               <number>0</number>
-              </property>
-              <property name="bottomMargin">
-               <number>0</number>
-              </property>
-              <item alignment="Qt::AlignHCenter|Qt::AlignVCenter">
-               <widget class="QPushButton" name="pushImgEmpty">
-                <property name="minimumSize">
-                 <size>
-                  <width>100</width>
-                  <height>100</height>
-                 </size>
-                </property>
-                <property name="maximumSize">
-                 <size>
-                  <width>100</width>
-                  <height>100</height>
-                 </size>
-                </property>
-                <property name="focusPolicy">
-                 <enum>Qt::NoFocus</enum>
-                </property>
-                <property name="text">
-                 <string/>
-                </property>
-                <property name="iconSize">
-                 <size>
-                  <width>100</width>
-                  <height>100</height>
-                 </size>
-                </property>
-               </widget>
-              </item>
-              <item alignment="Qt::AlignHCenter|Qt::AlignVCenter">
-               <widget class="QLabel" name="labelEmpty">
-                <property name="styleSheet">
-                 <string notr="true"/>
-                </property>
-                <property name="text">
-                 <string>No active Masternode yet</string>
-                </property>
-                <property name="alignment">
-                 <set>Qt::AlignCenter</set>
-                </property>
-               </widget>
-              </item>
-             </layout>
-            </widget>
-           </item>
-          </layout>
-         </widget>
-        </item>
-        <item>
-         <layout class="QHBoxLayout" name="horizontalLayout_7">
-          <property name="rightMargin">
-           <number>20</number>
-          </property>
-          <item>
-           <spacer name="horizontalSpacer_5">
-            <property name="orientation">
-             <enum>Qt::Horizontal</enum>
-            </property>
-            <property name="sizeType">
-             <enum>QSizePolicy::Expanding</enum>
-            </property>
-            <property name="sizeHint" stdset="0">
-             <size>
-              <width>40</width>
-              <height>20</height>
-             </size>
-            </property>
-           </spacer>
-          </item>
-          <item>
-           <widget class="QPushButton" name="pushButtonSave">
-            <property name="minimumSize">
-             <size>
-              <width>283</width>
-              <height>50</height>
-             </size>
-            </property>
-            <property name="maximumSize">
-             <size>
-              <width>283</width>
-              <height>50</height>
-             </size>
-            </property>
-            <property name="focusPolicy">
-             <enum>Qt::NoFocus</enum>
-            </property>
-            <property name="text">
-             <string>Create Masternode Controller</string>
-            </property>
-           </widget>
-          </item>
-          <item>
-           <widget class="QPushButton" name="pushButtonStartAll">
-            <property name="minimumSize">
-             <size>
-              <width>125</width>
-              <height>50</height>
-             </size>
-            </property>
-            <property name="text">
-             <string>Start All</string>
-            </property>
-           </widget>
-          </item>
-          <item>
-           <widget class="QPushButton" name="pushButtonStartMissing">
-            <property name="minimumSize">
-             <size>
-              <width>125</width>
-              <height>50</height>
-             </size>
-            </property>
-            <property name="text">
-             <string>Start Inactive/s</string>
-            </property>
-           </widget>
-          </item>
-         </layout>
-        </item>
+       <layout class="QVBoxLayout" name="titleLayout">
+        <property name="spacing"><number>5</number></property>
+        <item><widget class="QLabel" name="labelTitle">
+         <property name="text"><string>Masternodes</string></property>
+        </widget></item>
+        <item><widget class="QLabel" name="labelSubtitle1">
+         <property name="text"><string>Manage the masternodes in this wallet.</string></property>
+         <property name="wordWrap"><bool>true</bool></property>
+        </widget></item>
        </layout>
       </item>
+      <item><widget class="QPushButton" name="pushButtonStartAll">
+       <property name="text"><string>Start All</string></property>
+      </widget></item>
+      <item><widget class="QPushButton" name="pushButtonStartMissing">
+       <property name="text"><string>Start Inactive/s</string></property>
+      </widget></item>
+      <item><widget class="QPushButton" name="pushButtonSave">
+       <property name="text"><string>Create Masternode Controller</string></property>
+      </widget></item>
      </layout>
     </widget>
    </item>
    <item>
-    <widget class="QWidget" name="right" native="true">
-     <layout class="QVBoxLayout" name="verticalLayout_5">
-      <property name="spacing">
-       <number>0</number>
-      </property>
-      <property name="leftMargin">
-       <number>1</number>
-      </property>
-      <property name="topMargin">
-       <number>0</number>
-      </property>
-      <property name="rightMargin">
-       <number>0</number>
-      </property>
-      <property name="bottomMargin">
-       <number>0</number>
-      </property>
-      <item>
-       <layout class="QVBoxLayout" name="container_right">
-        <property name="spacing">
-         <number>0</number>
-        </property>
-        <property name="leftMargin">
-         <number>0</number>
-        </property>
-        <property name="rightMargin">
-         <number>0</number>
-        </property>
+    <layout class="QHBoxLayout" name="columns" stretch="2,1">
+     <item>
+      <widget class="QFrame" name="left">
+       <layout class="QVBoxLayout" name="registryLayout" stretch="0,1,1,0">
         <item>
-         <layout class="QVBoxLayout" name="verticalLayout_4">
-          <property name="spacing">
-           <number>0</number>
-          </property>
-          <property name="leftMargin">
-           <number>0</number>
-          </property>
-          <property name="rightMargin">
-           <number>0</number>
-          </property>
-          <item>
-           <spacer name="verticalSpacer_8">
-            <property name="orientation">
-             <enum>Qt::Vertical</enum>
-            </property>
-            <property name="sizeType">
-             <enum>QSizePolicy::Fixed</enum>
-            </property>
-            <property name="sizeHint" stdset="0">
-             <size>
-              <width>20</width>
-              <height>0</height>
-             </size>
-            </property>
-           </spacer>
-          </item>
-          <item>
-           <widget class="OptionButton" name="btnCoinControl" native="true">
-            <property name="sizePolicy">
-             <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-              <horstretch>0</horstretch>
-              <verstretch>0</verstretch>
-             </sizepolicy>
-            </property>
-           </widget>
-          </item>
-          <item>
-           <widget class="OptionButton" name="btnAbout" native="true">
-            <property name="sizePolicy">
-             <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-              <horstretch>0</horstretch>
-              <verstretch>0</verstretch>
-             </sizepolicy>
-            </property>
-           </widget>
-          </item>
-          <item>
-           <widget class="OptionButton" name="btnAboutController" native="true">
-            <property name="sizePolicy">
-             <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-              <horstretch>0</horstretch>
-              <verstretch>0</verstretch>
-             </sizepolicy>
-            </property>
-           </widget>
-          </item>
-          <item>
-           <spacer name="verticalSpacer_5">
-            <property name="orientation">
-             <enum>Qt::Vertical</enum>
-            </property>
-            <property name="sizeType">
-             <enum>QSizePolicy::Expanding</enum>
-            </property>
-            <property name="sizeHint" stdset="0">
-             <size>
-              <width>20</width>
-              <height>40</height>
-             </size>
-            </property>
-           </spacer>
-          </item>
+         <layout class="QHBoxLayout" name="registryHeader">
+          <item><widget class="QLabel" name="registryTitle">
+           <property name="text"><string>My masternodes</string></property>
+          </widget></item>
+          <item><widget class="QLabel" name="registryCount">
+           <property name="alignment"><set>Qt::AlignCenter</set></property>
+          </widget></item>
+          <item><spacer name="titleSpace">
+           <property name="orientation"><enum>Qt::Horizontal</enum></property>
+           <property name="sizeHint" stdset="0"><size><width>10</width><height>0</height></size></property>
+          </spacer></item>
          </layout>
         </item>
+        <item><widget class="QListView" name="listMn">
+         <property name="horizontalScrollBarPolicy"><enum>Qt::ScrollBarAlwaysOff</enum></property>
+         <property name="verticalScrollMode"><enum>QAbstractItemView::ScrollPerPixel</enum></property>
+         <property name="mouseTracking"><bool>true</bool></property>
+        </widget></item>
+        <item>
+         <widget class="QFrame" name="emptyContainer">
+          <layout class="QVBoxLayout" name="emptyLayout">
+           <item><widget class="QLabel" name="emptyGraphic">
+            <property name="alignment"><set>Qt::AlignCenter</set></property>
+           </widget></item>
+           <item><widget class="QLabel" name="labelEmpty">
+            <property name="text"><string>No active Masternode yet</string></property>
+            <property name="alignment"><set>Qt::AlignCenter</set></property>
+            <property name="wordWrap"><bool>true</bool></property>
+           </widget></item>
+           <item><widget class="QLabel" name="emptyHint">
+            <property name="alignment"><set>Qt::AlignCenter</set></property>
+            <property name="textFormat"><enum>Qt::PlainText</enum></property>
+            <property name="wordWrap"><bool>true</bool></property>
+           </widget></item>
+          </layout>
+         </widget>
+        </item>
+        <item>
+         <widget class="QFrame" name="registryNote">
+          <layout class="QHBoxLayout" name="noteLayout" stretch="0,1">
+           <item><widget class="QLabel" name="infoIcon"/></item>
+           <item><widget class="QLabel" name="noteText">
+            <property name="text"><string>Registration alone does not establish eligibility for service, rewards or finality.</string></property>
+            <property name="wordWrap"><bool>true</bool></property>
+           </widget></item>
+          </layout>
+         </widget>
+        </item>
        </layout>
-      </item>
-     </layout>
-    </widget>
+      </widget>
+     </item>
+     <item>
+      <widget class="QWidget" name="right">
+       <property name="maximumSize"><size><width>360</width><height>16777215</height></size></property>
+       <layout class="QVBoxLayout" name="container_right">
+        <item>
+         <widget class="WalletSummaryCard" name="collateralCard">
+          <layout class="QVBoxLayout" name="collateralLayout">
+           <item><widget class="QLabel" name="collateralTitle">
+            <property name="text"><string>Collateral per masternode</string></property>
+           </widget></item>
+           <item><widget class="QLabel" name="collateralAmount"/></item>
+           <item><widget class="QLabel" name="collateralHint">
+            <property name="text"><string>Locked in your wallet while the node runs.</string></property>
+            <property name="wordWrap"><bool>true</bool></property>
+           </widget></item>
+          </layout>
+         </widget>
+        </item>
+        <item><widget class="OptionButton" name="btnCoinControl"/></item>
+        <item><widget class="QLabel" name="guideTitle">
+         <property name="text"><string>Guides</string></property>
+        </widget></item>
+        <item><widget class="OptionButton" name="btnAbout"/></item>
+        <item><widget class="OptionButton" name="btnAboutController"/></item>
+        <item><spacer name="railSpace">
+         <property name="orientation"><enum>Qt::Vertical</enum></property>
+         <property name="sizeHint" stdset="0"><size><width>0</width><height>0</height></size></property>
+        </spacer></item>
+       </layout>
+      </widget>
+     </item>
+    </layout>
    </item>
   </layout>
  </widget>
  <customwidgets>
-  <customwidget>
-   <class>OptionButton</class>
-   <extends>QWidget</extends>
-   <header>qt/optionbutton.h</header>
-   <container>1</container>
-  </customwidget>
+  <customwidget><class>OptionButton</class><extends>QWidget</extends><header>optionbutton.h</header></customwidget>
+  <customwidget><class>WalletSummaryCard</class><extends>QWidget</extends><header>walletsummarycard.h</header><container>1</container></customwidget>
  </customwidgets>
  <resources/>
  <connections/>

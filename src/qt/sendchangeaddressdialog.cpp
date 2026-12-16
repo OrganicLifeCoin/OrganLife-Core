@@ -8,6 +8,7 @@
 
 #include "qtutils.h"
 #include "chainparams.h"
+#include "pqaddress.h"
 #include "walletmodel.h"
 
 SendChangeAddressDialog::SendChangeAddressDialog(QWidget* parent, WalletModel* model, bool isTransparent) : FocusedDialog(parent),
@@ -79,8 +80,9 @@ void SendChangeAddressDialog::accept()
 {
     if (!walletModel) return;
     if (Params().SupportsPQ()) {
-        if (getAddress().isEmpty() || walletModel->validateAddress(getAddress())) QDialog::accept();
-        else inform(tr("Enter a valid address for this network"));
+        pq::KeyID id;
+        if (getAddress().isEmpty() || pq::DecodeAddress(getAddress().toStdString(), Params().NetworkIDString(), id)) QDialog::accept();
+        else inform(tr("Enter a valid transparent PQ address for this network"));
         return;
     }
     if (ui->lineEditAddress->text().isEmpty()) {

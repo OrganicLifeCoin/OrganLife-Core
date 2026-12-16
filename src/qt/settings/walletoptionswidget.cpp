@@ -82,7 +82,7 @@ void SettingsWalletOptionsWidget::onResetClicked()
 
 void SettingsWalletOptionsWidget::setMapper(QDataWidgetMapper *mapper)
 {
-    mapper->addMapping(ui->radioButtonSpend, OptionsModel::SpendZeroConfChange);
+    ui->radioButtonSpend->hide();
 
     // Network
     mapper->addMapping(ui->mapPortUpnp, OptionsModel::MapPortUPnP);

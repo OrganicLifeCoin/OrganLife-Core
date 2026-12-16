@@ -1955,26 +1955,16 @@ QPushButton[cssClass="btn-check-time"]:disabled {
 }
 
 QComboBox[cssClass="dashboard-filter-pill"] {
-    background-color: rgba(42, 51, 25, 0.88);
-    padding: 7px 14px 7px 12px;
-    font-size: 14px;
-    font-weight: 600;
-    border: 1px solid rgba(143, 179, 95, 0.18);
-    color: #f1f4df;
-    selection-color: #f1f4df;
-    text-align: left;
-    border-radius: 12px;
+    background: #192D23;
+    border: 1px solid #334A40;
+    color: #DBE8DE;
+    padding: 4px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 9px;
 }
-
-QComboBox[cssClass="dashboard-filter-pill"]:hover {
-    border: 1px solid rgba(143, 179, 95, 0.30);
-    background-color: rgba(42, 51, 25, 0.96);
-}
-
-QComboBox[cssClass="dashboard-filter-pill"]:on {
-    border: 1px solid rgba(143, 179, 95, 0.30);
-    background-color: rgba(42, 51, 25, 0.96);
-}
+QComboBox[cssClass="dashboard-filter-pill"]:hover,
+QComboBox[cssClass="dashboard-filter-pill"]:on { border-color: #82B374; }
 
 QComboBox[cssClass="dashboard-filter-pill"]::drop-down {
     width: 28px;
@@ -5206,13 +5196,13 @@ HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH*/
 
 *[cssClass="dashboard-feed-title"] {
     color: #f1f4df;
-    font-size: 17px;
+    font-size: 18px;
     font-weight: 700;
 }
 
 *[cssClass="dashboard-feed-subtitle"] {
     color: #bdc5a9;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
 }
 
@@ -5305,6 +5295,7 @@ QScrollArea[cssClass="dashboard-right-scroll"] QScrollBar::sub-page:vertical {
    Roles: app #0D1512, rail #101B16, surface #121F1A, raised #172720,
    border #2B3D34, focus #4E713D, brand #6EA449, text #F3F1E8. */
 *[cssClass="container"],
+QWidget[cssClass="payment-page"],
 QWidget[cssClass="dashboard-root"] {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 #0D1512, stop:0.62 #101A16, stop:1 #10191A);
@@ -5329,29 +5320,26 @@ QWidget[cssClass="dashboard-root"] {
 }
 
 QWidget#NavMenuWidget QToolButton {
-    color: #C8CEC8;
-    background-color: transparent;
-    border: 0;
-    border-radius: 9px;
-    padding: 0 12px;
+    color: #C4D3CC;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 0 11px;
     text-align: left;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 500;
 }
-
 QWidget#NavMenuWidget QToolButton:hover {
-    color: #F3F1E8;
-    background-color: rgba(110,164,73,0.12);
+    color: #F0F6F1;
+    background: #172821;
 }
-
-QWidget#NavMenuWidget QToolButton:checked,
-QWidget#NavMenuWidget QToolButton:checked:hover {
-    color: #F3F1E8;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 rgba(78,124,53,0.78), stop:1 rgba(54,91,40,0.66));
-    border: 1px solid rgba(139,198,91,0.16);
+QWidget#NavMenuWidget QToolButton:checked {
+    color: #C1F3A4;
+    background: #254730;
     font-weight: 600;
 }
+QWidget#navUtilityPanel QToolButton:checked { background: transparent; color: #C1F3A4; }
+QWidget#NavMenuWidget QToolButton:focus { border-color: #A6E581; }
 
 *[cssClass="dashboard-shell-left"],
 *[cssClass="dashboard-shell-right"] {
@@ -5434,7 +5422,7 @@ QPushButton[cssClass="btn-check-time"]:checked {
     border: 0;
     border-radius: 7px;
     padding: 1px 10px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
 }
 
@@ -5467,11 +5455,12 @@ QPushButton[cssClass="btn-check-time"]:checked {
 *[cssClass="dashboard-tx-amount-muted"],
 *[cssClass="dashboard-tx-amount-secondary"] { color: #A9B0A9; }
 
+*[cssClass="dashboard-header-band"] QLabel[cssClass="screen-header-title"] { font-size: 19px; }
 *[cssClass="dashboard-global-header"] { background: transparent; border: 0; }
-*[cssClass="dashboard-global-title"] { color: #F3F1E8; font-size: 24px; font-weight: 700; }
+*[cssClass="dashboard-global-title"] { color: #F3F1E8; font-size: 28px; font-weight: 700; }
 *[cssClass="dashboard-global-subtitle"] { color: #A9B0A9; font-size: 12px; font-weight: 400; }
 *[cssClass="dashboard-header-balance"] { color: #F3F1E8; font-size: 28px; font-weight: 700; }
-*[cssClass="dashboard-header-caption"] { color: #A9B0A9; font-size: 10px; font-weight: 600; letter-spacing: 0.8px; }
+*[cssClass="dashboard-header-caption"] { color: #A9B0A9; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; }
 *[cssClass="dashboard-sync-state"] { color: #8FA18F; font-size: 10px; font-weight: 500; }
 *[cssClass="dashboard-status-cluster"] { background: transparent; border: 0; }
 *[cssClass="dashboard-status-item"] {
@@ -5497,11 +5486,17 @@ QPushButton[cssClass="btn-check-time"]:checked {
     border-color: #365043;
 }
 *[cssClass="dashboard-status-divider"] { background-color: #3A4E43; border: 0; }
-*[cssClass="dashboard-status-text"] { color: #B7C0B7; font-size: 9px; font-weight: 550; }
+*[cssClass="dashboard-status-text"] { color: #B7C0B7; font-size: 12px; font-weight: 500; }
 *[cssClass="dashboard-empty-title"] { color: #F3F1E8; font-size: 14px; font-weight: 600; }
-*[cssClass="dashboard-empty-copy"] { color: #A9B0A9; font-size: 11px; font-weight: 400; padding: 0 20px; }
+*[cssClass="dashboard-empty-copy"] { color: #A9B0A9; font-size: 12px; font-weight: 400; padding: 0 20px; }
 
-*[cssClass="dashboard-balance-card"],
+*[cssClass="dashboard-balance-card"] {
+    color: #F0F6F1;
+    background: qlineargradient(x1:0, y1:1, x2:1, y2:0,
+        stop:0 #132820, stop:0.54 #193829, stop:1 #325D38);
+    border: 1px solid #396044;
+    border-radius: 14px;
+}
 *[cssClass="dashboard-transactions-card"] {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
         stop:0 rgba(18,31,26,0.98), stop:1 rgba(18,30,27,0.96));
@@ -5509,29 +5504,40 @@ QPushButton[cssClass="btn-check-time"]:checked {
     border-radius: 13px;
 }
 
+*[cssClass="dashboard-network"] {
+    background: #1B382A; color: #BCE5A1;
+    border: 1px solid #486C49; border-radius: 12px;
+    font-size: 12px; font-weight: 600; padding: 4px 11px;
+}
 *[cssClass="dashboard-card-title"],
-*[cssClass="dashboard-section-title"] { color: #F3F1E8; font-size: 15px; font-weight: 650; }
-*[cssClass="dashboard-card-subtitle"] { color: #A9B0A9; font-size: 11px; font-weight: 400; }
+*[cssClass="dashboard-section-title"] { color: #F3F1E8; font-size: 17px; font-weight: 650; }
+*[cssClass="dashboard-card-subtitle"] { color: #A9B0A9; font-size: 13px; font-weight: 400; }
 *[cssClass="dashboard-card-divider"] { color: #2B3D34; background-color: #2B3D34; border: 0; max-height: 1px; }
-*[cssClass="dashboard-total-balance"] { color: #F3F1E8; font-size: 32px; font-weight: 700; }
+*[cssClass="dashboard-total-balance"] { color: #F3F1E8; font-size: 38px; font-weight: 700; }
 *[cssClass="dashboard-latest-activity"] { background: transparent; border: 0; }
 
 QPushButton[cssClass="dashboard-action-primary"],
 QPushButton[cssClass="dashboard-action-secondary"] {
-    min-height: 38px;
-    border-radius: 8px;
-    padding: 0 18px;
-    font-size: 13px;
+    min-height: 42px;
+    border-radius: 10px;
+    padding: 0 12px;
+    font-size: 15px;
     font-weight: 600;
 }
 QPushButton[cssClass="dashboard-action-primary"] {
-    color: #F7F8F2;
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #4C7F35,stop:1 #6EA449);
-    border: 1px solid #6EA449;
+    color: #10281D;
+    background: #A6E581;
+    border: 1px solid #A6E581;
 }
-QPushButton[cssClass="dashboard-action-primary"]:hover { background-color: #7CB552; border-color: #8BC65B; }
-QPushButton[cssClass="dashboard-action-secondary"] { color: #F3F1E8; background: transparent; border: 1px solid #4E713D; }
-QPushButton[cssClass="dashboard-action-secondary"]:hover { background-color: rgba(110,164,73,0.10); border-color: #6EA449; }
+QPushButton[cssClass="dashboard-action-primary"]:hover { background: #BCF29B; }
+QPushButton[cssClass="dashboard-action-secondary"] {
+    color: #DDF5DA;
+    background: #234432;
+    border: 1px solid #50765C;
+}
+QPushButton[cssClass="dashboard-action-secondary"]:hover { background: #315C42; }
+QPushButton[cssClass="dashboard-action-primary"]:focus,
+QPushButton[cssClass="dashboard-action-secondary"]:focus { border: 2px solid #F0F6F1; }
 
 *[cssClass="dashboard-transactions-card"] *[cssClass="dashboard-shell-left"] { background: transparent; }
 
@@ -5882,3 +5888,181 @@ QDialog#CoinControlDialog QPushButton[cssClass="btn-check"] {
 }
 QDialog#CoinControlDialog QPushButton[cssClass="btn-check"]:checked { background: #2D4936; border-color: #8BC65B; }
 QDialog#CoinControlDialog QPushButton[cssClass="btn-check"]:disabled { color: #A8B9AC; }
+
+/* Payment forms share their focus and selection states with the dashboard. */
+QWidget[cssClass="screen-main-surface"] { background: transparent; }
+QWidget[cssClass="screen-main-surface"] QLabel#labelTitle { font-size: 28px; }
+QWidget[cssClass="screen-main-surface"] QPushButton#pushLeft,
+QWidget[cssClass="screen-main-surface"] QPushButton#pushRight {
+    background: #172821; color: #ADBFB5; border: 1px solid #334A40;
+    font-size: 14px; font-weight: 600; min-height: 34px;
+}
+QWidget[cssClass="screen-main-surface"] QPushButton#pushLeft:checked,
+QWidget[cssClass="screen-main-surface"] QPushButton#pushRight:checked {
+    background: #254730; color: #C1F3A4; border-color: #558657;
+}
+QWidget[cssClass="screen-main-surface"] QPushButton#pushLeft:hover,
+QWidget[cssClass="screen-main-surface"] QPushButton#pushRight:hover { border-color: #A6E581; }
+QWidget#recipientFormCard QLabel[cssClass="text-title"],
+QWidget#coinWidget QLabel[cssClass="text-title"] {
+    color: #ADBFB5; font-size: 13px; font-weight: 500;
+}
+QWidget#coinWidget {
+    background: #172821; border: 1px solid #334A40; border-radius: 10px;
+}
+QWidget#coinWidget QLabel[cssClass="text-body1"] { color: #F0F6F1; font-size: 16px; font-weight: 600; }
+QWidget#recipientFormCard QLineEdit,
+QLineEdit#lineEditFilter[cssClass="edit-primary-dialog"] { font-size: 15px; }
+QWidget#recipientFormCard QCheckBox { font-size: 14px; color: #ADBFB5; }
+QWidget#send QPushButton#pushButtonFee,
+QWidget#send QPushButton#pushButtonClear,
+QWidget#send QPushButton#pushButtonReset,
+QWidget#layoutQR QPushButton#pushButtonCopy {
+    color: #F0F6F1; background: #172821; border: 1px solid #334A40;
+    border-radius: 8px; font-weight: 500; font-size: 14px;
+}
+QWidget#send QPushButton#pushButtonFee:hover,
+QWidget#send QPushButton#pushButtonClear:hover,
+QWidget#send QPushButton#pushButtonReset:hover,
+QWidget#layoutQR QPushButton#pushButtonCopy:hover { border-color: #A6E581; }
+QWidget#send QPushButton#pushButtonSave:enabled,
+QWidget#layoutQR QPushButton#pushButtonNewAddress:enabled {
+    background: #A6E581; color: #10281D; border: none;
+    border-radius: 10px; font-size: 15px; font-weight: 600;
+}
+QWidget#send QPushButton#pushButtonSave:enabled:hover,
+QWidget#layoutQR QPushButton#pushButtonNewAddress:enabled:hover { background: #BCF29B; }
+QWidget#layoutQR QPushButton#pushButtonCopy:disabled { color: #ADBFB5; background: transparent; }
+QWidget#layoutQR QLabel#labelAddress {
+    color: #F0F6F1; background: #172821; border: 1px solid #334A40;
+    border-radius: 9px; font-size: 14px;
+}
+QWidget[cssClass="screen-side-rail"] QLineEdit#lineEditFilter {
+    background: #172821; border: 1px solid #334A40; border-radius: 8px; padding: 0 10px;
+}
+QWidget[cssClass="screen-side-rail"] QLineEdit#lineEditFilter:focus { border-color: #A6E581; }
+QWidget#send QPushButton#pushButtonFee, QWidget#send QPushButton#pushButtonClear { min-height: 30px; }
+QWidget#layoutQR QPushButton#pushButtonNewAddress { qproperty-icon: none; padding: 0 10px; }
+QWidget#layoutQR QPushButton#pushButtonNewAddress:enabled:focus,
+QWidget#layoutQR QPushButton#pushButtonCopy:focus { border: 2px solid #E2F8D4; }
+
+/* Masternode registry */
+MasterNodesWidget #containerHeader, MasterNodesWidget #right,
+MasterNodesWidget #emptyContainer, MasterNodesWidget QListView#listMn {
+    background: transparent;
+    border: none;
+}
+MasterNodesWidget #containerHeader #labelTitle { font-size: 28px; }
+MasterNodesWidget #containerHeader #labelSubtitle1 { padding: 0; color: #ADBFB5; }
+MasterNodesWidget #containerHeader QPushButton:disabled {
+    background: #172821;
+    border: 1px solid #2B3D34;
+    color: #ADBFB5;
+}
+MasterNodesWidget QFrame#left {
+    background: #121F1A;
+    border: 1px solid #2B3D34;
+    border-radius: 14px;
+}
+MasterNodesWidget #registryTitle, MasterNodesWidget #labelEmpty {
+    font-size: 18px;
+    font-weight: 600;
+    color: #F0F6F1;
+}
+MasterNodesWidget #registryCount {
+    color: #A6E581;
+    background: #244330;
+    min-width: 14px;
+    min-height: 24px;
+    padding: 0 6px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: 600;
+}
+MasterNodesWidget #emptyHint, MasterNodesWidget #noteText,
+MasterNodesWidget OptionButton[cssClass="screen-side-option"] QLabel#labelSubtitleChange, QDialog#pqOperatorsDialog QLabel {
+    color: #ADBFB5;
+    font-size: 13px;
+    font-weight: 400;
+}
+MasterNodesWidget #emptyGraphic { padding-bottom: 10px; }
+MasterNodesWidget #registryNote {
+    background: #172821;
+    border-top: 1px solid #2B3D34;
+    border-bottom-left-radius: 14px;
+    border-bottom-right-radius: 14px;
+}
+MasterNodesWidget #collateralTitle {
+    color: #CBE1CB;
+    font-size: 14px;
+    font-weight: 600;
+}
+MasterNodesWidget #collateralAmount {
+    min-height: 36px;
+    color: #F0F6F1;
+    font-size: 28px;
+    font-weight: 700;
+}
+MasterNodesWidget #collateralHint {
+    color: #CBE1CB;
+    font-size: 13px;
+    font-weight: 400;
+}
+MasterNodesWidget #guideTitle {
+    color: #F0F6F1;
+    padding: 10px 0 0 2px;
+    font-size: 17px;
+    font-weight: 600;
+}
+MNRow #nodeIcon { background: #244330; border-radius: 10px; }
+MNRow #labelName { font-size: 15px; font-weight: 600; color: #F0F6F1; }
+MNRow #labelAddress { font-size: 13px; font-weight: 400; color: #ADBFB5; }
+MNRow #lblDivisory { background: #2B3D34; }
+MNRow #labelStatus {
+    background: #244330;
+    color: #A6E581;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 10px;
+    min-height: 26px;
+    max-height: 26px;
+    border-radius: 13px;
+}
+MNRow #labelStatus[registrationState="immature"] { background: #3B3120; color: #F0CA82; }
+MNRow #labelStatus[registrationState="revoked"] { background: #422722; color: #F8AEA0; }
+QDialog#pqOperatorsDialog { background: #121F1A; }
+MnInfoDialog QLabel[cssClass="container-divider"] { background: #2B3D34; }
+MnInfoDialog QLabel[cssClass="text-body1-dialog"] { color: #ADBFB5; font-size: 14px; }
+MnInfoDialog #textId, MnInfoDialog #textAddress, MnInfoDialog #textAmount,
+MnInfoDialog #textInputs, MnInfoDialog #textStatus, MnInfoDialog #textExport {
+    color: #F0F6F1;
+    font-size: 15px;
+    font-weight: 500;
+}
+MasterNodeWizardDialog #groupContainer { background: transparent; border: 0; }
+MasterNodeWizardDialog QPushButton[cssClass="btn-name-check"] {
+    background: transparent;
+    color: #ADBFB5;
+    font-size: 15px;
+    font-weight: 500;
+}
+MasterNodeWizardDialog QPushButton[cssClass="btn-name-check"]:checked,
+MasterNodeWizardDialog #labelMessage1b { color: #A6E581; }
+MasterNodesWidget TooltipMenu #container {
+    background: #172821;
+    border: 1px solid #2B3D34;
+    border-radius: 10px;
+    padding: 0;
+}
+MasterNodesWidget TooltipMenu QPushButton[cssClass="btn-list-menu"] {
+    color: #F0F6F1;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    min-width: 120px;
+    padding: 0 10px;
+    text-align: left;
+    font-size: 14px;
+}
+MasterNodesWidget TooltipMenu QPushButton#btnDelete { color: #F8AEA0; }
+MasterNodesWidget TooltipMenu QPushButton[cssClass="btn-list-menu"]:hover { background: #244330; }

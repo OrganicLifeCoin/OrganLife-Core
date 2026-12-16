@@ -163,6 +163,7 @@ void SettingsExportCSV::exportAddrs(const QString& filename)
     bool fExport = false;
     if (walletModel) {
 
+        walletModel->getAddressTableModel()->refreshPQ();
         if (!addressFilter) {
             addressFilter = new QSortFilterProxyModel(this);
             addressFilter->setSourceModel(walletModel->getAddressTableModel());

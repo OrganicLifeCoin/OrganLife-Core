@@ -37,6 +37,7 @@ public:
     ~MasterNodesWidget();
     void resetCoinControl();
     void setMNModel(MNModel* _mnModel);
+    MNModel* modelForFAQ() const { return mnModel; }
     void clearWalletModel() override;
 
     void run(int type) override;
@@ -69,6 +70,7 @@ private:
 
     std::atomic<bool> isLoading;
 
+    void updateIcons(bool light);
     bool checkMNsNetwork();
     void startAlias(const QString& strAlias);
     bool startAll(QString& failedMN, bool onlyMissing);

@@ -34,6 +34,7 @@ struct TotalAmounts {
     unsigned int nQuantity{0};  // number of selected inputs
     unsigned int nBytes{0};     // expected tx size
     bool fDust{false};          // true if any output is below the dust threshold
+    bool fInsufficient{false};  // true if selected value does not cover payment + fee
 };
 
 namespace Ui

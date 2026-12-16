@@ -28,6 +28,8 @@ public:
     void init();
     void setWalletModel(WalletModel* _model) { walletModel = _model; };
 
+    enum { RegistrationStateRole = Qt::UserRole + 1 };
+
     enum ColumnIndex {
         ALIAS = 0,  /**< User specified MN alias */
         ADDRESS = 1, /**< Node address */
