@@ -162,11 +162,13 @@ public:
     bool GetPubKey(const CKeyID& address, CPubKey& vchPubKeyOut) const override;
     std::set<CKeyID> GetKeys() const override;
 
+#ifndef OLC_PQ_DAEMON
     //! Sapling
     virtual bool AddCryptedSaplingSpendingKey(const libzcash::SaplingExtendedFullViewingKey& extfvk,
                                               const std::vector<unsigned char>& vchCryptedSecret);
     bool HaveSaplingSpendingKey(const libzcash::SaplingExtendedFullViewingKey& extfvk) const override;
     bool GetSaplingSpendingKey(const libzcash::SaplingExtendedFullViewingKey& extfvk, libzcash::SaplingExtendedSpendingKey& skOut) const override;
+#endif
 
     /**
      * Wallet status (encrypted, locked) changed.

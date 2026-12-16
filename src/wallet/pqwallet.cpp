@@ -28,8 +28,9 @@ bool CWallet::PreparePQOperator(const fs::path& backup, mldsa44::PublicKey& publ
     auto pending = std::find_if(m_pq_operator_recovery.begin(), m_pq_operator_recovery.end(),
                                [](const auto& entry) { return !entry.second.backed; });
     if (pending == m_pq_operator_recovery.end()) {
-        pqwallet::SecureBytes seed(mldsa44::SEED_SIZE);
-        GetStrongRandBytes(seed.data(), seed.size());
+        pqhd::State updated;
+        pqwallet::SecureBytes seed;
+        if (!NextPQSeed(pqhd::OPERATOR, seed, updated)) return fail("Operator key derivation failed");
         pqwallet::OperatorRecovery recovery;
         const bool stored = IsCrypted()
             ? pqwallet::EncryptOperatorRecovery(seed, vMasterKey, params.NetworkIDString(), genesis, recovery.record)
@@ -38,7 +39,7 @@ bool CWallet::PreparePQOperator(const fs::path& backup, mldsa44::PublicKey& publ
             return fail("Could not encrypt PQ operator recovery key");
         const auto id = pq::GetID(recovery.record.public_key, params.NetworkIDString());
         if (!id || m_pq_keys.count(*id) || m_pq_operator_recovery.count(*id) ||
-            !WalletBatch(*database).WritePQOperatorRecovery(genesis, *id, recovery))
+            !CommitPQChild(updated, [&](WalletBatch& batch) { return batch.WritePQOperatorRecovery(genesis, *id, recovery); }))
             return fail("Could not persist pending PQ operator recovery key");
         pending = m_pq_operator_recovery.emplace(*id, recovery).first;
     }
@@ -128,25 +129,30 @@ bool CWallet::LoadPQOperatorRecovery(const uint256& genesis, const pq::KeyID& id
     return true;
 }
 
-bool CWallet::GeneratePQAddress(std::string& address)
+bool CWallet::GeneratePQAddress(std::string& address, bool change)
 {
     address.clear();
     LOCK2(cs_wallet, cs_KeyStore);
     if (!Params().SupportsPQ() || (IsCrypted() && (IsLocked() || fWalletUnlockStaking))) return false;
-    pqwallet::SecureBytes seed(mldsa44::SEED_SIZE);
-    GetStrongRandBytes(seed.data(), seed.size());
+    pqhd::State updated;
+    pqwallet::SecureBytes seed;
+    if (!NextPQSeed(change ? pqhd::CHANGE : pqhd::RECEIVE, seed, updated)) return false;
     pqwallet::Record record;
     const bool stored = IsCrypted()
         ? pqwallet::EncryptSeed(seed, vMasterKey, Params().NetworkIDString(), record)
         : pqwallet::StorePlainSeed(seed, Params().NetworkIDString(), record);
     if (!stored) return false;
     const auto id = pq::GetID(record.public_key, Params().NetworkIDString());
-    if (!id || m_pq_keys.count(*id) || m_pq_operator_recovery.count(*id) || !WalletBatch(*database).WritePQKey(*id, record)) return false;
+    if (!id || m_pq_keys.count(*id) || m_pq_operator_recovery.count(*id) ||
+        !CommitPQChild(updated, [&](WalletBatch& batch) {
+            return (!change || batch.WritePQChange(*id)) && batch.WritePQKey(*id, record);
+        })) return false;
     m_pq_keys.emplace(*id, record);
+    if (change) m_pq_change.insert(*id);
     if (std::max(0, std::min(10, static_cast<int>(gArgs.GetArg("-createwalletbackups", DEFAULT_CREATEWALLETBACKUPS)))) > 0) {
         std::string warning, error;
         if (!AutoBackupWallet(*this, warning, error) && !error.empty()) {
-            if (WalletBatch(*database).ErasePQKey(*id)) m_pq_keys.erase(*id);
+            ErasePQAddress(pq::EncodeAddress(*id, Params().NetworkIDString()));
             return false;
         }
     }
@@ -158,10 +164,50 @@ bool CWallet::ErasePQAddress(const std::string& address)
 {
     LOCK2(cs_wallet, cs_KeyStore);
     pq::KeyID id;
-    if (!pq::DecodeAddress(address, Params().NetworkIDString(), id) || !m_pq_keys.count(id) ||
-        !WalletBatch(*database).ErasePQKey(id)) return false;
+    const auto& network = Params().NetworkIDString();
+    if (!pq::DecodeAddress(address, network, id) || !m_pq_keys.count(id)) return false;
+    auto updated = m_pq_hd;
+    if (updated.version) {
+        const auto branch = m_pq_change.count(id) ? pqhd::CHANGE : pqhd::RECEIVE;
+        auto& next = updated.next[branch];
+        // Only the last unpublished child can be returned. Never rewind
+        // through a later reservation or a pre-HD random key.
+        if (next) {
+            pqhd::Bytes entropy;
+            mldsa44::Key last;
+            if (!pqhd::Open(updated, vMasterKey, entropy) ||
+                !last.SetSeed(pqhd::Derive(entropy, updated.genesis, branch, next - 1))) return false;
+            if (last.GetPublicKey() == m_pq_keys.at(id).public_key) {
+                --next;
+                if (!pqhd::Seal(entropy, vMasterKey, updated)) return false;
+            }
+        }
+    }
+    if (!CommitPQChild(updated, [&](WalletBatch& batch) { return batch.ErasePQKeyInTransaction(id); })) return false;
     m_pq_keys.erase(id);
+    m_pq_change.erase(id);
     return true;
+}
+
+bool CWallet::SetPQLabel(const std::string& address, const std::string& label, bool loading)
+{
+    pq::KeyID id;
+    bool valid = pq::DecodeAddress(address, Params().NetworkIDString(), id);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    pqshwallet::Recipient recipient;
+    valid = valid || pqshwallet::DecodeAddress(address, recipient);
+#endif
+    if (!valid) return false;
+    LOCK(cs_wallet);
+    if (!loading && !WalletBatch(*database).WriteName(address, label)) return false;
+    m_pq_labels[address] = label;
+    return true;
+}
+
+std::map<std::string, std::string> CWallet::GetPQLabels() const
+{
+    LOCK(cs_wallet);
+    return m_pq_labels;
 }
 
 std::vector<std::string> CWallet::GetPQAddresses() const
@@ -219,6 +265,18 @@ bool CWallet::IsPQMine(const CTxOut& output) const
     return Params().SupportsPQ() && pq::ExtractID(output.scriptPubKey, id) && m_pq_keys.count(id);
 }
 
+void CWallet::LoadPQChange(const pq::KeyID& id)
+{
+    LOCK(cs_KeyStore);
+    m_pq_change.insert(id);
+}
+
+bool CWallet::IsPQChange(const pq::KeyID& id) const
+{
+    LOCK(cs_KeyStore);
+    return m_pq_keys.count(id) && m_pq_change.count(id);
+}
+
 bool CWallet::InvolvesPQ(const CTransaction& tx) const
 {
     LOCK(cs_wallet);
@@ -241,6 +299,16 @@ bool CWallet::IsPQCollateral(const COutPoint& outpoint) const
     return pqmn::Index(*evoDb, Params()).FindCollateral(outpoint, registration);
 }
 
+bool CWallet::IsPQLocked(const COutPoint& out) const
+{
+    AssertLockHeld(cs_main);
+    LOCK(cs_wallet);
+    CGovVoteLockRecord record;
+    return IsLockedCoin(out.hash, out.n) || IsPQCollateral(out) ||
+           (governanceVoteIndex && governanceVoteIndex->GetLockRecord(out, record) &&
+            static_cast<int64_t>(chainActive.Height()) + 1 < static_cast<int64_t>(record.unlockHeight));
+}
+
 CWallet::Balance CWallet::GetPQBalance(int min_depth) const
 {
     LOCK2(cs_main, cs_wallet);
@@ -252,10 +320,13 @@ CWallet::Balance CWallet::GetPQBalance(int min_depth) const
             throw std::runtime_error("PQ wallet balance out of range");
         total += value;
     };
-    // Keep existing mature-balance semantics: manual locks and MN collateral
-    // remain visible, while governance-locked outputs are not available.
-    for (const auto& coin : GetPQUnspent(true))
-        if (coin.nDepth >= min_depth) add(balance.m_mine_trusted, coin.Value());
+    for (const auto& coin : GetPQUnspent(true)) {
+        if (coin.nDepth < min_depth) continue;
+        const COutPoint out(coin.tx->GetHash(), coin.i);
+        if (IsPQLocked(out))
+            add(balance.m_pq_locked, coin.Value());
+        add(balance.m_mine_trusted, coin.Value());
+    }
 
     for (const auto& item : mapWallet) {
         const auto& wtx = item.second;
@@ -299,10 +370,11 @@ std::vector<COutput> CWallet::GetPQUnspent(bool include_locked, const CCoinContr
             CGovVoteLockRecord governance_lock;
             const bool governance_locked = governanceVoteIndex &&
                     governanceVoteIndex->GetLockRecord(outpoint, governance_lock) &&
-                    chainActive.Height() + 1 < static_cast<int>(governance_lock.unlockHeight);
+                    static_cast<int64_t>(chainActive.Height()) + 1 <
+                        static_cast<int64_t>(governance_lock.unlockHeight);
             if (IsPQMine(output) && output.nValue > 0 && Params().GetConsensus().MoneyRange(output.nValue) && !IsSpent(outpoint) &&
                 (include_locked || (!IsLockedCoin(outpoint.hash, outpoint.n) &&
-                    (!IsPQCollateral(outpoint) || (coin_control && coin_control->IsSelected(outpoint))))) && !governance_locked &&
+                    (!IsPQCollateral(outpoint) || (coin_control && coin_control->IsSelected(outpoint)))) && !governance_locked) &&
                 !chain_coin.IsSpent() && chain_coin.out == output && !mempool.isSpent(outpoint))
                 coins.emplace_back(&wtx, i, depth, false, false, false);
         }
@@ -310,6 +382,138 @@ std::vector<COutput> CWallet::GetPQUnspent(bool include_locked, const CCoinContr
     return coins;
 }
 
+bool CWallet::CreatePQConsolidation(CAmount threshold, CTransactionRef& tx, CAmount& fee, std::string& reason,
+                                    bool allow_higher_fee)
+{
+    LOCK2(cs_main, cs_wallet);
+    if (IsLocked() || fWalletUnlockStaking) {
+        reason = "Full wallet unlock required";
+        return false;
+    }
+    tx.reset();
+    fee = 0;
+    reason.clear();
+    const size_t limit = Params().PQHardeningActive(chainActive.Height() + 1) ? pq::MAX_INPUTS : pq::LEGACY_MAX_INPUTS;
+    // Process one group per confirmation. Avoid linking different addresses
+    // or exposing new keys, and never opt collateral into coin control.
+    std::map<pq::KeyID, std::vector<COutput>> groups;
+    for (const auto& coin : GetPQUnspent()) {
+        pq::KeyID id;
+        if ((threshold > 0 && coin.Value() >= threshold) ||
+            !pq::ExtractID(coin.tx->tx->vout[coin.i].scriptPubKey, id)) continue;
+        groups[id].push_back(coin);
+    }
+    // Prefer the most fragmented address. Stable sorting preserves the
+    // lexicographic key order on ties.
+    std::vector<decltype(groups)::iterator> candidates;
+    for (auto it = groups.begin(); it != groups.end(); ++it)
+        if (it->second.size() >= 2) candidates.push_back(it);
+    std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+        return a->second.size() > b->second.size();
+    });
+    const CAmount maxMoney = Params().GetConsensus().nMaxMoneyOut;
+    for (const auto& group : candidates) {
+        std::vector<COutput> coins;
+        for (const auto& coin : group->second)
+            if (coin.Value() > 0 && coin.Value() <= maxMoney) coins.push_back(coin);
+        std::sort(coins.begin(), coins.end(), [](const COutput& a, const COutput& b) {
+            if (a.Value() != b.Value()) return a.Value() < b.Value();
+            return COutPoint(a.tx->GetHash(), a.i) < COutPoint(b.tx->GetHash(), b.i);
+        });
+        if (coins.size() < 2) continue;
+        const size_t batchLimit = std::min(limit, coins.size());
+        const std::string address = pq::EncodeAddress(group->first, Params().NetworkIDString());
+        std::set<std::vector<size_t>> tried;
+        std::string lastReason;
+        std::string capReason = "Consolidation would cost more than one percent or create unexpected change";
+        const auto tryIndices = [&](const std::vector<size_t>& indices, CAmount* quotedFee) -> bool {
+            if (indices.size() < 2 || !tried.insert(indices).second) return false;
+            CCoinControl selection;
+            selection.fAllowOtherInputs = false;
+            CAmount sum = 0;
+            for (const size_t index : indices) {
+                const COutput& coin = coins[index];
+                if (coin.Value() <= 0 || coin.Value() > maxMoney - sum) {
+                    lastReason = "Consolidation input amount out of range";
+                    return false;
+                }
+                sum += coin.Value();
+                selection.Select(COutPoint(coin.tx->GetHash(), coin.i));
+            }
+            CTransactionRef candidate;
+            CAmount candidateFee = 0;
+            const bool built = CreatePQTransaction(address, sum, candidate, candidateFee, lastReason, &selection, true);
+            if (quotedFee) *quotedFee = candidateFee;
+            if (!built) {
+                tx.reset();
+                fee = 0;
+                return false;
+            }
+            if (candidate->vin.size() != indices.size() || candidate->vout.size() != 1 ||
+                candidateFee <= 0 || candidate->vout.front().nValue != sum - candidateFee ||
+                candidateFee > (allow_higher_fee ? maxTxFee : sum / 100)) {
+                lastReason = capReason;
+                tx.reset();
+                fee = 0;
+                return false;
+            }
+            tx = std::move(candidate);
+            fee = candidateFee;
+            reason.clear();
+            return true;
+        };
+
+        // 1. Merge as many of the smallest outputs as the input limit allows.
+        std::vector<size_t> smallest(batchLimit);
+        for (size_t i = 0; i < batchLimit; ++i) smallest[i] = i;
+        CAmount firstFee = 0;
+        if (tryIndices(smallest, &firstFee)) return true;
+
+        // 2. If strict fee policy rejects the smallest batch, add the largest
+        // output(s) so one big UTXO can subsidize merging many dust outputs.
+        // The fee for a fixed input count is value-independent, so choose the
+        // smallest number of large outputs that clears the 1% cap.
+        if (!allow_higher_fee && coins.size() > batchLimit && firstFee > 0 &&
+            firstFee <= maxTxFee && firstFee <= maxMoney / 100) {
+            const CAmount requiredSum = firstFee * 100;
+            std::vector<CAmount> prefixSums(coins.size() + 1, 0);
+            bool overflow = false;
+            for (size_t i = 0; i < coins.size(); ++i) {
+                if (coins[i].Value() > maxMoney - prefixSums[i]) { overflow = true; break; }
+                prefixSums[i + 1] = prefixSums[i] + coins[i].Value();
+            }
+            if (!overflow) {
+                for (size_t large = 1; large < batchLimit; ++large) {
+                    const size_t small = batchLimit - large;
+                    const CAmount sum = prefixSums[small] + (prefixSums[coins.size()] - prefixSums[coins.size() - large]);
+                    if (sum > maxMoney) continue;
+                    if (sum < requiredSum) continue;
+                    std::vector<size_t> mixed;
+                    mixed.reserve(batchLimit);
+                    for (size_t i = 0; i < small; ++i) mixed.push_back(i);
+                    for (size_t i = coins.size() - large; i < coins.size(); ++i) mixed.push_back(i);
+                    if (tryIndices(mixed, &firstFee)) return true;
+                    break;
+                }
+            }
+        }
+
+        // 3. Try largest/smaller windows as the input count decreases. This
+        // also allows consolidation to drop inputs when the fee exceeds the
+        // wallet's maxTxFee policy.
+        for (size_t count = batchLimit; count >= 2; --count) {
+            if (count > coins.size()) continue;
+            std::vector<size_t> largest;
+            largest.reserve(count);
+            for (size_t i = coins.size() - count; i < coins.size(); ++i) largest.push_back(i);
+            if (tryIndices(largest, &firstFee)) return true;
+            if (count == 2) break;
+        }
+        if (!lastReason.empty()) reason = lastReason;
+    }
+    if (reason.empty()) reason = "No eligible confirmed outputs for the same address";
+    return false;
+}
 bool CWallet::CreatePQTransaction(const std::string& address, CAmount amount,
                                   CTransactionRef& tx, CAmount& fee, std::string& reason,
                                   const CCoinControl* coin_control, bool subtract_fee)
@@ -323,6 +527,22 @@ bool CWallet::CreatePQTransaction(const std::string& address, CAmount amount,
     }
     return CreatePQTransaction({CTxOut(amount, pq::GetScript(recipient_id))}, pq::TRANSFER, {},
                                tx, fee, reason, coin_control, subtract_fee);
+}
+
+bool CWallet::QuotePQRegistration(const pqmn::Payload& operation, CAmount& fee, std::string& reason,
+                                  const CCoinControl& coin_control)
+{
+    LOCK2(cs_main, cs_wallet);
+    if (operation.action != pqmn::Action::REGISTER || !operation.collateral.hash.IsNull() ||
+        !pq::MasternodesActive(Params(), chainActive.Height() + 1) || !evoDb) {
+        reason = "PQ registration is unavailable";
+        return false;
+    }
+    // All four identities and all signatures are fixed width. Use placeholders
+    // and the real funding selection, stopping before signing or persistence.
+    CTransactionRef unused;
+    return CreatePQTransactionInternal({CTxOut(Params().GetConsensus().nMNCollateralAmt, pq::GetScript({}))},
+        pq::MASTERNODE, pqmn::Encode(operation), unused, fee, reason, &coin_control, false, &operation, nullptr, true);
 }
 
 bool CWallet::PreparePQMasternodeTransaction(const pqmn::Payload& operation, const fs::path& backup,
@@ -427,7 +647,7 @@ bool CWallet::CreatePQTransaction(const std::vector<CTxOut>& outputs, uint8_t mo
 bool CWallet::CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, uint8_t mode,
     const std::vector<unsigned char>& data, CTransactionRef& tx, CAmount& fee, std::string& reason,
     const CCoinControl* coin_control, bool subtract_fee,
-    const pqmn::Payload* operation, const mldsa44::Key* operator_key)
+    const pqmn::Payload* operation, const mldsa44::Key* operator_key, bool quote_only)
 {
     tx.reset();
     fee = 0;
@@ -440,9 +660,12 @@ bool CWallet::CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, ui
     if (IsCrypted() && (IsLocked() || fWalletUnlockStaking))
         return fail("PQ payments require a fully unlocked wallet");
     const bool masternode = mode == pq::MASTERNODE && operation;
+    const bool batch = mode == pq::TRANSFER && Params().PQHardeningActive(chainActive.Height() + 1);
+    // Keep room for change. Subtracting the fee is defined only for one payee.
+    const size_t maxPayees = batch && !subtract_fee ? pq::MAX_OUTPUTS - 1 : 1;
     if (masternode ? (data.empty() || outputs.size() > 1) :
         ((mode != pq::TRANSFER && !pq::IsGovernanceMode(mode)) ||
-         (pq::IsGovernanceMode(mode) != !data.empty()) || outputs.size() != 1))
+         (pq::IsGovernanceMode(mode) != !data.empty()) || outputs.empty() || outputs.size() > maxPayees))
         return fail("Invalid PQ transaction mode or outputs");
     if (subtract_fee && mode != pq::TRANSFER) return fail("Fee subtraction is only available for payments");
     CAmount amount = 0;
@@ -461,6 +684,8 @@ bool CWallet::CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, ui
     tx_new.sapData = nullopt;
     pq::Payload payload;
     payload.mode = mode;
+    if (pq::WitnessMode(mode) && Params().PQHardeningActive(chainActive.Height() + 1)) payload.version = 2;
+    const auto inputLimit = payload.version == 2 ? pq::MAX_INPUTS : pq::LEGACY_MAX_INPUTS;
     payload.data = data;
     pq::KeyID governance_change_id{};
     std::vector<COutput> coins = GetPQUnspent(false, mode == pq::TRANSFER ? coin_control : nullptr);
@@ -468,7 +693,7 @@ bool CWallet::CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, ui
         return coin_control && coin_control->IsSelected(COutPoint(out.tx->GetHash(), out.i));
     };
     const size_t required_inputs = coin_control ? coin_control->QuantitySelected() : 0;
-    if (required_inputs > pq::MAX_INPUTS) return fail("Select at most two coins for this transaction");
+    if (required_inputs > inputLimit) return fail(inputLimit == 2 ? "Select at most two coins for this transaction" : "Select at most 16 coins for this transaction");
     if (static_cast<size_t>(std::count_if(coins.begin(), coins.end(), selected)) != required_inputs)
         return fail("A selected coin is spent, locked, immature or no longer confirmed");
     if (required_inputs && !coin_control->fAllowOtherInputs) {
@@ -491,6 +716,7 @@ bool CWallet::CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, ui
         return result;
     };
     CAmount selected_value = 0;
+    CAmount last_minimum_fee = 0;
     bool built = false;
     reason = "Insufficient eligible confirmed funds";
     for (const auto& candidate : coins) {
@@ -512,6 +738,7 @@ bool CWallet::CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, ui
         payload.authorizations.back().public_key = m_pq_keys.at(id).public_key;
         tx_new.extraPayload = pq::EncodePayload(payload);
         const CAmount minimum_fee = required_fee(GetSerializeSize(tx_new, PROTOCOL_VERSION));
+        last_minimum_fee = minimum_fee;
         if (tx_new.vin.size() >= required_inputs && selected_value >= amount &&
             (subtract_fee || selected_value - amount >= minimum_fee)) {
             const auto change_script = pq::GetScript(pq::KeyID{});
@@ -525,13 +752,21 @@ bool CWallet::CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, ui
                 pq::KeyID change_id = custom_change ? custom_change_id : governance_change_id;
                 if (!custom_change && !pq::IsGovernanceMode(mode) && !masternode) {
                     std::string change_address;
-                    if (!GeneratePQAddress(change_address) ||
+                    if (!GeneratePQAddress(change_address, true) ||
                         !pq::DecodeAddress(change_address, Params().NetworkIDString(), change_id))
                         return fail("Could not persist PQ change key; transaction was not broadcast");
                 }
                 tx_new.vout.back() = CTxOut(change, pq::GetScript(change_id));
             } else {
                 tx_new.vout.pop_back();
+                if (masternode && outputs.empty()) {
+                    // A masternode operation without an explicit output still
+                    // requires one positive change output. Try more funding
+                    // instead of building a zero-output carrier transaction.
+                    reason = "PQ masternode transaction requires a non-dust change output; add funds or adjust the fee";
+                    if (tx_new.vin.size() >= inputLimit) break;
+                    continue;
+                }
                 fee = subtract_fee ? required_fee(GetSerializeSize(tx_new, PROTOCOL_VERSION)) : selected_value - amount;
             }
             if (subtract_fee) {
@@ -542,9 +777,27 @@ bool CWallet::CreatePQTransactionInternal(const std::vector<CTxOut>& outputs, ui
             built = true;
             break;
         }
-        if (tx_new.vin.size() == pq::MAX_INPUTS) break;
+        if (tx_new.vin.size() == inputLimit) break;
     }
-    if (!built) return false;
+    if (!built) {
+        if (coins.size() > inputLimit && tx_new.vin.size() == inputLimit) {
+            CAmount available = 0;
+            for (const auto& coin : coins) {
+                if (coin.Value() > consensus.nMaxMoneyOut - available) return fail("PQ input amount out of range");
+                available += coin.Value();
+            }
+            const CAmount needed = subtract_fee ? amount : (amount <= consensus.nMaxMoneyOut - last_minimum_fee ? amount + last_minimum_fee : consensus.nMaxMoneyOut);
+            if (available >= needed && selected_value < needed)
+                return fail("Balance is fragmented across too many inputs. Consolidate PQ outputs first.");
+        }
+        return false;
+    }
+
+    if (quote_only) {
+        if (!masternode || fee > maxTxFee || fee < minRelayTxFee.GetFee(GetSerializeSize(tx_new, PROTOCOL_VERSION)))
+            return fail("PQ transaction fee is outside wallet policy");
+        return true;
+    }
 
     // Re-read complete spent outputs from the trusted chain view before signing.
     std::vector<CTxOut> prevouts;

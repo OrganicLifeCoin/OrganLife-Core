@@ -48,6 +48,7 @@ public:
     virtual bool HaveWatchOnly(const CScript& dest) const = 0;
     virtual bool HaveWatchOnly() const = 0;
 
+#ifndef OLC_PQ_DAEMON
     //! Support for Sapling
     // Add a Sapling spending key to the store.
     virtual bool AddSaplingSpendingKey(const libzcash::SaplingExtendedSpendingKey &sk) = 0;
@@ -75,6 +76,7 @@ public:
     virtual bool GetSaplingIncomingViewingKey(
         const libzcash::SaplingPaymentAddress &addr,
         libzcash::SaplingIncomingViewingKey& ivkOut) const = 0;
+#endif
 };
 
 typedef std::map<CKeyID, CKey> KeyMap;
@@ -131,16 +133,16 @@ public:
     bool HaveSaplingSpendingKey(const libzcash::SaplingExtendedFullViewingKey &extfvk) const;
     bool GetSaplingSpendingKey(const libzcash::SaplingExtendedFullViewingKey &extfvk, libzcash::SaplingExtendedSpendingKey &skOut) const;
 
-    virtual bool AddSaplingFullViewingKey(const libzcash::SaplingExtendedFullViewingKey &extfvk);
-    virtual bool HaveSaplingFullViewingKey(const libzcash::SaplingIncomingViewingKey &ivk) const;
-    virtual bool GetSaplingFullViewingKey(
+    bool AddSaplingFullViewingKey(const libzcash::SaplingExtendedFullViewingKey &extfvk);
+    bool HaveSaplingFullViewingKey(const libzcash::SaplingIncomingViewingKey &ivk) const;
+    bool GetSaplingFullViewingKey(
             const libzcash::SaplingIncomingViewingKey &ivk,
             libzcash::SaplingExtendedFullViewingKey& extfvkOut) const;
-    virtual bool AddSaplingIncomingViewingKey(
+    bool AddSaplingIncomingViewingKey(
             const libzcash::SaplingIncomingViewingKey &ivk,
             const libzcash::SaplingPaymentAddress &addr);
-    virtual bool HaveSaplingIncomingViewingKey(const libzcash::SaplingPaymentAddress &addr) const;
-    virtual bool GetSaplingIncomingViewingKey(
+    bool HaveSaplingIncomingViewingKey(const libzcash::SaplingPaymentAddress &addr) const;
+    bool GetSaplingIncomingViewingKey(
             const libzcash::SaplingPaymentAddress &addr,
             libzcash::SaplingIncomingViewingKey& ivkOut) const;
 

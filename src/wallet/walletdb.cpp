@@ -34,7 +34,10 @@ namespace DBKeys {
     const std::string KEYMETA{"keymeta"};
     const std::string KEY{"key"};
     const std::string MASTER_KEY{"mkey"};
+    const std::string PQ_NOTE_CACHE{"pqshcache1"};
+    const std::string PQ_HD{"pqhd1"};
     const std::string PQ_KEY{"pqkey44"};
+    const std::string PQ_CHANGE{"pqchange44"};
     const std::string PQ_OPERATOR_RECOVERY{"pqoperatorrecovery44"};
     const std::string PQ_SHIELDED_RECEIVER{"pqshreceiver0"};
     const std::string MINVERSION{"minversion"};
@@ -98,6 +101,9 @@ bool WalletBatch::WriteTx(const CWalletTx& wtx)
 
 bool WalletBatch::EraseTx(uint256 hash)
 {
+    // A missing or unreadable cache row is harmless. It is never a source
+    // of keys, ownership or chain state during wallet load.
+    EraseIC(std::make_pair(DBKeys::PQ_NOTE_CACHE, hash));
     return EraseIC(std::make_pair(std::string(DBKeys::TX), hash));
 }
 
@@ -190,9 +196,28 @@ bool WalletBatch::WriteWitnessCacheSize(int64_t nWitnessCacheSize)
     return WriteIC(std::string(DBKeys::SAP_WITNESS_CACHE_SIZE), nWitnessCacheSize);
 }
 
+#ifndef OLC_PQ_DAEMON
+bool WalletBatch::ReplaceEncryptedSecrets(const CryptedKeyMap& keys, const CryptedSaplingSpendingKeyMap& sapling)
+{
+    for (const auto& entry : keys) {
+        if (!WriteIC(std::make_pair(DBKeys::CRYPTED_KEY, entry.second.first), entry.second.second)) return false;
+    }
+    for (const auto& entry : sapling) {
+        if (!WriteIC(std::make_pair(DBKeys::SAP_KEY_CRIPTED, entry.first.fvk.in_viewing_key()),
+                     std::make_pair(entry.first, entry.second))) return false;
+    }
+    return true;
+}
+#endif
+
 bool WalletBatch::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
 {
     return WriteIC(std::make_pair(std::string(DBKeys::MASTER_KEY), nID), kMasterKey, true);
+}
+
+bool WalletBatch::WritePQHD(const pqhd::State& state, bool overwrite)
+{
+    return WriteIC(DBKeys::PQ_HD, state, overwrite);
 }
 
 bool WalletBatch::WritePQKey(const pq::KeyID& id, const pqwallet::Record& record, bool overwrite)
@@ -200,12 +225,38 @@ bool WalletBatch::WritePQKey(const pq::KeyID& id, const pqwallet::Record& record
     return WriteIC(std::make_pair(DBKeys::PQ_KEY, id), record, overwrite);
 }
 
-bool WalletBatch::ErasePQKey(const pq::KeyID& id)
+bool WalletBatch::WritePQChange(const pq::KeyID& id)
 {
-    return EraseIC(std::make_pair(DBKeys::PQ_KEY, id));
+    return WriteIC(std::make_pair(DBKeys::PQ_CHANGE, id), uint8_t{1});
+}
+
+bool WalletBatch::ErasePQKeyInTransaction(const pq::KeyID& id)
+{
+    return EraseIC(std::make_pair(DBKeys::PQ_CHANGE, id)) &&
+           EraseIC(std::make_pair(DBKeys::PQ_KEY, id));
+}
+
+bool WalletBatch::ErasePQNoteCache()
+{
+    CDataStream prefix(SER_DISK, CLIENT_VERSION);
+    prefix << std::string(DBKeys::PQ_NOTE_CACHE);
+    const std::vector<unsigned char> bytes(prefix.begin(), prefix.end());
+    if (!m_batch.ErasePrefix(bytes)) return false;
+    m_database.IncrementUpdateCounter();
+    return true;
 }
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+bool WalletBatch::ReadPQNoteCache(const uint256& txid, pqshwallet::NoteCacheRow& row)
+{
+    return m_batch.Read(std::make_pair(DBKeys::PQ_NOTE_CACHE, txid), row);
+}
+
+bool WalletBatch::WritePQNoteCache(const uint256& txid, const pqshwallet::NoteCacheRow& row)
+{
+    return WriteIC(std::make_pair(DBKeys::PQ_NOTE_CACHE, txid), row);
+}
+
 bool WalletBatch::WritePQShieldedReceiver(const uint256& genesis, const uint256& id,
                                          const pqshwallet::Record& record, bool overwrite)
 {
@@ -395,7 +446,8 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
             ssKey >> strAddress;
             std::string strName;
             ssValue >> strName;
-            pwallet->LoadAddressBookName(Standard::DecodeDestination(strAddress), strName);
+            if (!pwallet->SetPQLabel(strAddress, strName, true))
+                pwallet->LoadAddressBookName(Standard::DecodeDestination(strAddress), strName);
         } else if (strType == DBKeys::PURPOSE) {
             std::string strAddress;
             ssKey >> strAddress;
@@ -443,6 +495,7 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
             // so set the wallet birthday to the beginning of time.
             pwallet->nTimeFirstKey = 1;
         } else if (strType == DBKeys::KEY) {
+#ifndef OLC_PQ_DAEMON
             CPubKey vchPubKey;
             ssKey >> vchPubKey;
             if (!vchPubKey.IsValid()) {
@@ -490,6 +543,9 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
                 strErr = "Error reading wallet database: LoadKey failed";
                 return false;
             }
+#else
+            return false;
+#endif
         } else if (strType == DBKeys::MASTER_KEY) {
             unsigned int nID;
             ssKey >> nID;
@@ -503,6 +559,7 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
             if (pwallet->nMasterKeyMaxID < nID)
                 pwallet->nMasterKeyMaxID = nID;
         } else if (strType == DBKeys::CRYPTED_KEY) {
+#ifndef OLC_PQ_DAEMON
             CPubKey vchPubKey;
             ssKey >> vchPubKey;
             std::vector<unsigned char> vchPrivKey;
@@ -514,6 +571,17 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
                 return false;
             }
             wss.fIsEncrypted = true;
+#else
+            return false;
+#endif
+        } else if (strType == DBKeys::PQ_HD) {
+            pqhd::State state;
+            ssValue >> state;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQHD(state)) {
+                strErr = "Invalid or wrong-network PQ HD wallet";
+                return false;
+            }
+            wss.fHasEncryptedPQKeys = wss.fIsEncrypted = true;
         } else if (strType == DBKeys::PQ_SHIELDED_RECEIVER) {
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
             uint256 genesis, id;
@@ -531,6 +599,16 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
             strErr = "Error reading wallet database: experimental shielded receivers require an experimental build";
             return false;
 #endif
+        } else if (strType == DBKeys::PQ_CHANGE) {
+            pq::KeyID id;
+            uint8_t flag;
+            ssKey >> id;
+            ssValue >> flag;
+            if (!ssKey.empty() || !ssValue.empty() || flag != 1) {
+                strErr = "Invalid PQ change marker";
+                return false;
+            }
+            pwallet->LoadPQChange(id);
         } else if (strType == DBKeys::PQ_KEY) {
             pq::KeyID id;
             pqwallet::Record record;
@@ -637,6 +715,7 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
             CHDChain chain;
             ssValue >> chain;
             pwallet->GetScriptPubKeyMan()->SetHDChain(chain, true);
+#ifndef OLC_PQ_DAEMON
         } else if (strType == DBKeys::SAP_HDCHAIN) {
             CHDChain chain;
             ssValue >> chain;
@@ -693,6 +772,10 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
             }
         } else if (strType == DBKeys::SAP_WITNESS_CACHE_SIZE) {
             ssValue >> pwallet->GetSaplingScriptPubKeyMan()->nWitnessCacheSize;
+#else
+        } else if (strType == DBKeys::SAP_KEY || strType == DBKeys::SAP_KEY_CRIPTED) {
+            return false;
+#endif
         }
     } catch (...) {
         return false;
@@ -702,7 +785,7 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
 
 bool WalletBatch::IsKeyType(const std::string& strType)
 {
-    return (strType == DBKeys::KEY ||
+    return (strType == DBKeys::PQ_HD || strType == DBKeys::KEY ||
             strType == DBKeys::MASTER_KEY || strType == DBKeys::CRYPTED_KEY || strType == DBKeys::PQ_KEY ||
             strType == DBKeys::PQ_OPERATOR_RECOVERY ||
             strType == DBKeys::PQ_SHIELDED_RECEIVER ||
@@ -747,6 +830,13 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
             // Try to be tolerant of single corrupt records:
             std::string strType, strErr;
             if (!ReadKeyValue(pwallet, ssKey, ssValue, wss, strType, strErr)) {
+#ifdef OLC_PQ_DAEMON
+                if (strType == DBKeys::KEY || strType == DBKeys::CRYPTED_KEY ||
+                    strType == DBKeys::SAP_KEY || strType == DBKeys::SAP_KEY_CRIPTED) {
+                    pcursor->close();
+                    return DB_LEGACY_KEYS;
+                }
+#endif
                 // losing keys is considered a catastrophic error, anything else
                 // we assume the user can live with:
                 if (IsKeyType(strType) || strType == DBKeys::DEFAULTKEY) {
@@ -789,6 +879,7 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     LogPrintf("ZKeys: %u plaintext, -- encrypted, %u w/metadata, %u total\n",
               wss.nZKeys, wss.nZKeyMeta, wss.nZKeys + 0);
 
+    if (Params().SupportsPQ()) pwallet->nTimeFirstKey = 1;
     // nTimeFirstKey is only reliable if all keys have metadata
     if ((wss.nKeys + wss.nCKeys) != wss.nKeyMeta)
         pwallet->nTimeFirstKey = 1; // 0 would be considered 'no value'

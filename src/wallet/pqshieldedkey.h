@@ -10,6 +10,9 @@
 #include <pqshieldedstate.h>
 #include <pqshielded.h>
 #include <future>
+#include <memory>
+struct OlcIncomingKey;
+#include <atomic>
 #endif
 
 namespace pqshwallet {
@@ -51,7 +54,11 @@ struct Record {
 bool Available();
 std::string EncodeAddress(const Recipient& receiver);
 bool DecodeAddress(const std::string& address, Recipient& receiver);
-// Ephemeral fully-unlocked snapshot; only encrypted envelopes persist in CWalletTx.
+// A fixed-size encrypted row hides the number of owned outputs. Each slot
+// holds the output index, receiver ID, plaintext note and nullifier.
+constexpr size_t NOTE_SLOT_SIZE = 1 + 32 + 88 + 40;
+using NoteCacheRow = std::array<unsigned char, 24 + 16 + 1 + 2 * NOTE_SLOT_SIZE>;
+// Never persist positions, spend flags or proof reservations in this cache.
 struct Note {
     COutPoint outpoint;
     Recipient recipient{};
@@ -75,7 +82,7 @@ struct ProofJob {
     std::vector<Reservation> reservations;
     uint256 genesis;
     pqshielded::PublicStatement expected; // Compare output count, not fresh commitment digests.
-    bool cancelled{false};
+    std::atomic<bool> cancelled{false};
     std::future<pqshielded::Payload> future;
     Optional<pqshielded::Payload> ready;
 };

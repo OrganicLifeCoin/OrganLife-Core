@@ -33,6 +33,7 @@
 #include "wallet/fees.h"
 
 #include <future>
+#include <sodium.h>
 #include <boost/algorithm/string/replace.hpp>
 
 std::vector<CWalletRef> vpwallets;
@@ -44,6 +45,59 @@ std::vector<unsigned char> MasterKeyCheck(const CKeyingMaterial& master_key)
     std::vector<unsigned char> check(CSHA256::OUTPUT_SIZE);
     CSHA256().Write(label, sizeof(label) - 1).Write(master_key.data(), master_key.size()).Finalize(check.data());
     return check;
+}
+// Method 2 fixes both Argon2id costs in the format. Never accept arbitrary
+// memory or work factors from an untrusted wallet file.
+constexpr unsigned ARGON2_WALLET = 2;
+constexpr unsigned ARGON2_OPS = 3;
+constexpr size_t ARGON2_MEMORY = 64 * 1024 * 1024;
+constexpr size_t NONCE_BYTES = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
+constexpr size_t WRAPPED_BYTES = WALLET_CRYPTO_KEY_SIZE + crypto_aead_xchacha20poly1305_ietf_ABYTES;
+
+extern "C" void olc_ensure_sodium_init(void);
+
+bool DeriveWrappingKey(const SecureString& pass, const CMasterKey& record, CKeyingMaterial& key)
+{
+    olc_ensure_sodium_init();
+    key.resize(crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+    return record.vchSalt.size() == crypto_pwhash_SALTBYTES && record.nDeriveIterations == ARGON2_OPS &&
+           crypto_pwhash(key.data(), key.size(), pass.data(), pass.size(), record.vchSalt.data(),
+                         ARGON2_OPS, ARGON2_MEMORY, crypto_pwhash_ALG_ARGON2ID13) == 0;
+}
+
+bool WrapMasterKey(const SecureString& pass, const CKeyingMaterial& master, CMasterKey& record)
+{
+    if (master.size() != WALLET_CRYPTO_KEY_SIZE || pass.empty()) return false;
+    record.nDerivationMethod = ARGON2_WALLET;
+    record.nDeriveIterations = ARGON2_OPS;
+    record.vchSalt.resize(crypto_pwhash_SALTBYTES);
+    GetStrongRandBytes(record.vchSalt.data(), record.vchSalt.size());
+    auto& nonce = record.vchOtherDerivationParameters;
+    nonce.resize(NONCE_BYTES);
+    GetStrongRandBytes(nonce.data(), nonce.size());
+    CKeyingMaterial key;
+    record.vchCryptedKey.resize(WRAPPED_BYTES);
+    return DeriveWrappingKey(pass, record, key) &&
+           crypto_aead_xchacha20poly1305_ietf_encrypt(record.vchCryptedKey.data(), nullptr,
+               master.data(), master.size(), nullptr, 0, nullptr, nonce.data(), key.data()) == 0;
+}
+
+bool UnwrapMasterKey(const SecureString& pass, const CMasterKey& record, CKeyingMaterial& master)
+{
+    if (record.nDerivationMethod == 0) {
+        CCrypter legacy;
+        return legacy.SetKeyFromPassphrase(pass, record.vchSalt, record.nDeriveIterations, 0) &&
+               legacy.Decrypt(record.vchCryptedKey, master) && master.size() == WALLET_CRYPTO_KEY_SIZE &&
+               record.vchOtherDerivationParameters == MasterKeyCheck(master);
+    }
+    const auto& nonce = record.vchOtherDerivationParameters;
+    if (record.nDerivationMethod != ARGON2_WALLET || nonce.size() != NONCE_BYTES ||
+        record.vchCryptedKey.size() != WRAPPED_BYTES) return false;
+    CKeyingMaterial key;
+    master.resize(WALLET_CRYPTO_KEY_SIZE);
+    return DeriveWrappingKey(pass, record, key) &&
+           crypto_aead_xchacha20poly1305_ietf_decrypt(master.data(), nullptr, nullptr,
+               record.vchCryptedKey.data(), WRAPPED_BYTES, nullptr, 0, nonce.data(), key.data()) == 0;
 }
 } // namespace
 
@@ -148,15 +202,18 @@ std::vector<CKeyID> CWallet::GetAffectedKeys(const CScript& spk)
 
 bool CWallet::SetupSPKM(bool newKeypool, bool memOnly)
 {
+#ifndef OLC_PQ_DAEMON
     if (m_spk_man->SetupGeneration(newKeypool, true, memOnly)) {
         LogPrintf("%s : spkm setup completed\n", __func__);
         return ActivateSaplingWallet(memOnly);
     }
+#endif
     return false;
 }
 
 bool CWallet::ActivateSaplingWallet(bool memOnly)
 {
+#ifndef OLC_PQ_DAEMON
     if (m_sspk_man->SetupGeneration(m_spk_man->GetHDChain().GetID(), true, memOnly)) {
         LogPrintf("%s : sapling spkm setup completed\n", __func__);
         // Just to be triple sure, if the version isn't updated, set it.
@@ -166,6 +223,7 @@ bool CWallet::ActivateSaplingWallet(bool memOnly)
         }
         return true;
     }
+#endif
     return false;
 }
 
@@ -176,7 +234,11 @@ bool CWallet::IsHDEnabled() const
 
 bool CWallet::IsSaplingUpgradeEnabled() const
 {
+#ifndef OLC_PQ_DAEMON
     return m_sspk_man->IsEnabled();
+#else
+    return false;
+#endif
 }
 
 const CWalletTx* CWallet::GetWalletTx(const uint256& hash) const
@@ -267,6 +329,7 @@ int64_t CWallet::GetKeyCreationTime(const libzcash::SaplingPaymentAddress& addre
 
 bool CWallet::AddKeyPubKey(const CKey& secret, const CPubKey& pubkey)
 {
+#ifndef OLC_PQ_DAEMON
     AssertLockHeld(cs_wallet); // mapKeyMetadata
     if (!CCryptoKeyStore::AddKeyPubKey(secret, pubkey))
         return false;
@@ -290,6 +353,9 @@ bool CWallet::AddKeyPubKey(const CKey& secret, const CPubKey& pubkey)
                 mapKeyMetadata[pubkey.GetID()]);
     }
     return true;
+#else
+    return false;
+#endif
 }
 
 bool CWallet::AddCryptedKey(const CPubKey& vchPubKey,
@@ -391,40 +457,43 @@ bool CWallet::LoadWatchOnly(const CScript& dest)
 
 bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool stakingOnly)
 {
-    CCrypter crypter;
     CKeyingMaterial vMasterKey;
-
+    bool unlocked = false;
     {
         LOCK(cs_wallet);
-        for (const MasterKeyMap::value_type& pMasterKey : mapMasterKeys) {
-            if (!crypter.SetKeyFromPassphrase(strWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
-                return false;
-            if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey))
-                continue; // try another master key
-            if (pMasterKey.second.vchOtherDerivationParameters != MasterKeyCheck(vMasterKey))
-                continue;
-            if (Unlock(vMasterKey)) {
+        for (const auto& pMasterKey : mapMasterKeys) {
+            if (!UnwrapMasterKey(strWalletPassphrase, pMasterKey.second, vMasterKey)) continue;
+            if (UnlockLocked(vMasterKey)) {
                 fWalletUnlockStaking = stakingOnly;
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-                if (stakingOnly) CancelPQShieldedProof();
+                if (stakingOnly) {
+                    CancelPQShieldedProof();
+                    ClearPQNoteCache();
+                }
 #endif
-                return true;
+                unlocked = true;
+                break;
             }
         }
+    }
+    if (unlocked) {
+        NotifyStatusChanged(this);
+        return true;
     }
     return false;
 }
 
 bool CWallet::Lock()
 {
-#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    LOCK(cs_wallet);
-    CancelPQShieldedProof();
-#endif
-    if (!SetCrypted())
-        return false;
-
     {
+        LOCK(cs_wallet);
+        if (!SetCrypted()) return false;
+        fWalletUnlockStaking = false;
+        nRelockTime = 0;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        CancelPQShieldedProof();
+        ClearPQNoteCache();
+#endif
         LOCK(cs_KeyStore);
         if (!vMasterKey.empty()) memory_cleanse(vMasterKey.data(), vMasterKey.size());
         vMasterKey.clear();
@@ -436,6 +505,13 @@ bool CWallet::Lock()
 
 bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
 {
+    if (!UnlockLocked(vMasterKeyIn)) return false;
+    NotifyStatusChanged(this);
+    return true;
+}
+
+bool CWallet::UnlockLocked(const CKeyingMaterial& vMasterKeyIn)
+{
     {
         LOCK(cs_KeyStore);
         if (!SetCrypted())
@@ -445,6 +521,7 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
         keyPass &= m_pq_shielded_receivers.empty();
 #endif
+#ifndef OLC_PQ_DAEMON
         bool keyFail = false;
         CryptedKeyMap::const_iterator mi = mapCryptedKeys.begin();
         for (; mi != mapCryptedKeys.end(); ++mi) {
@@ -474,18 +551,28 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
             LogPrintf("Sapling wallet unlock keys failed\n");
             throw std::runtime_error("Error unlocking wallet: some Sapling keys decrypt but not all. Your wallet file may be corrupt.");
         }
+#else
+        if (!mapCryptedKeys.empty()) return false;
+#endif
 
+        if (m_pq_hd.version) {
+            pqhd::Bytes entropy;
+            if (!pqhd::Open(m_pq_hd, vMasterKeyIn, entropy)) return false;
+            keyPass = true;
+        }
         // Authenticate every experimental record before exposing an unlocked wallet.
         for (const auto& entry : m_pq_keys) {
             mldsa44::Key key;
             if (!pqwallet::DecryptKey(vMasterKeyIn, entry.second, Params().NetworkIDString(), key)) return false;
             keyPass = true;
+            if (fDecryptionThoroughlyChecked) break;
         }
         for (const auto& entry : m_pq_operator_recovery) {
             mldsa44::Key key;
             if (!pqwallet::DecryptOperatorRecovery(vMasterKeyIn, entry.second.record,
                     Params().NetworkIDString(), Params().GetConsensus().hashGenesisBlock, key)) return false;
             keyPass = true;
+            if (fDecryptionThoroughlyChecked) break;
         }
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
@@ -494,6 +581,7 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
             if (entry.second.version != 1 ||
                 !pqshwallet::Read(entry.second, vMasterKeyIn, Params().GetConsensus().hashGenesisBlock, secret)) return false;
             keyPass = true;
+            if (fDecryptionThoroughlyChecked) break;
         }
 #endif
 
@@ -503,62 +591,147 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
         fDecryptionThoroughlyChecked = true;
     }
 
-    NotifyStatusChanged(this);
     return true;
 }
 
 bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase)
 {
-    bool fWasLocked = IsLocked();
-    SecureString strOldWalletPassphraseFinal = strOldWalletPassphrase;
-
+    uint32_t slotId;
+    CMasterKey slot;
     {
-        LOCK(cs_wallet);
-        Lock();
-
-        CCrypter crypter;
-        CKeyingMaterial vMasterKey;
-        for (MasterKeyMap::value_type& pMasterKey : mapMasterKeys) {
-            if (!crypter.SetKeyFromPassphrase(strOldWalletPassphraseFinal, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
-                return false;
-            if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey))
-                return false;
-            if (Unlock(vMasterKey)) {
-                int64_t nStartTime = GetTimeMillis();
-                crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod);
-                pMasterKey.second.nDeriveIterations = pMasterKey.second.nDeriveIterations * (100 / ((double)(GetTimeMillis() - nStartTime)));
-
-                nStartTime = GetTimeMillis();
-                crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod);
-                pMasterKey.second.nDeriveIterations = (pMasterKey.second.nDeriveIterations + pMasterKey.second.nDeriveIterations * 100 / ((double)(GetTimeMillis() - nStartTime))) / 2;
-
-                if (pMasterKey.second.nDeriveIterations < 25000)
-                    pMasterKey.second.nDeriveIterations = 25000;
-
-                LogPrintf("Wallet passphrase changed to an nDeriveIterations of %i\n", pMasterKey.second.nDeriveIterations);
-
-                if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
-                    return false;
-                if (!crypter.Encrypt(vMasterKey, pMasterKey.second.vchCryptedKey))
-                    return false;
-                WalletBatch(*database).WriteMasterKey(pMasterKey.first, pMasterKey.second);
-                if (fWasLocked)
-                    Lock();
-
-                return true;
-            }
-        }
+        LOCK2(cs_wallet, cs_KeyStore);
+        // A second wrapping slot would still contain the obsolete master.
+        if (mapMasterKeys.size() != 1) return false;
+        slotId = mapMasterKeys.begin()->first;
+        slot = mapMasterKeys.begin()->second;
     }
 
-    return false;
+    // Argon2id is deliberately evaluated outside the wallet and keystore locks.
+    // Revalidate the slot before committing in case another operation raced.
+    CKeyingMaterial master;
+    if (!UnwrapMasterKey(strOldWalletPassphrase, slot, master)) return false;
+    CKeyingMaterial fresh(WALLET_CRYPTO_KEY_SIZE);
+    GetStrongRandBytes(fresh.data(), fresh.size());
+    CMasterKey replacement;
+    if (!WrapMasterKey(strNewWalletPassphrase, fresh, replacement)) return false;
+    const auto sameSlot = [](const CMasterKey& a, const CMasterKey& b) {
+        return a.vchCryptedKey == b.vchCryptedKey && a.vchSalt == b.vchSalt &&
+               a.nDerivationMethod == b.nDerivationMethod && a.nDeriveIterations == b.nDeriveIterations &&
+               a.vchOtherDerivationParameters == b.vchOtherDerivationParameters;
+    };
+
+    {
+        LOCK2(cs_wallet, cs_KeyStore);
+        if (mapMasterKeys.size() != 1 || mapMasterKeys.begin()->first != slotId ||
+            !sameSlot(mapMasterKeys.begin()->second, slot) ||
+            (!vMasterKey.empty() && vMasterKey != master)) return false;
+
+        // Authenticate and stage every family before opening the write transaction.
+        // Keep the current lock state, staking restriction and relock timer intact.
+        const auto& network = Params().NetworkIDString();
+        const auto& genesis = Params().GetConsensus().hashGenesisBlock;
+        auto hd = m_pq_hd;
+        if (hd.version) {
+            pqhd::Bytes entropy;
+            if (!pqhd::Open(hd, master, entropy) || !pqhd::Seal(entropy, fresh, hd)) return false;
+        }
+        auto keys = m_pq_keys;
+        for (auto& item : keys)
+            if (!pqwallet::RotateRecord(item.second, master, fresh, network, nullptr)) return false;
+        auto operators = m_pq_operator_recovery;
+        for (auto& item : operators)
+            if (!pqwallet::RotateRecord(item.second.record, master, fresh, network, &genesis)) return false;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        auto receivers = m_pq_shielded_receivers;
+        for (auto& item : receivers) {
+            pqshwallet::Secret secret;
+            if (item.second.version != 1 || !pqshwallet::Read(item.second, master, genesis, secret) ||
+                !pqshwallet::Store(secret, fresh, genesis, true, item.second) ||
+                pqshwallet::ID(item.second.recipient, genesis) != item.first) return false;
+        }
+#endif
+#ifndef OLC_PQ_DAEMON
+        auto legacy = mapCryptedKeys;
+        for (auto& item : legacy) {
+            CKey key;
+            auto& pair = item.second;
+            if (!DecryptKey(master, pair.second, pair.first, key) ||
+                !EncryptSecret(fresh, CKeyingMaterial(key.begin(), key.end()), pair.first.GetHash(), pair.second)) return false;
+        }
+        auto sapling = mapCryptedSaplingSpendingKeys;
+        if (!sapling.empty() && !UnlockSaplingKeys(master, false)) return false;
+        for (auto& item : sapling) {
+            CKeyingMaterial secret;
+            const auto iv = item.first.fvk.GetFingerprint();
+            if (!DecryptSecret(master, item.second, iv, secret) ||
+                !EncryptSecret(fresh, secret, iv, item.second)) return false;
+        }
+#else
+        if (!mapCryptedKeys.empty() || !mapCryptedSaplingSpendingKeys.empty()) return false;
+#endif
+
+        {
+            WalletBatch batch(*database);
+            if (!batch.TxnBegin()) return false;
+            const auto persist = [&]() {
+                if (!batch.WriteMasterKey(slotId, replacement) || (hd.version && !batch.WritePQHD(hd, true)) ||
+                    !batch.ErasePQNoteCache()) return false;
+                for (const auto& item : keys)
+                    if (!batch.WritePQKey(item.first, item.second, true)) return false;
+                for (const auto& item : operators)
+                    if (!batch.WritePQOperatorRecovery(genesis, item.first, item.second, true)) return false;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+                for (const auto& item : receivers)
+                    if (!batch.WritePQShieldedReceiver(genesis, item.first, item.second, true)) return false;
+#endif
+#ifndef OLC_PQ_DAEMON
+                if (!batch.ReplaceEncryptedSecrets(legacy, sapling)) return false;
+#endif
+                return true;
+            };
+            if (!persist()) {
+                batch.TxnAbort();
+                return false;
+            }
+            if (!batch.TxnCommit()) return false;
+        }
+
+        mapMasterKeys.begin()->second = std::move(replacement);
+        m_pq_hd = hd;
+        m_pq_keys.swap(keys);
+        m_pq_operator_recovery.swap(operators);
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        m_pq_shielded_receivers.swap(receivers);
+        ClearPQNoteCache();
+#endif
+#ifndef OLC_PQ_DAEMON
+        mapCryptedKeys.swap(legacy);
+        mapCryptedSaplingSpendingKeys.swap(sapling);
+#endif
+        if (!vMasterKey.empty()) vMasterKey.swap(fresh);
+    }
+
+    // Compact the database and reopen its environment only after the batch is
+    // closed, so removed note-cache rows are not retained in old pages / logs.
+    if (!database->IsMock()) {
+        if (!database->Rewrite())
+            LogPrintf("%s: Wallet database rewrite failed after passphrase change\n", __func__);
+        if (!database->ReloadDbEnv()) {
+            LogPrintf("%s: Wallet database environment reopen failed after passphrase change\n", __func__);
+            return false;
+        }
+    }
+    return true;
 }
 
 void CWallet::ChainTipAdded(const CBlockIndex *pindex,
                             const CBlock *pblock,
                             SaplingMerkleTree saplingTree)
 {
+#ifndef OLC_PQ_DAEMON
     IncrementNoteWitnesses(pindex, pblock, saplingTree);
     m_sspk_man->UpdateSaplingNullifierNoteMapForBlock(pblock);
+#endif
 }
 
 void CWallet::SetBestChain(const CBlockLocator& loc)
@@ -609,6 +782,7 @@ void CWallet::SetBestChainInternal(WalletBatch& batch, const CBlockLocator& loc)
         }
     }
 
+#ifndef OLC_PQ_DAEMON
     // Store sapling witness cache size
     if (m_sspk_man->nWitnessCacheNeedsUpdate) {
         if (!batch.WriteWitnessCacheSize(m_sspk_man->nWitnessCacheSize)) {
@@ -617,6 +791,7 @@ void CWallet::SetBestChainInternal(WalletBatch& batch, const CBlockLocator& loc)
             return;
         }
     }
+#endif
 
     if (!batch.TxnCommit()) {
         // Couldn't commit all to db, but in-memory state is fine
@@ -624,10 +799,12 @@ void CWallet::SetBestChainInternal(WalletBatch& batch, const CBlockLocator& loc)
         return;
     }
 
+#ifndef OLC_PQ_DAEMON
     // Reset cache if the commit succeed and is needed.
     if (m_sspk_man->nWitnessCacheNeedsUpdate) {
         m_sspk_man->nWitnessCacheNeedsUpdate = false;
     }
+#endif
 }
 
 bool CWallet::SetMinVersion(enum WalletFeature nVersion, WalletBatch* batch_in, bool fExplicit)
@@ -688,10 +865,12 @@ std::set<uint256> CWallet::GetConflicts(const uint256& txid) const
             result.insert(_it->second);
     }
 
+#ifndef OLC_PQ_DAEMON
     // Sapling
     if (HasSaplingSPKM()) {
         m_sspk_man->GetConflicts(wtx, result);
     }
+#endif
 
     return result;
 }
@@ -773,7 +952,11 @@ ScriptPubKeyMan* CWallet::GetScriptPubKeyMan() const
 
 bool CWallet::HasSaplingSPKM() const
 {
+#ifndef OLC_PQ_DAEMON
     return GetSaplingScriptPubKeyMan()->IsEnabled();
+#else
+    return false;
+#endif
 }
 
 bool CWallet::IsSaplingSpent(const SaplingOutPoint& op) const
@@ -827,11 +1010,13 @@ void CWallet::AddToSpends(const uint256& wtxid)
     for (const CTxIn& txin : thisTx.tx->vin)
         AddToSpends(txin.prevout, wtxid);
 
+#ifndef OLC_PQ_DAEMON
     if (CanSupportFeature(FEATURE_SAPLING) && thisTx.tx->sapData) {
         for (const SpendDescription &spend : thisTx.tx->sapData->vShieldedSpend) {
             GetSaplingScriptPubKeyMan()->AddToSaplingSpends(spend.nullifier, wtxid);
         }
     }
+#endif
 }
 
 bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
@@ -845,33 +1030,12 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     GetStrongRandBytes(&vMasterKey[0], WALLET_CRYPTO_KEY_SIZE);
 
     CMasterKey kMasterKey;
-    kMasterKey.vchOtherDerivationParameters = MasterKeyCheck(vMasterKey);
-
-    kMasterKey.vchSalt.resize(WALLET_CRYPTO_SALT_SIZE);
-    GetStrongRandBytes(&kMasterKey.vchSalt[0], WALLET_CRYPTO_SALT_SIZE);
-
-    CCrypter crypter;
-    int64_t nStartTime = GetTimeMillis();
-    crypter.SetKeyFromPassphrase(strWalletPassphrase, kMasterKey.vchSalt, 25000, kMasterKey.nDerivationMethod);
-    kMasterKey.nDeriveIterations = 2500000 / ((double)(GetTimeMillis() - nStartTime));
-
-    nStartTime = GetTimeMillis();
-    crypter.SetKeyFromPassphrase(strWalletPassphrase, kMasterKey.vchSalt, kMasterKey.nDeriveIterations, kMasterKey.nDerivationMethod);
-    kMasterKey.nDeriveIterations = (kMasterKey.nDeriveIterations + kMasterKey.nDeriveIterations * 100 / ((double)(GetTimeMillis() - nStartTime))) / 2;
-
-    if (kMasterKey.nDeriveIterations < 25000)
-        kMasterKey.nDeriveIterations = 25000;
-
-    LogPrintf("Encrypting Wallet with an nDeriveIterations of %i\n", kMasterKey.nDeriveIterations);
-
-    if (!crypter.SetKeyFromPassphrase(strWalletPassphrase, kMasterKey.vchSalt, kMasterKey.nDeriveIterations, kMasterKey.nDerivationMethod))
-        return false;
-    if (!crypter.Encrypt(vMasterKey, kMasterKey.vchCryptedKey))
-        return false;
+    if (!WrapMasterKey(strWalletPassphrase, vMasterKey, kMasterKey)) return false;
 
     {
         LOCK(cs_wallet);
         LOCK(cs_KeyStore);
+        if (IsCrypted()) return false;
         std::map<pq::KeyID, pqwallet::Record> encrypted_pq_keys;
         std::map<pq::KeyID, pqwallet::OperatorRecovery> encrypted_operator_recovery;
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
@@ -944,7 +1108,11 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         }
 #endif
 
+#ifndef OLC_PQ_DAEMON
         if (!EncryptKeys(vMasterKey) || (m_sspk_man->IsEnabled() && !m_sspk_man->EncryptSaplingKeys(vMasterKey))) {
+#else
+        if (!EncryptKeys(vMasterKey)) {
+#endif
             encrypted_batch->TxnAbort();
             delete encrypted_batch;
             // We now probably have half of our keys encrypted in memory, and half not...
@@ -967,30 +1135,42 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         m_pq_keys = std::move(encrypted_pq_keys);
         m_pq_operator_recovery = std::move(encrypted_operator_recovery);
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        ClearPQNoteCache();
         m_pq_shielded_receivers = std::move(encrypted_shielded_receivers);
 #endif
 
         delete encrypted_batch;
         encrypted_batch = nullptr;
 
-        Lock();
-        Unlock(strWalletPassphrase);
-        // if we are using HD, replace the HD seed with a new one
+        SetCrypted();
+        fWalletUnlockStaking = false;
+        nRelockTime = 0;
+        if (!this->vMasterKey.empty()) memory_cleanse(this->vMasterKey.data(), this->vMasterKey.size());
+        this->vMasterKey.clear();
+#ifndef OLC_PQ_DAEMON
+        // if we are using legacy HD, replace the HD seed with a new one
         if (m_spk_man->IsHDEnabled()) {
-            if (!m_spk_man->SetupGeneration(true, true)) {
+            if (!UnlockLocked(vMasterKey) || !m_spk_man->SetupGeneration(true, true)) {
+                return false;
+            }
+            if (!this->vMasterKey.empty()) memory_cleanse(this->vMasterKey.data(), this->vMasterKey.size());
+            this->vMasterKey.clear();
+        }
+#endif
+
+        if (!database->IsMock()) {
+            // Need to completely rewrite the wallet file; if we don't, bdb might keep
+            // bits of the unencrypted private key in slack space in the database file.
+            database->Rewrite();
+
+            // BDB seems to have a bad habit of writing old data into
+            // slack space in .dat files; that is bad if the old data is
+            // unencrypted private keys. So:
+            if (!database->ReloadDbEnv()) {
+                LogPrintf("%s: Wallet database environment reopen failed after wallet encryption\n", __func__);
                 return false;
             }
         }
-        Lock();
-
-        // Need to completely rewrite the wallet file; if we don't, bdb might keep
-        // bits of the unencrypted private key in slack space in the database file.
-        database->Rewrite();
-
-        // BDB seems to have a bad habit of writing old data into
-        // slack space in .dat files; that is bad if the old data is
-        // unencrypted private keys. So:
-        database->ReloadDbEnv();
 
     }
     NotifyStatusChanged(this);
@@ -1052,6 +1232,12 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
 
     bool fUpdated = false;
     if (!fInsertedNew) {
+        // PQ v2 txids omit witness signatures. Keep the stored transaction in
+        // sync when a valid re-signed witness for the same txid arrives.
+        if (wtxIn.tx && wtx.tx && wtxIn.tx->GetWitnessHash() != wtx.tx->GetWitnessHash()) {
+            wtx.tx = wtxIn.tx;
+            fUpdated = true;
+        }
         // A rescan may find a transaction on the replacement branch before the
         // queued disconnect notification clears its previous confirmation.
         if (wtxIn.m_confirm.status != wtx.m_confirm.status ||
@@ -1068,9 +1254,11 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
             assert(wtx.m_confirm.hashBlock == wtxIn.m_confirm.hashBlock);
             assert(wtx.m_confirm.block_height == wtxIn.m_confirm.block_height);
         }
+#ifndef OLC_PQ_DAEMON
         if (HasSaplingSPKM() && m_sspk_man->UpdatedNoteData(wtxIn, wtx)) {
             fUpdated = true;
         }
+#endif
         if (wtxIn.fFromMe && wtxIn.fFromMe != wtx.fFromMe) {
             wtx.fFromMe = wtxIn.fFromMe;
             fUpdated = true;
@@ -1081,8 +1269,10 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
     if (fInsertedNew && !wtx.IsCoinBase()) {
         for (const auto& input : wtx.tx->vin)
             SyncMetaData<COutPoint>(mapTxSpends.equal_range(input.prevout), wtx, staged_metadata);
+#ifndef OLC_PQ_DAEMON
         if (CanSupportFeature(FEATURE_SAPLING) && wtx.tx->sapData)
             m_sspk_man->StageSpendMetadata(wtx, staged_metadata);
+#endif
     }
 
     //// debug print
@@ -1117,8 +1307,20 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
     CWalletTx& stored = mapWallet.insert_or_assign(hash, std::move(wtx)).first->second;
     for (const auto& entry : staged_metadata)
         CopyTransactionMetadata(entry.second, mapWallet.at(entry.first));
+#ifndef OLC_PQ_DAEMON
     m_sspk_man->UpdateNullifierNoteMapWithTx(stored);
+#endif
     if (fInsertedNew) {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (pqshielded::IsExperiment(*stored.tx)) {
+            LOCK(cs_KeyStore);
+            if (m_pq_notes_indexed) {
+                std::vector<pqshwallet::Note> notes;
+                std::string reason;
+                if (!FindPQShieldedNotes(*stored.tx, notes, reason)) m_pq_notes_indexed = false;
+            }
+        }
+#endif
         ++nOrderPosNext;
         wtxOrdered.emplace(stored.nOrderPos, &stored);
         AddToSpends(hash);
@@ -1180,8 +1382,10 @@ bool CWallet::LoadToWallet(CWalletTx& wtxIn)
     const uint256& hash = wtxIn.GetHash();
     CWalletTx& wtx = mapWallet.emplace(hash, wtxIn).first->second;
     wtx.BindWallet(this);
+#ifndef OLC_PQ_DAEMON
     // Sapling
     m_sspk_man->UpdateNullifierNoteMapWithTx(wtx);
+#endif
     wtxOrdered.emplace(wtx.nOrderPos, &wtx);
     // Saved metadata is authoritative, including in legacy backups. Rebuilding
     // spend indexes must not reassign it in database iteration order.
@@ -1273,6 +1477,7 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const CWallet
 
         // Check tx for Sapling notes
         Optional<mapSaplingNoteData_t> saplingNoteData {nullopt};
+#ifndef OLC_PQ_DAEMON
         if (HasSaplingSPKM()) {
             if (!FindNotesDataAndAddMissingIVKToKeystore(tx, saplingNoteData)) {
                 return false; // error adding incoming viewing key.
@@ -1281,6 +1486,7 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const CWallet
 
         // If this is a ProRegTx and the wallet owns the collateral, lock the corresponding coin
         LockIfMyCollateral(ptx);
+#endif
 
         bool isFromMe = IsFromMe(ptx);
         bool shielded_involves_me = false;
@@ -1510,6 +1716,7 @@ void CWallet::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const 
             TransactionRemovedFromMempool(pblock->vtx[index], MemPoolRemovalReason::BLOCK);
         }
 
+#ifndef OLC_PQ_DAEMON
         // Sapling: notify about the connected block
         // Get prev block tree anchor
         CBlockIndex* pprev = pindex->pprev;
@@ -1525,6 +1732,7 @@ void CWallet::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const 
 
         // Sapling: Update cached incremental witnesses
         ChainTipAdded(pindex, pblock.get(), oldSaplingTree);
+#endif
     } // cs_wallet lock end
 
     // Auto-combine functionality
@@ -1552,11 +1760,13 @@ void CWallet::BlockDisconnected(const std::shared_ptr<const CBlock>& pblock, con
         SyncTransaction(ptx, confirm);
     }
 
+#ifndef OLC_PQ_DAEMON
     if (Params().GetConsensus().NetworkUpgradeActive(nBlockHeight, Consensus::UPGRADE_V5_0)) {
         // Update Sapling cached incremental witnesses
         m_sspk_man->DecrementNoteWitnesses(mapBlockIndex[blockHash]);
         m_sspk_man->UpdateSaplingNullifierNoteMapForBlock(pblock.get());
     }
+#endif
 }
 
 void CWallet::BlockUntilSyncedToCurrentChain() {
@@ -1615,8 +1825,12 @@ void CWallet::EraseFromWallet(const uint256& hash)
 {
     {
         LOCK(cs_wallet);
-        if (mapWallet.erase(hash))
+        if (mapWallet.erase(hash)) {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+            ClearPQNoteCache();
+#endif
             WalletBatch(*database).EraseTx(hash);
+        }
         LogPrintf("%s: Erased wtx %s from wallet\n", __func__, hash.GetHex());
     }
     return;
@@ -1854,12 +2068,14 @@ CAmount CWalletTx::GetAvailableCredit(bool fUseCache, const isminefilter& filter
 
     }
 
+#ifndef OLC_PQ_DAEMON
     if (pwallet->HasSaplingSPKM()) {
         // Can calculate the shielded available balance.
         if (filter & ISMINE_SPENDABLE_SHIELDED || filter & ISMINE_WATCH_ONLY_SHIELDED) {
             nCredit += pwallet->GetSaplingScriptPubKeyMan()->GetCredit(*this, filter, true);
         }
     }
+#endif
 
     if (allow_cache) {
         m_amounts[AVAILABLE_CREDIT].Set(filter, nCredit);
@@ -2122,6 +2338,7 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
                     }
                 }
 
+#ifndef OLC_PQ_DAEMON
                 // Sapling
                 // This should never fail: we should always be able to get the tree
                 // state on the path to the tip of our chain
@@ -2137,6 +2354,7 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
                         ChainTipAdded(pindex, &block, saplingTree);
                     }
                 }
+#endif
             } else {
                 ret = pindex;
             }
@@ -2728,7 +2946,11 @@ CWallet::OutputAvailabilityResult CWallet::CheckOutputAvailability(
     if (mine == ISMINE_SPENDABLE_DELEGATED && !fIncludeDelegated) return res;
 
     const bool directlySpendable = (mine & ISMINE_SPENDABLE) != ISMINE_NO;
+#ifndef OLC_PQ_DAEMON
     res.solvable = directlySpendable || IsSolvable(*this, output.scriptPubKey, mine == ISMINE_COLD);
+#else
+    res.solvable = directlySpendable;
+#endif
 
     res.spendable = directlySpendable ||
                      (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) && (coinControl && coinControl->fAllowWatchOnly && res.solvable)) ||
@@ -3876,6 +4098,7 @@ size_t CWallet::KeypoolCountExternalKeys()
 
 bool CWallet::TopUpKeyPool(unsigned int kpSize)
 {
+    if (Params().SupportsPQ()) return true;
     return m_spk_man->TopUp(kpSize);
 }
 
@@ -4263,6 +4486,17 @@ void CWallet::AutoCombineDust(CConnman* connman)
         }
     }
 
+    if (Params().SupportsPQ()) {
+        LOCK2(cs_main, cs_wallet);
+        if (!fCombineDust || nAutoCombineThreshold <= 0 || !connman || IsLocked() || fWalletUnlockStaking) return;
+        CTransactionRef tx;
+        CAmount fee = 0;
+        std::string reason;
+        if (CreatePQConsolidation(nAutoCombineThreshold, tx, fee, reason))
+            CommitTransaction(tx, nullptr, connman);
+        return;
+    }
+
     std::map<CTxDestination, std::vector<COutput> > mapCoinsByAddress =
             AvailableCoinsByAddress(true, nAutoCombineThreshold, false);
 
@@ -4277,7 +4511,7 @@ void CWallet::AutoCombineDust(CConnman* connman)
         unsigned int txSizeEstimate = 90;
 
         //find masternode rewards that need to be combined
-        CCoinControl* coinControl = new CCoinControl();
+        auto coinControl = std::make_unique<CCoinControl>();
         CAmount nTotalRewardsValue = 0;
         for (const COutput& out : vCoins) {
             if (!out.fSpendable)
@@ -4333,7 +4567,7 @@ void CWallet::AutoCombineDust(CConnman* connman)
         {
             // For now, CreateTransaction requires cs_main lock.
             LOCK2(cs_main, cs_wallet);
-            if (!CreateTransaction(vecSend, wtx, keyChange, nFeeRet, nChangePosInOut, strErr, coinControl,
+            if (!CreateTransaction(vecSend, wtx, keyChange, nFeeRet, nChangePosInOut, strErr, coinControl.get(),
                                    true, false, CAmount(0))) {
                 LogPrintf("AutoCombineDust createtransaction failed, reason: %s\n", strErr);
                 continue;
@@ -4352,7 +4586,6 @@ void CWallet::AutoCombineDust(CConnman* connman)
 
         LogPrintf("AutoCombineDust sent transaction. Fee=%d, Total value=%d, Sending=%d\n", nFeeRet, nTotalRewardsValue, vecSend[0].nAmount);
 
-        delete coinControl;
     }
 }
 
@@ -4385,10 +4618,12 @@ void CWallet::LockIfMyCollateral(const CTransactionRef& ptx)
 {
     AssertLockHeld(cs_wallet);
 
+#ifndef OLC_PQ_DAEMON
     COutPoint o;
     if (GetProRegCollateral(ptx, o)) {
         LockOutpointIfMine(ptx, o);
     }
+#endif
 }
 
 CWallet* CWallet::CreateWalletFromFile(const std::string& name, const fs::path& path)
@@ -4422,6 +4657,9 @@ CWallet* CWallet::CreateWalletFromFile(const std::string& name, const fs::path& 
         } else if (nLoadWalletRet == DB_NONCRITICAL_ERROR) {
             UIWarning(strprintf(_("Warning: error reading %s! All keys read correctly, but transaction data"
                          " or address book entries might be missing or incorrect."), walletFile));
+        } else if (nLoadWalletRet == DB_LEGACY_KEYS) {
+            UIError(strprintf(_("Error loading %s: The PQ daemon cannot load legacy private keys. Open this wallet with a compatible wallet application."), walletFile));
+            return nullptr;
         } else if (nLoadWalletRet == DB_TOO_NEW) {
             UIError(strprintf(_("Error loading %s: Wallet requires newer version of %s"), walletFile, PACKAGE_NAME));
             return nullptr;
@@ -4453,8 +4691,10 @@ CWallet* CWallet::CreateWalletFromFile(const std::string& name, const fs::path& 
     CBlockIndex* pindexRescan = chainActive.Genesis();
 
     if (gArgs.GetBoolArg("-rescan", false)) {
+#ifndef OLC_PQ_DAEMON
         // clear note witness cache before a full rescan
         walletInstance->ClearNoteWitnessCache();
+#endif
     } else {
         WalletBatch batch(*walletInstance->database);
         CBlockLocator locator;
@@ -4479,7 +4719,7 @@ CWallet* CWallet::CreateWalletFromFile(const std::string& name, const fs::path& 
 
         // no need to read and scan block, if block was created before
         // our wallet birthday (as adjusted for block time variability)
-        while (pindexRescan && walletInstance->nTimeFirstKey &&
+        while (!Params().SupportsPQ() && pindexRescan && walletInstance->nTimeFirstKey &&
                 pindexRescan->GetBlockTime() < (walletInstance->nTimeFirstKey - TIMESTAMP_WINDOW)) {
             pindexRescan = chainActive.Next(pindexRescan);
         }
@@ -4634,7 +4874,8 @@ CWallet::CWallet(std::string name, std::unique_ptr<WalletDatabase> database) : m
 CWallet::~CWallet()
 {
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    // Unload/shutdown joins value-owned proof work before destroying wallet state.
+    // Signal cancellation before joining so the worker exits within ~200ms instead of hanging.
+    if (m_pq_shielded_job) m_pq_shielded_job->cancelled = true;
     m_pq_shielded_job.reset();
 #endif
     delete encrypted_batch;
@@ -4674,9 +4915,11 @@ void CWallet::SetNull()
     nAutoCombineThreshold = 0;
     frequency = 30;
 
+#ifndef OLC_PQ_DAEMON
     // Sapling.
     m_sspk_man->nWitnessCacheSize = 0;
     m_sspk_man->nWitnessCacheNeedsUpdate = true;
+#endif
 }
 
 bool CWallet::CanSupportFeature(enum WalletFeature wf)
@@ -4726,6 +4969,7 @@ bool CWallet::IsFromMe(const CTransactionRef& tx) const
         return true;
     }
 
+#ifndef OLC_PQ_DAEMON
     if (tx->IsShieldedTx()) {
         for (const SpendDescription& spend : tx->sapData->vShieldedSpend) {
             if (m_sspk_man->IsSaplingNullifierFromMe(spend.nullifier)) {
@@ -4733,6 +4977,7 @@ bool CWallet::IsFromMe(const CTransactionRef& tx) const
             }
         }
     }
+#endif
 
     return false;
 }
@@ -4746,12 +4991,14 @@ CAmount CWallet::GetDebit(const CTransactionRef& tx, const isminefilter& filter)
             throw std::runtime_error("CWallet::GetDebit() : value out of range");
     }
 
+#ifndef OLC_PQ_DAEMON
     // Shielded debit
     if (filter & ISMINE_SPENDABLE_SHIELDED || filter & ISMINE_WATCH_ONLY_SHIELDED) {
         if (tx->hasSaplingData()) {
             nDebit += m_sspk_man->GetDebit(*tx, filter);
         }
     }
+#endif
 
     return nDebit;
 }
@@ -4763,12 +5010,14 @@ CAmount CWallet::GetCredit(const CWalletTx& tx, const isminefilter& filter) cons
         nCredit += GetCredit(tx.tx->vout[i], filter);
     }
 
+#ifndef OLC_PQ_DAEMON
     // Shielded credit
     if (filter & ISMINE_SPENDABLE_SHIELDED || filter & ISMINE_WATCH_ONLY_SHIELDED) {
         if (tx.tx->hasSaplingData()) {
             nCredit += m_sspk_man->GetCredit(tx, filter, false);
         }
     }
+#endif
 
     if (!Params().GetConsensus().MoneyRange(nCredit))
         throw std::runtime_error("CWallet::GetCredit() : value out of range");

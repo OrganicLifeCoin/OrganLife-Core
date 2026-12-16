@@ -2,12 +2,15 @@
 // Distributed under the MIT software license, see the accompanying file COPYING.
 #include <wallet/pqcredentials_win.h>
 #ifdef _WIN32
+#include <compat.h>
 #include <support/allocators/secure.h>
 #include <windows.h>
 #include <aclapi.h>
+#include <algorithm>
 #include <cstdint>
 #include <array>
 #include <vector>
+#include <string>
 
 namespace pqwallet {
 namespace {
@@ -20,11 +23,80 @@ struct Handle {
     Handle& operator=(const Handle&) = delete;
 };
 
+// Apply a protected owner-only descriptor at creation.
+struct Security {
+    SECURITY_DESCRIPTOR descriptor{};
+    PACL acl{nullptr};
+    ~Security() { if (acl) LocalFree(acl); }
+    bool Init(PSID user)
+    {
+        EXPLICIT_ACCESSW access{};
+        access.grfAccessPermissions = FILE_ALL_ACCESS;
+        access.grfAccessMode = SET_ACCESS;
+        access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+        access.Trustee.ptstrName = static_cast<wchar_t*>(user);
+        if (SetEntriesInAclW(1, &access, nullptr, &acl) != ERROR_SUCCESS ||
+            !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+            !SetSecurityDescriptorOwner(&descriptor, user, FALSE) ||
+            !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
+            !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) return false;
+        return true;
+    }
+};
+
+// Validate local, fixed NTFS on the opened handle itself. Path-based checks
+// before CreateFileW are vulnerable to replacement or redirection between the
+// check and the open, so the final path and volume are resolved from the handle.
+bool LocalNTFSHandle(HANDLE handle)
+{
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    DWORD capacity = GetFinalPathNameByHandleW(handle, nullptr, 0,
+        FILE_NAME_NORMALIZED | VOLUME_NAME_GUID);
+    if (capacity == 0) return false;
+    std::wstring finalPath(capacity, L'\0');
+    DWORD length = GetFinalPathNameByHandleW(handle, &finalPath[0], capacity,
+        FILE_NAME_NORMALIZED | VOLUME_NAME_GUID);
+    if (length == 0 || length >= capacity) return false;
+    finalPath.resize(length);
+    static constexpr wchar_t prefix[] = L"\\\\?\\";
+    const size_t prefixLength = sizeof(prefix) / sizeof(prefix[0]) - 1;
+    static constexpr wchar_t volumePrefix[] = L"Volume{";
+    const size_t volumePrefixLength = sizeof(volumePrefix) / sizeof(volumePrefix[0]) - 1;
+    if (finalPath.size() <= prefixLength + volumePrefixLength ||
+        finalPath.compare(0, prefixLength, prefix) != 0 ||
+        finalPath.compare(prefixLength, volumePrefixLength, volumePrefix) != 0) return false;
+    const size_t closing = finalPath.find(L'}', prefixLength + volumePrefixLength);
+    if (closing == std::wstring::npos) return false;
+    std::wstring root;
+    if (closing + 1 == finalPath.size()) {
+        root = finalPath + L"\\";
+    } else if (finalPath[closing + 1] == L'\\') {
+        root = finalPath.substr(0, closing + 2);
+    } else {
+        return false;
+    }
+    if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) return false;
+    wchar_t filesystem[32]{};
+    DWORD volumeSerial = 0;
+    if (!GetVolumeInformationW(root.c_str(), nullptr, 0, &volumeSerial, nullptr, nullptr,
+                               filesystem, 32) || wcscmp(filesystem, L"NTFS") != 0 ||
+        volumeSerial != info.dwVolumeSerialNumber) return false;
+    wchar_t handleFilesystem[32]{};
+    DWORD handleSerial = 0;
+    if (!GetVolumeInformationByHandleW(handle, nullptr, 0, &handleSerial, nullptr, nullptr,
+                                       handleFilesystem, 32) ||
+        wcscmp(handleFilesystem, L"NTFS") != 0 || handleSerial != info.dwVolumeSerialNumber) return false;
+    return true;
+}
+
 bool Private(HANDLE handle, PSID user, bool directory)
 {
     BY_HANDLE_FILE_INFORMATION info{};
-    if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info) ||
-        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+    if (!LocalNTFSHandle(handle) || !GetFileInformationByHandle(handle, &info) ||
         bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory ||
         (!directory && info.nNumberOfLinks != 1)) return false;
     struct Security {
@@ -84,9 +156,11 @@ bool ValidPath(const std::wstring& directory)
 
 bool LocalNTFS(const std::wstring& directory)
 {
-    wchar_t volume[MAX_PATH], filesystem[32];
-    if (!GetVolumePathNameW(directory.c_str(), volume, MAX_PATH) || GetDriveTypeW(volume) != DRIVE_FIXED ||
-        !GetVolumeInformationW(volume, nullptr, 0, nullptr, nullptr, nullptr, filesystem, 32) ||
+    std::vector<wchar_t> volume(std::max<size_t>(MAX_PATH, directory.size() + 2), L'\0');
+    wchar_t filesystem[32];
+    if (!GetVolumePathNameW(directory.c_str(), volume.data(), static_cast<DWORD>(volume.size())) ||
+        GetDriveTypeW(volume.data()) != DRIVE_FIXED ||
+        !GetVolumeInformationW(volume.data(), nullptr, 0, nullptr, nullptr, nullptr, filesystem, 32) ||
         wcscmp(filesystem, L"NTFS") != 0) return false;
     return true;
 }
@@ -130,6 +204,43 @@ bool ReadWindowsOperatorCredentials(const std::wstring& directory,
     return success;
 }
 
+bool WindowsPhraseFile(const std::wstring& path, bool restore, Span<unsigned char> bytes, size_t& size)
+{
+    if (!ValidPath(path) || !bytes.data() || !bytes.size() || bytes.size() > 256 ||
+        (!restore && (!size || size >= 256 || size != bytes.size()))) return false;
+    const auto split = path.find_last_of(L"\\/");
+    if (!LocalNTFS(path.substr(0, split == 2 ? 3 : split))) return false;
+    std::vector<unsigned char> identity;
+    if (!CurrentUser(identity)) return false;
+    PSID user = reinterpret_cast<TOKEN_USER*>(identity.data())->User.Sid;
+    Security security;
+    if (!security.Init(user)) return false;
+    SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), &security.descriptor, FALSE};
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL | (restore ? 0 : GENERIC_WRITE | DELETE),
+        0, restore ? nullptr : &attributes, restore ? OPEN_EXISTING : CREATE_NEW,
+        FILE_FLAG_OPEN_REPARSE_POINT | (restore ? 0 : FILE_FLAG_WRITE_THROUGH), nullptr));
+    if (file.value == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER length{};
+    DWORD count = 0;
+    bool ok = Private(file.value, user, false);
+    if (restore) {
+        size = 0;
+        if (!ok || !GetFileSizeEx(file.value, &length) || length.QuadPart <= 0 ||
+            length.QuadPart >= int64_t(bytes.size()) ||
+            !ReadFile(file.value, bytes.data(), DWORD(bytes.size()), &count, nullptr) ||
+            count != length.QuadPart || !Private(file.value, user, false) || !file.Close()) return false;
+        size = count;
+        return true;
+    }
+    ok = ok && WriteFile(file.value, bytes.data(), DWORD(size), &count, nullptr) &&
+         count == size && FlushFileBuffers(file.value) && Private(file.value, user, false);
+    if (!ok) {
+        FILE_DISPOSITION_INFO remove{TRUE};
+        SetFileInformationByHandle(file.value, FileDispositionInfo, &remove, sizeof(remove));
+    }
+    return file.Close() && ok;
+}
+
 bool IsPrivateWindowsConfigFile(const std::wstring& path, const std::string& expected)
 {
     if (expected.size() > 1024 * 1024 || !ValidPath(path) || !LocalNTFS(path)) return false;
@@ -157,23 +268,8 @@ bool WriteWindowsOperatorCredentials(const std::wstring& directory,
         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (parent.value == INVALID_HANDLE_VALUE || !Private(parent.value, user, true)) return false;
 
-    // Apply a protected owner-only descriptor AT creation, not afterwards.
-    struct Security {
-        SECURITY_DESCRIPTOR descriptor{};
-        PACL acl{nullptr};
-        ~Security() { if (acl) LocalFree(acl); }
-    } security;
-    EXPLICIT_ACCESSW access{};
-    access.grfAccessPermissions = FILE_ALL_ACCESS;
-    access.grfAccessMode = SET_ACCESS;
-    access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    access.Trustee.TrusteeType = TRUSTEE_IS_USER;
-    access.Trustee.ptstrName = static_cast<wchar_t*>(user);
-    if (SetEntriesInAclW(1, &access, nullptr, &security.acl) != ERROR_SUCCESS ||
-        !InitializeSecurityDescriptor(&security.descriptor, SECURITY_DESCRIPTOR_REVISION) ||
-        !SetSecurityDescriptorOwner(&security.descriptor, user, FALSE) ||
-        !SetSecurityDescriptorDacl(&security.descriptor, TRUE, security.acl, FALSE) ||
-        !SetSecurityDescriptorControl(&security.descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) return false;
+    Security security;
+    if (!security.Init(user)) return false;
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), &security.descriptor, FALSE};
     std::wstring staging = directory.substr(0, split + 1) + L".olc-pq-";
     for (const unsigned char byte : random) {

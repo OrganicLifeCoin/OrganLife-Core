@@ -15,6 +15,7 @@
 
 #include <stdint.h>
 #include <array>
+#include <cstring>
 #include <memory>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -209,6 +210,8 @@ bool BerkeleyEnvironment::Open(bool retry)
 {
     if (fDbEnvInit)
         return true;
+    if (fMockDb)
+        return false;
 
     boost::this_thread::interruption_point();
 
@@ -640,6 +643,52 @@ void BerkeleyBatch::Close()
     env->m_db_in_use.notify_all();
 }
 
+bool BerkeleyBatch::ErasePrefix(const std::vector<unsigned char>& prefix)
+{
+    if (!pdb) return true;
+    if (fReadOnly) assert(!"Write called on database in read-only mode");
+    if (prefix.empty()) return false;
+    Dbc* pcursor = GetCursor();
+    if (!pcursor) return false;
+    std::vector<std::vector<unsigned char>> keys;
+    bool ok = true;
+    bool first = true;
+    while (true) {
+        Dbt datKey;
+        Dbt datValue;
+        if (first) {
+            datKey.set_data(const_cast<unsigned char*>(prefix.data()));
+            datKey.set_size(prefix.size());
+        }
+        datKey.set_flags(DB_DBT_MALLOC);
+        datValue.set_flags(DB_DBT_MALLOC);
+        const int ret = pcursor->get(&datKey, &datValue, first ? DB_SET_RANGE : DB_NEXT);
+        if (ret != 0) {
+            // On DB_NOTFOUND the input key pointer still points at prefix.
+            if (ret != DB_NOTFOUND) ok = false;
+            break;
+        }
+        const auto* data = static_cast<const unsigned char*>(datKey.get_data());
+        if (!data || datKey.get_size() < prefix.size() ||
+            std::memcmp(data, prefix.data(), prefix.size()) != 0) {
+            free(datKey.get_data());
+            if (datValue.get_data()) free(datValue.get_data());
+            break;
+        }
+        keys.emplace_back(data, data + datKey.get_size());
+        free(datKey.get_data());
+        if (datValue.get_data()) free(datValue.get_data());
+        first = false;
+    }
+    if (pcursor->close() != 0) ok = false;
+    if (!ok) return false;
+    for (const auto& key : keys) {
+        Dbt datKey(const_cast<unsigned char*>(key.data()), key.size());
+        if (pdb->del(activeTxn, &datKey, 0) != 0) return false;
+    }
+    return true;
+}
+
 void BerkeleyEnvironment::CloseDb(const std::string& strFile)
 {
     {
@@ -654,11 +703,12 @@ void BerkeleyEnvironment::CloseDb(const std::string& strFile)
     }
 }
 
-void BerkeleyEnvironment::ReloadDbEnv()
+bool BerkeleyEnvironment::ReloadDbEnv()
 {
     // Make sure that no Db's are in use
     AssertLockNotHeld(cs_db);
     std::unique_lock<RecursiveMutex> lock(cs_db);
+    if (fMockDb) return true;
     m_db_in_use.wait(lock, [this](){
         for (auto& count : mapFileUseCount) {
             if (count.second > 0) return false;
@@ -677,12 +727,12 @@ void BerkeleyEnvironment::ReloadDbEnv()
     // Reset the environment
     Flush(true); // This will flush and close the environment
     Reset();
-    Open(true);
+    return Open(true);
 }
 
 bool BerkeleyBatch::Rewrite(BerkeleyDatabase& database, const char* pszSkip)
 {
-    if (database.IsDummy()) {
+    if (database.IsDummy() || database.IsMock()) {
         return true;
     }
     BerkeleyEnvironment *env = database.env;
@@ -926,9 +976,8 @@ void BerkeleyDatabase::Flush(bool shutdown)
     }
 }
 
-void BerkeleyDatabase::ReloadDbEnv()
+bool BerkeleyDatabase::ReloadDbEnv()
 {
-    if (!IsDummy()) {
-        env->ReloadDbEnv();
-    }
+    if (IsDummy()) return true;
+    return env->ReloadDbEnv();
 }

@@ -5,6 +5,7 @@
 
 #include "interfaces/wallet.h"
 #include "wallet.h"
+#include <validation.h>
 
 namespace interfaces {
 
@@ -12,9 +13,27 @@ namespace interfaces {
         WalletBalances result;
         if (Params().SupportsPQ()) {
             const auto balance = m_wallet.GetPQBalance();
-            result.balance = balance.m_mine_trusted;
+            result.locked_balance = balance.m_pq_locked;
+            result.balance = balance.m_mine_trusted - result.locked_balance;
             result.unconfirmed_balance = balance.m_mine_untrusted_pending;
             result.immature_balance = balance.m_mine_immature;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+            if (Params().IsRegTestNet()) {
+                LOCK(cs_main);
+                std::vector<pqshwallet::Note> notes;
+                std::string reason;
+                if (pcoinsTip && m_wallet.GetPQShieldedNotes(*pcoinsTip, notes, reason)) {
+                    result.shielded_balance_known = true;
+                    for (const auto& note : notes) {
+                        if (note.spent || note.pending_spend || note.proving) continue;
+                        auto& total = note.position ? result.shielded_balance : result.unconfirmed_shielded_balance;
+                        if (note.value > Params().GetConsensus().nMaxMoneyOut - total)
+                            throw std::runtime_error("Shielded wallet balance out of range");
+                        total += note.value;
+                    }
+                }
+            }
+#endif
             return result;
         }
         CWallet::Balance balance = m_wallet.GetBalance();

@@ -51,6 +51,9 @@ struct OperatorRecovery {
 };
 
 // Seeds are independent of the existing HD wallet. No plaintext seed export.
+// Re-encrypt a wallet key (genesis == nullptr) or operator recovery record.
+bool RotateRecord(Record& record, const SecureBytes& old_key, const SecureBytes& new_key,
+                  const std::string& network, const uint256* genesis);
 bool EncryptSeed(const SecureBytes& seed, const SecureBytes& master_key, const std::string& network, Record& record);
 bool DecryptKey(const SecureBytes& master_key, const Record& record, const std::string& network, mldsa44::Key& key);
 bool StorePlainSeed(const SecureBytes& seed, const std::string& network, Record& record);

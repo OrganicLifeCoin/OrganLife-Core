@@ -155,6 +155,7 @@ bool CCryptoKeyStore::IsLocked() const
 
 bool CCryptoKeyStore::AddKeyPubKey(const CKey& key, const CPubKey& pubkey)
 {
+#ifndef OLC_PQ_DAEMON
     LOCK(cs_KeyStore);
     if (!IsCrypted()) {
         return CBasicKeyStore::AddKeyPubKey(key, pubkey);
@@ -174,6 +175,9 @@ bool CCryptoKeyStore::AddKeyPubKey(const CKey& key, const CPubKey& pubkey)
         return false;
     }
     return true;
+#else
+    return false;
+#endif
 }
 
 bool CCryptoKeyStore::HaveKey(const CKeyID& address) const
@@ -198,6 +202,7 @@ bool CCryptoKeyStore::AddCryptedKey(const CPubKey& vchPubKey, const std::vector<
 
 bool CCryptoKeyStore::GetKey(const CKeyID& address, CKey& keyOut) const
 {
+#ifndef OLC_PQ_DAEMON
     LOCK(cs_KeyStore);
     if (!IsCrypted()) {
         return CBasicKeyStore::GetKey(address, keyOut);
@@ -209,6 +214,7 @@ bool CCryptoKeyStore::GetKey(const CKeyID& address, CKey& keyOut) const
         const std::vector<unsigned char>& vchCryptedSecret = (*mi).second.second;
         return DecryptKey(vMasterKey, vchCryptedSecret, vchPubKey, keyOut);
     }
+#endif
     return false;
 }
 
@@ -247,6 +253,7 @@ bool CCryptoKeyStore::EncryptKeys(CKeyingMaterial& vMasterKeyIn)
     if (!mapCryptedKeys.empty() || IsCrypted())
         return false;
 
+#ifndef OLC_PQ_DAEMON
     fUseCrypto = true;
     for (KeyMap::value_type& mKey : mapKeys) {
         const CKey& key = mKey.second;
@@ -259,5 +266,9 @@ bool CCryptoKeyStore::EncryptKeys(CKeyingMaterial& vMasterKeyIn)
             return false;
     }
     mapKeys.clear();
+#else
+    if (!mapKeys.empty()) return false;
+    fUseCrypto = true;
+#endif
     return true;
 }

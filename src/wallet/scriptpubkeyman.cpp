@@ -367,6 +367,7 @@ bool ScriptPubKeyMan::NewKeyPool()
  */
 bool ScriptPubKeyMan::TopUp(unsigned int kpSize)
 {
+    if (Params().SupportsPQ()) return true;
     if (!CanGenerateKeys()) {
         return false;
     }

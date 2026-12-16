@@ -10,6 +10,9 @@ namespace pqwallet {
 // directory ancestors and service identity. Failure clears both output spans.
 bool ReadWindowsOperatorCredentials(const std::wstring& directory,
     Span<unsigned char> record, Span<unsigned char> wrappingKey);
+// Private, bounded mnemonic file on a local NTFS volume. Caller owns
+// and cleanses the buffer. Size is the byte count on write and after read.
+bool WindowsPhraseFile(const std::wstring& path, bool restore, Span<unsigned char> bytes, size_t& size);
 bool IsPrivateWindowsConfigFile(const std::wstring& path, const std::string& expected);
 // Exclusive same-parent publication after private creation, flush and readback.
 // Caller validates the encrypted record and supplies 16 fresh random bytes.

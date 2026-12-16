@@ -87,7 +87,7 @@ public:
     void CheckpointLSN(const std::string& strFile);
 
     void CloseDb(const std::string& strFile);
-    void ReloadDbEnv();
+    bool ReloadDbEnv();
 
     DbTxn* TxnBegin(int flags = DB_TXN_WRITE_NOSYNC)
     {
@@ -158,13 +158,14 @@ public:
 
     void IncrementUpdateCounter();
 
-    void ReloadDbEnv();
+    bool ReloadDbEnv();
 
     std::atomic<unsigned int> nUpdateCounter;
     unsigned int nLastSeen;
     unsigned int nLastFlushed;
     int64_t nLastWalletUpdate;
     fs::path GetPathToFile() { return env->Directory() / strFile; }
+    bool IsMock() const { return env && env->IsMock(); }
 
 private:
     /** BerkeleyDB specific */
@@ -321,7 +322,7 @@ public:
         if (!pdb)
             return nullptr;
         Dbc* pcursor = nullptr;
-        int ret = pdb->cursor(nullptr, &pcursor, 0);
+        int ret = pdb->cursor(activeTxn, &pcursor, 0);
         if (ret != 0)
             return nullptr;
         return pcursor;
@@ -361,6 +362,10 @@ public:
         free(datValue.get_data());
         return 0;
     }
+
+    // Erase every key whose serialized bytes begin with prefix, inside the
+    // active transaction. Used to scrub wallet note-cache rows.
+    bool ErasePrefix(const std::vector<unsigned char>& prefix);
 
 public:
     bool TxnBegin()

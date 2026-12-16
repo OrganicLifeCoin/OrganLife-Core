@@ -13,11 +13,16 @@
 
 bool CKeyStore::AddKey(const CKey& key)
 {
+#ifndef OLC_PQ_DAEMON
     return AddKeyPubKey(key, key.GetPubKey());
+#else
+    return false;
+#endif
 }
 
 bool CBasicKeyStore::GetPubKey(const CKeyID& address, CPubKey& vchPubKeyOut) const
 {
+#ifndef OLC_PQ_DAEMON
     CKey key;
     if (!GetKey(address, key)) {
         WatchKeyMap::const_iterator it = mapWatchKeys.find(address);
@@ -29,13 +34,20 @@ bool CBasicKeyStore::GetPubKey(const CKeyID& address, CPubKey& vchPubKeyOut) con
     }
     vchPubKeyOut = key.GetPubKey();
     return true;
+#else
+    return false;
+#endif
 }
 
 bool CBasicKeyStore::AddKeyPubKey(const CKey& key, const CPubKey& pubkey)
 {
+#ifndef OLC_PQ_DAEMON
     LOCK(cs_KeyStore);
     mapKeys[pubkey.GetID()] = key;
     return true;
+#else
+    return false;
+#endif
 }
 
 bool CBasicKeyStore::AddCScript(const CScript& redeemScript)
@@ -67,6 +79,7 @@ bool CBasicKeyStore::GetCScript(const CScriptID& hash, CScript& redeemScriptOut)
 
 static bool ExtractPubKey(const CScript& dest, CPubKey& pubKeyOut)
 {
+#ifndef OLC_PQ_DAEMON
     //TODO: Use Solver to extract this?
     CScript::const_iterator pc = dest.begin();
     opcodetype opcode;
@@ -79,6 +92,9 @@ static bool ExtractPubKey(const CScript& dest, CPubKey& pubKeyOut)
     if (!dest.GetOp(pc, opcode, vch) || opcode != OP_CHECKSIG || dest.GetOp(pc, opcode, vch))
         return false;
     return true;
+#else
+    return false;
+#endif
 }
 
 bool CBasicKeyStore::AddWatchOnly(const CScript& dest)

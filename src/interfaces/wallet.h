@@ -22,18 +22,21 @@ struct WalletBalances
     CAmount unconfirmed_watch_only_balance{0};
     CAmount immature_watch_only_balance{0};
     bool have_coldstaking{false};
+    CAmount locked_balance{0};
     CAmount delegate_balance{0};
     CAmount coldstaked_balance{0};
+    bool shielded_balance_known{false};
     CAmount shielded_balance{0};
     CAmount unconfirmed_shielded_balance{0};
 
     bool balanceChanged(const WalletBalances& prev) const
     {
-        return balance != prev.balance || unconfirmed_balance != prev.unconfirmed_balance ||
+        return locked_balance != prev.locked_balance || balance != prev.balance || unconfirmed_balance != prev.unconfirmed_balance ||
                immature_balance != prev.immature_balance || watch_only_balance != prev.watch_only_balance ||
                unconfirmed_watch_only_balance != prev.unconfirmed_watch_only_balance ||
                immature_watch_only_balance != prev.immature_watch_only_balance ||
                delegate_balance != prev.delegate_balance || coldstaked_balance != prev.coldstaked_balance ||
+               shielded_balance_known != prev.shielded_balance_known ||
                shielded_balance != prev.shielded_balance || unconfirmed_shielded_balance != prev.unconfirmed_shielded_balance;
     }
 };

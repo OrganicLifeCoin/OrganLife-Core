@@ -51,7 +51,7 @@ bool PrivateCredential(int fd, const struct stat& info, bool directory)
     // Accept exactly that ACL, not arbitrary group or named-user access.
     std::array<unsigned char, 45> acl{};
     const auto size = fgetxattr(fd, "system.posix_acl_access", acl.data(), acl.size());
-    if (size < 0) return errno == ENODATA && owner_only;
+    if (size < 0) return (errno == ENODATA || errno == EOPNOTSUPP || errno == ENOTSUP) && owner_only;
     if (info.st_uid != 0 || (info.st_mode & 0777) != (directory ? 0550 : 0440) || size != 44)
         return false;
     std::array<unsigned char, 44> expected{};
@@ -112,9 +112,12 @@ static_assert(crypto_aead_xchacha20poly1305_ietf_NPUBBYTES == 24 &&
               mldsa44::SEED_SIZE + crypto_aead_xchacha20poly1305_ietf_ABYTES == 48,
               "PQ encrypted record size mismatch");
 
+extern "C" void olc_ensure_sodium_init(void);
+
 bool StorageKey(const SecureBytes& master, SecureBytes& key, uint8_t version)
 {
-    if (master.size() != crypto_kdf_KEYBYTES || sodium_init() < 0) return false;
+    olc_ensure_sodium_init();
+    if (master.size() != crypto_kdf_KEYBYTES) return false;
     key.resize(crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
     return crypto_kdf_derive_from_key(key.data(), key.size(), 0,
                                     version == 3 ? RECOVERY_KDF_CONTEXT :
@@ -185,6 +188,19 @@ bool Decrypt(const SecureBytes& master_key, const Record& record, const std::str
     return true;
 }
 } // namespace
+
+bool RotateRecord(Record& record, const SecureBytes& old_key, const SecureBytes& new_key,
+                  const std::string& network, const uint256* genesis)
+{
+    const uint8_t version = genesis ? 3 : 1;
+    SecureBytes seed;
+    mldsa44::Key key;
+    Record replacement;
+    if (!Decrypt(old_key, record, network, genesis, key, version, &seed) ||
+        !Encrypt(seed, new_key, network, genesis, replacement, version)) return false;
+    record = std::move(replacement);
+    return true;
+}
 
 bool EncryptSeed(const SecureBytes& seed, const SecureBytes& master_key, const std::string& network, Record& record)
 {
