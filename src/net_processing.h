@@ -16,6 +16,8 @@ extern RecursiveMutex cs_main; // !TODO: change mutex to cs_orphans
 
 /** Default for -maxorphantx, maximum number of orphan transactions kept in memory */
 static const unsigned int DEFAULT_MAX_ORPHAN_TRANSACTIONS = 25;
+/** Maximum orphan transactions retained from a single peer */
+static const unsigned int DEFAULT_MAX_ORPHAN_TRANSACTIONS_PER_PEER = 5;
 /** Expiration time for orphan transactions in seconds */
 static const int64_t ORPHAN_TX_EXPIRE_TIME = 20 * 60;
 /** Minimum time between orphan transactions expire time checks in seconds */
@@ -96,8 +98,6 @@ bool GetForkGuardStatus(ForkGuardStatus& status);
 void Misbehaving(NodeId nodeid, int howmuch, const std::string& message="") EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 /** Apply peer handling for invalid block results. */
 void HandleInvalidBlockFromPeer(NodeId nodeid, const CValidationState& state, int nDoS, CConnman* connman) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-/** Staged warning for minor offenses (warns first, then bans after repeated issues) */
-void WarningStaging(NodeId nodeid, int howmuch, const std::string& message="") EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 bool IsBanned(NodeId nodeid);
 
 /** Update peer reliability score after receiving valid data */

@@ -1,5 +1,8 @@
 // Copyright (c) 2026 The OrganicLife Coin developers
 // Distributed under the MIT software license, see the accompanying file COPYING.
+#include <consensus/consensus.h>
+#include <pqservice.h>
+#include <pqtransaction.h>
 #include <pqanchors.h>
 #include <chain.h>
 #include <clientversion.h>
@@ -119,10 +122,26 @@ std::vector<pqquorum::Member> SelectCommittee(const pqmn::Index& index, uint32_t
         if (record.revoked || record.service == CService()) continue;
         if (!record.MatureAt(height, confirmations)) continue;
         members.push_back({entry.first, record.operatorKey});
-        if (members.size() > pqquorum::MAX_MEMBERS) return {}; // unsupported size: no committee
     }
+    return BoundCommittee(std::move(members), height, belowMinimum);
+}
+
+std::vector<pqquorum::Member> BoundCommittee(std::vector<pqquorum::Member> members, uint32_t height, bool* belowMinimum)
+{
+    if (belowMinimum) *belowMinimum = false;
     std::sort(members.begin(), members.end(),
               [](const pqquorum::Member& a, const pqquorum::Member& b) { return a.registration < b.registration; });
+    // Keep the historical decoder bound separate from the active signing
+    // set. Even a unanimous committee and 16 heartbeats must fit the block.
+    constexpr size_t activeLimit = 64;
+    static_assert(pqquorum::HEADER_SIZE + activeLimit * pqquorum::SIGNATURE_RECORD_SIZE +
+                  pqservice::MAX_HEARTBEATS * pqservice::HEARTBEAT_SIZE + 4096 <= MAX_TX_SIZE_AFTER_SAPLING);
+    static_assert((activeLimit + pqservice::MAX_HEARTBEATS + 1) * pq::SIGOP_COST < MAX_BLOCK_SIGOPS_CURRENT);
+    if (Params().PQHardeningActive(height)) {
+        if (members.size() > activeLimit) members.resize(activeLimit);
+    } else if (members.size() > pqquorum::MAX_MEMBERS) {
+        return {}; // historical rule during pre-upgrade replay
+    }
     if (members.size() < pqquorum::MIN_MEMBERS) {
         if (belowMinimum) *belowMinimum = true;
         return {};
@@ -215,7 +234,14 @@ bool ChainState::RecordAnchor(uint32_t height, const uint256& blockHash, std::ve
     }
     if (hasTip && height != tip + 1) return Fail(reason, "bad-pq-anchor-order");
     uint32_t previousTarget{0};
-    if (Read(AtHeight('s', carrierHeight), previousTarget)) return Fail(reason, "bad-pq-anchor-carrier");
+    if (Read(AtHeight('s', carrierHeight), previousTarget)) {
+        if (!params.PQHardeningActive(carrierHeight) || !hasTip || previousTarget != tip)
+            return Fail(reason, "bad-pq-anchor-carrier");
+        uint32_t first = previousTarget;
+        Read(AtHeight('b', carrierHeight), first);
+        if (height <= first || height - first >= pqquorum::MAX_BUNDLE) return Fail(reason, "bad-pq-anchor-bundle");
+        Write(AtHeight('b', carrierHeight), first);
+    }
     // The anchor governs the NEXT vote, so its committee comes from the
     // finalized height, not the old signers or a later certificate carrier.
     std::vector<pqquorum::Member> members;
@@ -246,7 +272,19 @@ bool ChainState::UndoBlock(uint32_t blockHeight, std::optional<uint32_t> anchorH
             !Read(AtHeight('f', *anchorHeight), anchor) || anchor.height != *anchorHeight ||
             !Read(AtHeight('s', blockHeight), target) || target != *anchorHeight)
             return Fail(reason, "bad-pq-anchor-undo-target");
-        Erase(AtHeight('f', *anchorHeight));
+        uint32_t first = target;
+        if (Read(AtHeight('b', blockHeight), first)) {
+            if (first >= target || target - first >= pqquorum::MAX_BUNDLE)
+                return Fail(reason, "bad-pq-anchor-bundle-undo");
+            Erase(AtHeight('b', blockHeight));
+        }
+        while (target > first) {
+            Erase(AtHeight('f', target));
+            --target;
+            if (anchor.prevHeight != target || !GetAnchor(target, anchor) || anchor.height != target)
+                return Fail(reason, "bad-pq-anchor-bundle-undo");
+        }
+        Erase(AtHeight('f', first));
         Erase(AtHeight('s', blockHeight));
         if (anchor.prevHeight == 0) Erase(Kind('F'));
         else Write(Kind('F'), anchor.prevHeight);
@@ -304,6 +342,56 @@ bool ChainState::SignersAtCarrier(uint32_t height, std::vector<uint256>& signers
     if (target >= height || !GetAnchor(target, anchor) || anchor.height != target)
         throw std::runtime_error("Corrupt PQ certificate carrier index");
     signers = anchor.signers;
+    uint32_t first = target;
+    if (Read(AtHeight('b', height), first)) {
+        if (first >= target || target - first >= pqquorum::MAX_BUNDLE)
+            throw std::runtime_error("Corrupt PQ certificate bundle index");
+        while (target > first) {
+            if (!GetAnchor(--target, anchor) || anchor.height != target)
+                throw std::runtime_error("Missing PQ certificate in bundle");
+            signers.insert(signers.end(), anchor.signers.begin(), anchor.signers.end());
+        }
+    }
+    return true;
+}
+
+// A crash can land after the coin/EvoDB commit but before publication to
+// pqanchors. Only finish the last validated carrier, never invent a checkpoint.
+bool ChainState::RecoverCarrier(Store& store, const CBlockIndex* tip, std::string& reason) const
+{
+    AssertLockHeld(cs_main);
+    Record mirror;
+    if (!TipAnchor(mirror) || mirror.height <= store.TipHeight()) return true;
+    const auto* carrier = tip;
+    uint32_t target{0};
+    while (carrier && uint32_t(carrier->nHeight) > mirror.height &&
+           !Read(AtHeight('s', carrier->nHeight), target)) carrier = carrier->pprev;
+    CBlock block;
+    std::vector<pqquorum::Certificate> bundle;
+    if (!carrier || target != mirror.height || !ReadBlockFromDisk(block, carrier) || block.vtx.empty() ||
+        !pq::DecodeFinalityBundle(*block.vtx.front(), bundle) || bundle.back().statement.height != target)
+        return Fail(reason, "pq-recovery-missing-carrier");
+    for (const auto& cert : bundle) {
+        const auto h = cert.statement.height;
+        if (h <= store.TipHeight()) continue;
+        Record record;
+        std::vector<pqquorum::Member> committee, next;
+        const auto* ancestor = carrier->GetAncestor(h);
+        if (!ancestor || !ancestor->pprev || !GetAnchor(h, record) || record.height != h ||
+            record.blockHash != ancestor->GetBlockHash() || !CommitteeAt(h-1, committee) ||
+            !CommitteeAt(h, next) || record.committee != pqquorum::Commitment(next) ||
+            (record.prevHeight && record.prevHeight != store.TipHeight()))
+            return Fail(reason, "pq-recovery-carrier-history");
+        pqquorum::Statement expected;
+        expected.purpose = pqquorum::Purpose::PRECOMMIT;
+        expected.genesis = params.GetConsensus().hashGenesisBlock;
+        expected.committee = pqquorum::Commitment(committee);
+        expected.anchor = ID(h-1, ancestor->pprev->GetBlockHash(), expected.committee);
+        expected.height = h;
+        expected.round = cert.statement.round;
+        expected.value = record.blockHash;
+        if (!pqquorum::Verify(cert, expected, committee, reason) || !store.Write(record, cert, reason)) return false;
+    }
     return true;
 }
 

@@ -66,6 +66,7 @@ std::vector<unsigned char> Message(const Transcript& transcript, const uint256& 
     CDataStream stream(SER_NETWORK, 0);
     stream << uint8_t{1} << transcript.genesis << registration << operatorKey <<
         transcript.initiatorChallenge << transcript.responderChallenge << uint8_t(transcript.signerIsInitiator);
+    if (!transcript.channel.IsNull()) stream << uint8_t{2} << transcript.channel;
     return {stream.begin(), stream.end()};
 }
 

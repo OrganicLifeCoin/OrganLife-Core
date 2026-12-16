@@ -299,6 +299,8 @@ extern const char* PQPROP;
 extern const char* PQVOTE;
 extern const char* PQCMT;
 extern const char* PQSERVICE;
+extern const char* PQKEM;
+extern const char* PQFRAME;
 /*
  * Messages for LLMQ-DKG inter-quorum communication
  */

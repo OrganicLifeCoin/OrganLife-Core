@@ -60,9 +60,13 @@ struct SnapshotEntry {
     SERIALIZE_METHODS(SnapshotEntry, obj) { READWRITE(obj.members, obj.commitment, obj.prevHeight, obj.belowMinimum); }
 };
 
+// Sort and cap the eligible registrations before computing the signing threshold.
+std::vector<pqquorum::Member> BoundCommittee(std::vector<pqquorum::Member> members,
+                                             uint32_t height, bool* belowMinimum = nullptr);
+
 // Deterministic committee selection from registry state at a height: mature,
 // non-revoked registrations with a non-empty service endpoint, ordered by
-// registration ID ascending, capped at MAX_MEMBERS. Fewer than MIN_MEMBERS
+// registration ID ascending, capped at 64 after hardening. Fewer than MIN_MEMBERS
 // means NO committee (finality stalls; the threshold is never lowered).
 std::vector<pqquorum::Member> SelectCommittee(const pqmn::Index& index, uint32_t height, bool* belowMinimum = nullptr);
 
@@ -96,6 +100,7 @@ public:
     // Service is credited at certificate publication, not its older target.
     bool SignersAtCarrier(uint32_t height, std::vector<uint256>& signers) const;
     bool TipAnchor(Record& out) const;
+    bool RecoverCarrier(Store& store, const CBlockIndex* tip, std::string& reason) const;
     // Latest committee snapshot at or below height; false = none (finality
     // inactive: no bootstrap or no qualifying committee yet).
     bool CommitteeAt(uint32_t height, std::vector<pqquorum::Member>& members) const;

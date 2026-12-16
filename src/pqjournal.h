@@ -57,6 +57,10 @@ public:
     static std::unique_ptr<Journal> Initialize(const fs::path& datadir, const uint256& genesis,
                                                const uint256& registration, const mldsa44::PublicKey& key,
                                                std::string& reason);
+    // In-memory read-only parser validation for fuzzing/diagnostics (never touches disk).
+    static bool ValidateReplay(const uint256& genesis, const uint256& registration,
+                               const mldsa44::PublicKey& key, const std::vector<unsigned char>& bytes,
+                               std::string& reason);
     ~Journal();
     Journal(const Journal&) = delete;
     Journal& operator=(const Journal&) = delete;

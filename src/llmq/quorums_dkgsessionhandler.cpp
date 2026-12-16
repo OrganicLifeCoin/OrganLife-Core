@@ -161,7 +161,7 @@ void CDKGSessionHandler::StopThread()
 
 bool CDKGSessionHandler::InitNewQuorum(const CBlockIndex* pindexQuorum)
 {
-    if (!deterministicMNManager->IsDIP3Enforced(pindexQuorum->nHeight) ||
+    if (!deterministicMNManager || !deterministicMNManager->IsDIP3Enforced(pindexQuorum->nHeight) ||
             !activeMasternodeManager) {
         return false;
     }

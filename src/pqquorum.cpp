@@ -214,6 +214,57 @@ std::vector<unsigned char> Encode(const Certificate& certificate)
     return {stream.begin(), stream.end()};
 }
 
+std::vector<unsigned char> EncodeBundle(const std::vector<Certificate>& certificates)
+{
+    if (certificates.empty() || certificates.size() > MAX_BUNDLE) return {};
+    if (certificates.size() == 1) return Encode(certificates.front());
+    CDataStream stream(SER_NETWORK, 0);
+    stream << uint8_t{2} << uint8_t(certificates.size());
+    size_t signatures = 0;
+    for (size_t i = 0; i < certificates.size(); ++i) {
+        const auto& cert = certificates[i];
+        signatures += cert.signatures.size();
+        if (signatures > MAX_BUNDLE_SIGNATURES ||
+            (i && cert.statement.height != certificates[i-1].statement.height + 1)) return {};
+        const auto encoded = Encode(cert);
+        if (encoded.empty()) return {};
+        stream << encoded;
+    }
+    return {stream.begin(), stream.end()};
+}
+
+bool DecodeBundle(Span<const unsigned char> bytes, std::vector<Certificate>& certificates)
+{
+    certificates.clear();
+    if (!bytes.data() || !bytes.size() || bytes.size() > MAX_CERTIFICATE_SIZE) return false;
+    std::vector<Certificate> result;
+    if (bytes[0] == VERSION) {
+        result.resize(1);
+        if (!Decode(bytes, result.front())) return false;
+    } else {
+        if (bytes[0] != 2 || bytes.size() < 2 || bytes[1] < 2 || bytes[1] > MAX_BUNDLE) return false;
+        try {
+            CDataStream stream(reinterpret_cast<const char*>(bytes.data()+2),
+                               reinterpret_cast<const char*>(bytes.data()+bytes.size()), SER_NETWORK, 0);
+            size_t signatures = 0;
+            for (size_t i = 0; i < bytes[1]; ++i) {
+                const auto n = ReadCompactSize(stream);
+                if (n > stream.size() || n > HEADER_SIZE + MAX_BUNDLE_SIGNATURES * SIGNATURE_RECORD_SIZE) return false;
+                Certificate cert;
+                if (!Decode({reinterpret_cast<const unsigned char*>(stream.data()), size_t(n)}, cert)) return false;
+                stream.ignore(n);
+                signatures += cert.signatures.size();
+                if (signatures > MAX_BUNDLE_SIGNATURES ||
+                    (i && cert.statement.height != result.back().statement.height + 1)) return false;
+                result.push_back(std::move(cert));
+            }
+            if (!stream.empty()) return false;
+        } catch (const std::exception&) { return false; }
+    }
+    certificates = std::move(result);
+    return true;
+}
+
 bool Decode(Span<const unsigned char> bytes, Certificate& certificate)
 {
     certificate = {};

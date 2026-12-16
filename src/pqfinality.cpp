@@ -1,12 +1,15 @@
 // Copyright (c) 2026 The OrganicLife Coin developers
 // Distributed under the MIT software license, see the accompanying file COPYING.
 #include <pqfinality.h>
+#include <pqservice.h>
+#include <evo/pqmasternode.h>
 #include <chain.h>
 #include <clientversion.h>
 #include <evo/evodb.h>
 #include <init.h>
 #include <logging.h>
 #include <netmessagemaker.h>
+#include <net_processing.h>
 #include <protocol.h>
 #include <streams.h>
 #include <util/system.h>
@@ -192,9 +195,10 @@ void Manager::OnProposal(CNode& peer, Span<const unsigned char> bytes)
     }
     {
         LOCK(cs);
-        if (inbox.size() >= MAX_INBOX) inbox.pop_front();
+        if (inbox.size() >= MAX_INBOX || std::count_if(inbox.begin(), inbox.end(),
+                [&](const InboxItem& queued) { return queued.peerId == peer.GetId(); }) >= 8) return;
         InboxItem item;
-        item.peer = &peer;
+        item.peerId = peer.GetId();
         item.member = proposal.member;
         item.round = proposal.round;
         item.step = pqquorum::Purpose::PREVOTE;
@@ -221,9 +225,10 @@ void Manager::OnVote(CNode& peer, Span<const unsigned char> bytes)
     }
     {
         LOCK(cs);
-        if (inbox.size() >= MAX_INBOX) inbox.pop_front();
+        if (inbox.size() >= MAX_INBOX || std::count_if(inbox.begin(), inbox.end(),
+                [&](const InboxItem& queued) { return queued.peerId == peer.GetId(); }) >= 8) return;
         InboxItem item;
-        item.peer = &peer;
+        item.peerId = peer.GetId();
         item.member = certificate.signatures[0].member;
         item.round = certificate.statement.round;
         item.step = certificate.statement.purpose;
@@ -237,7 +242,7 @@ void Manager::OnVote(CNode& peer, Span<const unsigned char> bytes)
 void Manager::OnCommitment(CNode& peer, Span<const unsigned char> bytes)
 {
     pqquorum::Certificate certificate;
-    if (!pqquorum::Decode(bytes, certificate)) {
+    if (!pqquorum::Decode(bytes, certificate) || certificate.signatures.size() < 2) {
         peer.fDisconnect = true;
         return;
     }
@@ -247,17 +252,32 @@ void Manager::OnCommitment(CNode& peer, Span<const unsigned char> bytes)
     }
     {
         LOCK(cs);
-        if (inbox.size() >= MAX_INBOX) inbox.pop_front();
+        if (inbox.size() >= MAX_INBOX || std::count_if(inbox.begin(), inbox.end(),
+                [&](const InboxItem& queued) { return queued.peerId == peer.GetId(); }) >= 8) return;
         InboxItem item;
-        item.peer = &peer;
+        item.peerId = peer.GetId();
         item.member = certificate.signatures.empty() ? 0 : certificate.signatures[0].member;
         item.round = certificate.statement.round;
         item.step = pqquorum::Purpose::PRECOMMIT;
+        item.isCommitment = true;
         item.value = certificate.statement.value;
         item.certificate = std::move(certificate);
         inbox.push_back(std::move(item));
     }
     wake.notify_all();
+}
+
+std::vector<unsigned char> Manager::PendingEvidence(uint256& offender)
+{
+    AssertLockHeld(cs_main);
+    if (!started || !evoDb) return {};
+    pqmn::Index registry(*evoDb, Params());
+    std::string reason;
+    for (auto it = conflicts.begin(); it != conflicts.end();) {
+        if (registry.CheckEvidence(it->second, chainActive.Tip(), offender, reason)) return it->second;
+        it = conflicts.erase(it);
+    }
+    return {};
 }
 
 bool Manager::PendingCertificate(pqquorum::Certificate& out)
@@ -279,7 +299,7 @@ void Manager::RelayToPeers(const std::string& command, const std::vector<unsigne
 {
     if (!g_connman) return;
     g_connman->ForEachNode([&](CNode* peer) {
-        if (!peer->fDisconnect) {
+        if (!peer->fDisconnect && peer->fSuccessfullyConnected) {
             CSerializedNetMsg message;
             message.command = command;
             message.data = bytes;
@@ -455,7 +475,29 @@ bool Manager::StoreVote(Height& height, const pqquorum::Certificate& vote, bool 
     const auto& signature = vote.signatures[0];
     const auto key = std::make_tuple(statement.round, statement.purpose, signature.member);
     const auto inserted = height.votes.emplace(key, std::make_pair(statement.value, signature.bytes));
-    if (!inserted.second) return false; // first-seen vote wins, including equivocation
+    if (!inserted.second) {
+        if (inserted.first->second.first != statement.value) {
+            if (signature.member < height.committee.size() && conflicts.size() < 64 &&
+                Params().PQHardeningActive(statement.height)) {
+                const auto& id = height.committee[signature.member].registration;
+                pqquorum::Certificate first = vote;
+                first.statement.value = inserted.first->second.first;
+                first.signatures.front().bytes = inserted.first->second.second;
+                auto pair = pqquorum::Encode(first);
+                auto second = pqquorum::Encode(vote);
+                pair.insert(pair.end(), second.begin(), second.end());
+                if (conflicts.emplace(id, std::move(pair)).second) {
+                    RelayToPeers(NetMsgType::PQVOTE, pqquorum::Encode(first));
+                    RelayToPeers(NetMsgType::PQVOTE, second);
+                }
+            }
+            LogPrintf("pqfinality: EQUIVOCATION detected at height=%u round=%u step=%u member=%u (first=%s conflicting=%s)\n",
+                      statement.height, statement.round, static_cast<unsigned>(statement.purpose),
+                      static_cast<unsigned>(signature.member),
+                      inserted.first->second.first.GetHex(), statement.value.GetHex());
+        }
+        return false; // first-seen vote wins, including equivocation
+    }
     if (persistProof && statement.purpose == pqquorum::Purpose::PREVOTE) {
         pqquorum::Certificate proof;
         BuildCertificate(height, statement.round, statement.purpose, statement.value, proof);
@@ -474,7 +516,28 @@ bool Manager::AcceptVote(Height& height, const pqquorum::Certificate& vote, int6
 
     const uint16_t member = vote.signatures[0].member;
     const auto previous = height.futureVotes.find(member);
-    if (previous != height.futureVotes.end() && previous->second.statement.round >= round) return false;
+    if (previous != height.futureVotes.end()) {
+        if (previous->second.statement.round == round &&
+            previous->second.statement.purpose == vote.statement.purpose &&
+            previous->second.statement.value != vote.statement.value) {
+            if (member < height.committee.size() && conflicts.size() < 64 &&
+                Params().PQHardeningActive(vote.statement.height)) {
+                const auto& id = height.committee[member].registration;
+                auto pair = pqquorum::Encode(previous->second);
+                auto second = pqquorum::Encode(vote);
+                pair.insert(pair.end(), second.begin(), second.end());
+                if (conflicts.emplace(id, std::move(pair)).second) {
+                    RelayToPeers(NetMsgType::PQVOTE, pqquorum::Encode(previous->second));
+                    RelayToPeers(NetMsgType::PQVOTE, second);
+                }
+            }
+            LogPrintf("pqfinality: EQUIVOCATION detected in future round height=%u round=%u step=%u member=%u\n",
+                      vote.statement.height, round, static_cast<unsigned>(vote.statement.purpose),
+                      static_cast<unsigned>(member));
+            return false;
+        }
+        if (previous->second.statement.round >= round) return false;
+    }
     height.futureVotes[member] = vote;
     const size_t threshold = pqquorum::Threshold(height.committee.size());
     if (!threshold || height.futureVotes.size() < threshold) return true;
@@ -561,10 +624,28 @@ bool Manager::RecordCommitment(Height& height, const pqquorum::Certificate& cert
     uint256 parentCommittee;
     uint32_t parentHeight = 0;
     uint256 parentHash;
-    if (state.TipAnchor(parent)) {
-        // One finalized block delay: a commitment is only connectable when the
-        // mirror parent is exactly one below; the committee handoff anchors in
-        // finalized state.
+    bool hasParent = state.TipAnchor(parent);
+    if (Params().PQHardeningActive(chainActive.Height() + 1)) {
+        // The durable history can lead the carrier by a bounded window. Each
+        // subsequent commitment still depends on the exact preceding anchor.
+        pqanchor::Record durable;
+        auto* store = GetPQAnchorStore();
+        if (store && store->Tip(durable) && (!hasParent || durable.height > parent.height)) {
+            uint32_t base = parent.height;
+            if (!hasParent) {
+                pqanchor::Bootstrap bootstrap;
+                if (!state.ResolveBootstrap(chainActive.Tip(), bootstrap, reason)) return false;
+                base = bootstrap.height;
+            }
+            if (uint64_t(height.height) > uint64_t(base) + 8) {
+                reason = "pq-finality-commit-mirror-lagging";
+                return false;
+            }
+            parent = durable;
+            hasParent = true;
+        }
+    }
+    if (hasParent) {
         if (parent.height + 1 != height.height) {
             reason = "pq-finality-commit-mirror-lagging";
             return false;
@@ -582,8 +663,27 @@ bool Manager::RecordCommitment(Height& height, const pqquorum::Certificate& cert
         parentHash = bootstrap.blockHash;
         parentCommittee = pqquorum::Commitment(bootstrap.members);
     }
-    // The committed value must be the local active-chain block and the
-    // statement must name exactly the mirror parent anchor.
+    // The committed value must be the active-chain block at height.height, OR
+    // a locally validated locked value that reached precommit quorum across a
+    // fork. For an inactive locked fork we verify and gossip PQCMT so peers on
+    // that branch can publish a carrier block, without writing the active
+    // chain's CommitteeAt(height) into the irreversible anchor store.
+    const uint256 committedValue = cert.statement.value;
+    const bool matchesLocal = committedValue == height.localBlock;
+    const bool matchesLocked = !matchesLocal && height.round && !height.round->lockedValue().IsNull() &&
+                               committedValue == height.round->lockedValue();
+    if (!matchesLocal && !matchesLocked) {
+        reason = "pq-finality-commit-value-mismatch";
+        return false;
+    }
+    if (matchesLocked) {
+        const auto* idx = LookupBlockIndex(committedValue);
+        if (!idx || idx->nHeight != int(height.height) || !idx->IsValid(BLOCK_VALID_SCRIPTS) ||
+            !(idx->nStatus & BLOCK_HAVE_DATA)) {
+            reason = "pq-finality-commit-locked-unvalidated";
+            return false;
+        }
+    }
     pqquorum::Statement expected;
     expected.purpose = pqquorum::Purpose::PRECOMMIT;
     expected.genesis = Params().GetConsensus().hashGenesisBlock;
@@ -591,34 +691,41 @@ bool Manager::RecordCommitment(Height& height, const pqquorum::Certificate& cert
     expected.committee = parentCommittee;
     expected.height = height.height;
     expected.round = cert.statement.round;
-    expected.value = height.localBlock;
+    expected.value = committedValue;
     if (!pqquorum::Verify(cert, expected, height.committee, reason)) return false;
+    if (matchesLocked) {
+        const auto bytes = pqquorum::Encode(cert);
+        if (!bytes.empty()) {
+            BroadcastNovel(NetMsgType::PQCMT, bytes, MessageKey(NetMsgType::PQCMT, bytes));
+        }
+        return true;
+    }
     std::vector<pqquorum::Member> nextCommittee;
     if (!state.CommitteeAt(height.height, nextCommittee)) {
         reason = "pq-finality-commit-next-committee-unavailable";
         return false;
     }
     const uint256 nextCommitment = pqquorum::Commitment(nextCommittee);
-    const uint256 anchorID = pqanchor::ID(height.height, height.localBlock, nextCommitment);
+    const uint256 anchorID = pqanchor::ID(height.height, committedValue, nextCommitment);
     // The referenced block must survive a crash before either signing history
     // or the irreversible store can rely on it. cs_main keeps ancestry stable.
     if (!FlushStateToDisk()) {
         reason = "pq-finality-chainstate-flush-failed";
         return false;
     }
-    if (journal && !journal->RecordFinalized(height.height, height.localBlock, anchorID, reason)) {
+    if (journal && !journal->RecordFinalized(height.height, committedValue, anchorID, reason)) {
         // Already finalized (duplicate/replay) is success for this height.
         uint32_t finalizedHeight{0};
         uint256 value, recordedAnchor;
         if (!(journal->GetFinalized(finalizedHeight, value, recordedAnchor) &&
-              finalizedHeight == height.height && value == height.localBlock && recordedAnchor == anchorID))
+              finalizedHeight == height.height && value == committedValue && recordedAnchor == anchorID))
             return false;
         reason.clear();
     }
     if (auto* store = GetPQAnchorStore()) {
         pqanchor::Record durable;
         durable.height = height.height;
-        durable.blockHash = height.localBlock;
+        durable.blockHash = committedValue;
         durable.committee = nextCommitment;
         std::vector<uint256> signers;
         for (const auto& signature : cert.signatures)
@@ -630,7 +737,7 @@ bool Manager::RecordCommitment(Height& height, const pqquorum::Certificate& cert
     const auto bytes = pqquorum::Encode(cert);
     if (!bytes.empty()) RelayToPeers(NetMsgType::PQCMT, bytes);
     height.committed = true;
-    height.commitValue = height.localBlock;
+    height.commitValue = committedValue;
     return true;
 }
 
@@ -687,7 +794,10 @@ void Manager::AcceptCommitment(Height& height, const pqquorum::Certificate& cert
     // through in-block certificates during ordinary sync. Conflicting values
     // are rejected and logged; the existing anchor is never overwritten.
     if (cert.statement.height != height.height || height.committed) return;
-    if (cert.statement.value != height.localBlock) {
+    const bool matchesLocal = cert.statement.value == height.localBlock;
+    const bool matchesLocked = !matchesLocal && height.round && !height.round->lockedValue().IsNull() &&
+                               cert.statement.value == height.round->lockedValue();
+    if (!matchesLocal && !matchesLocked) {
         LogPrintf("pqfinality: conflicting gossiped commitment at height %u\n", cert.statement.height);
         return;
     }
@@ -786,7 +896,15 @@ void Manager::Drive(Height& height, int64_t now, std::string& reason)
 
     // Prevote quorum -> precommit. Only locally validated values precommit.
     if (height.round->hasPrevoted() && !height.round->hasPrecommitted()) {
-        for (const uint256 value : {height.localBlock, uint256()}) {
+        std::vector<uint256> candidates{height.localBlock};
+        const auto locked = height.round->lockedValue();
+        if (!locked.IsNull() && locked != height.localBlock) {
+            const auto* index = LookupBlockIndex(locked);
+            if (index && index->nHeight == int(height.height) && index->IsValid(BLOCK_VALID_SCRIPTS) &&
+                (index->nStatus & BLOCK_HAVE_DATA)) candidates.push_back(locked);
+        }
+        candidates.emplace_back();
+        for (const auto& value : candidates) {
             pqquorum::Certificate cert;
             if (!BuildCertificate(height, round, pqquorum::Purpose::PREVOTE, value, cert)) continue;
             if (!JournalAndBroadcastVote(height, pqquorum::Purpose::PRECOMMIT, value, &cert, reason)) {
@@ -796,18 +914,29 @@ void Manager::Drive(Height& height, int64_t now, std::string& reason)
         }
     }
 
-    // Precommit quorum -> commit (only for the locally validated block).
+    // Precommit quorum -> commit (for local active block or locally validated locked value).
     if (height.round->hasPrecommitted() && !height.committed) {
-        pqquorum::Certificate cert;
-        if (BuildCertificate(height, round, pqquorum::Purpose::PRECOMMIT, height.localBlock, cert)) {
+        std::vector<uint256> commitCandidates{height.localBlock};
+        const auto locked = height.round->lockedValue();
+        if (!locked.IsNull() && locked != height.localBlock) {
+            const auto* index = LookupBlockIndex(locked);
+            if (index && index->nHeight == int(height.height) && index->IsValid(BLOCK_VALID_SCRIPTS) &&
+                (index->nStatus & BLOCK_HAVE_DATA)) commitCandidates.push_back(locked);
+        }
+        for (const auto& target : commitCandidates) {
+            pqquorum::Certificate cert;
+            if (!BuildCertificate(height, round, pqquorum::Purpose::PRECOMMIT, target, cert)) continue;
             uint256 finalized;
-            if (height.round->Commit(cert, height.localBlock, finalized, reason) &&
+            if (height.round->Commit(cert, target, finalized, reason) &&
                 RecordCommitment(height, cert, reason)) {
-                LogPrintf("pqfinality: finalized height %u value %s (round %u)\n",
-                          height.height, height.localBlock.ToString(), round);
+                if (height.committed) {
+                    LogPrintf("pqfinality: finalized height %u value %s (round %u)\n",
+                              height.height, target.ToString(), round);
+                }
             } else {
                 LogPrint(BCLog::PQ, "pqfinality: commit deferred: %s\n", reason);
             }
+            break;
         }
     }
 
@@ -850,17 +979,35 @@ void Manager::DrainInbox(Height& height, int64_t now)
         // any collected proof before that transition discards its votes.
         if (!item.proposal && item.certificate.statement.round > CurrentRound(height))
             persistPrevotes();
+        const auto penalizeInvalidCrypto = [&](const std::string& err) {
+            if (item.peerId < 0 || err.empty()) return;
+            // Only penalize unambiguous cryptographic/structural invalidity,
+            // never stale/lagging height, anchor, or committee context mismatches
+            // (including PQPROP rotation/sig mismatches across a height boundary
+            // because Proposal wire messages omit height).
+            if (err == "bad-pq-quorum-signature" ||
+                err == "bad-pq-quorum-member" ||
+                err == "bad-pq-quorum-signers" ||
+                err == "bad-pq-vote-single-signature" ||
+                err == "bad-pq-proposal-polc-round" ||
+                err == "bad-pq-proposal-statement") {
+                Misbehaving(item.peerId, 20, strprintf("invalid PQ finality message: %s", err));
+            }
+        };
+        reason.clear();
         if (item.proposal) {
-            AcceptProposal(height, *item.proposal, reason);
-        } else if (item.certificate.signatures.size() > 1 &&
-                   item.step == pqquorum::Purpose::PRECOMMIT) {
+            if (!AcceptProposal(height, *item.proposal, reason)) penalizeInvalidCrypto(reason);
+        } else if (item.isCommitment) {
             AcceptCommitment(height, item.certificate, now, reason);
+            penalizeInvalidCrypto(reason);
         } else if (AcceptVote(height, item.certificate, now, reason, false)) {
             const auto& statement = item.certificate.statement;
             if (statement.purpose == pqquorum::Purpose::PREVOTE)
                 changedPrevotes.emplace(statement.round, statement.value);
             const auto bytes = pqquorum::Encode(item.certificate);
             BroadcastNovel(NetMsgType::PQVOTE, bytes, MessageKey(NetMsgType::PQVOTE, bytes));
+        } else {
+            penalizeInvalidCrypto(reason);
         }
     }
     // Persist the complete proof once per touched statement, not once per

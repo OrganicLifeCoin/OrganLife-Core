@@ -3,6 +3,7 @@
 #ifndef ORGANICLIFE_PQSERVICE_H
 #define ORGANICLIFE_PQSERVICE_H
 
+#include <map>
 #include <pqquorum.h>
 
 class CBlockIndex;
@@ -24,9 +25,12 @@ struct Heartbeat {
         READWRITE(obj.registration, obj.sequence, obj.height, obj.blockHash, obj.signature);
     }
 };
+constexpr size_t VOTE_SIZE = pqquorum::HEADER_SIZE + pqquorum::SIGNATURE_RECORD_SIZE;
+constexpr size_t EVIDENCE_SIZE = 2 * VOTE_SIZE;
 struct Carrier {
     std::vector<unsigned char> certificate;
     std::vector<Heartbeat> heartbeats;
+    std::vector<unsigned char> evidence{};
 };
 std::vector<unsigned char> Encode(const Carrier& carrier);
 bool Decode(Span<const unsigned char> bytes, Carrier& carrier);
@@ -34,6 +38,9 @@ Span<const unsigned char> Context();
 std::vector<unsigned char> Message(const Heartbeat& heartbeat, const uint256& genesis,
                                    const mldsa44::PublicKey& key);
 bool Active(const CChainParams& params, int height);
+// Only votes in the same authenticated context can prove equivocation.
+bool VerifyConflict(Span<const unsigned char> evidence, const pqquorum::Statement& context,
+                    const std::vector<pqquorum::Member>& committee, pqquorum::Member& offender, std::string& reason);
 bool Recent(const pqmn::Record& record, uint32_t height, const CChainParams& params);
 bool Eligible(const pqmn::Record& record, uint32_t height, const CChainParams& params, bool anyHeartbeat);
 // Positive signed activity, not proof of complete service. The caller holds
@@ -44,7 +51,7 @@ bool Verify(const Heartbeat& heartbeat, const pqmn::Index& index,
             const CBlockIndex* parent, const CChainParams& params, std::string& reason);
 // Bounded walletless relay/mining pool. All calls require cs_main.
 bool Receive(Span<const unsigned char> bytes);
-void Send(CNode& peer, int64_t& nextRelay, uint256& cursor);
+void Send(CNode& peer, int64_t& nextRelay, uint256& cursor, std::map<uint256, uint32_t>& announced);
 std::vector<Heartbeat> Pending(const CBlockIndex* parent);
 }
 #endif

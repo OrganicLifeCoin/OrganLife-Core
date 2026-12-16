@@ -18,6 +18,7 @@
 #include "limitedmap.h"
 #include "netaddress.h"
 #include "protocol.h"
+#include "pqtransport.h"
 #include "random.h"
 #include "streams.h"
 #include "sync.h"
@@ -102,7 +103,7 @@ static const ServiceFlags REQUIRED_SERVICES = NODE_NETWORK;
 
 static const bool DEFAULT_FORCEDNSSEED = false;
 static const size_t DEFAULT_MAXRECEIVEBUFFER = 5 * 1000;
-static const size_t DEFAULT_MAXSENDBUFFER    = 1 * 1000;
+static const size_t DEFAULT_MAXSENDBUFFER    = 5 * 1000;
 
 // NOTE: When adjusting this, update rpcnet:setban's help ("24h")
 static const unsigned int DEFAULT_MISBEHAVING_BANTIME = 60 * 60 * 24;  // Default 24-hour ban
@@ -561,7 +562,7 @@ private:
     std::atomic<int64_t> m_netStallLastRecoveryUs{0};
     std::atomic<int64_t> m_netStallNetworkReenableUs{0};
 
-    std::unique_ptr<TierTwoConnMan> m_tiertwo_conn_man;
+    std::shared_ptr<TierTwoConnMan> m_tiertwo_conn_man;
 };
 extern std::unique_ptr<CConnman> g_connman;
 void Discover();
@@ -640,6 +641,7 @@ class CNodeStats
 public:
     NodeId nodeid;
     ServiceFlags nServices;
+    bool pqEncrypted{false};
     int64_t nLastSend;
     int64_t nLastRecv;
     int64_t nTimeConnected;
@@ -731,6 +733,7 @@ public:
     uint64_t nSendBytes;
     std::deque<std::vector<unsigned char>> vSendMsg;
     RecursiveMutex cs_vSend;
+    PQTransport transport;
     RecursiveMutex cs_hSocket;
     RecursiveMutex cs_vRecv;
 

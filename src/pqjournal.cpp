@@ -19,7 +19,7 @@
 // vote for the same height/round/step. The file is hash-chained: mid-chain
 // corruption, a wrong identity/genesis/key header or an unreadable file fails
 // closed. Only a trailing partial record (crash mid-append) is truncated back
-// to the last valid record. On finalize the file is compacted atomically to
+// to the last valid record. Periodically the file is compacted atomically to
 // header + newest finalized record + live votes/locks above the finalized
 // height, which keeps the journal bounded without ever discarding a decision a
 // used key could still contradict. Deleting the pqjournal directory DESTROYS
@@ -366,9 +366,13 @@ bool Journal::Replay(const std::vector<unsigned char>& bytes, std::string& reaso
     finalizedValue = value;
     finalizedAnchor = anchor;
     hasFinalized = has;
+    if (has) {
+        votes.erase(votes.begin(), votes.upper_bound({finalized, UINT32_MAX, pqquorum::Purpose::PRECOMMIT}));
+        locks.erase(locks.begin(), locks.upper_bound(finalized));
+    }
     proofs.erase(proofs.begin(), proofs.upper_bound(finalized));
     chainHash = previous;
-    if (offset != bytes.size()) {
+    if (offset != bytes.size() && file != nullptr) {
         // Crash mid-append: truncate to the last complete record and fsync.
         if (!io::Truncate(io::Descriptor(file), offset) || !io::Sync(io::Descriptor(file))) {
             reason = "pq-journal-truncate-failed";
@@ -378,6 +382,29 @@ bool Journal::Replay(const std::vector<unsigned char>& bytes, std::string& reaso
     }
     reason.clear();
     return true;
+}
+
+bool Journal::ValidateReplay(const uint256& genesisIn, const uint256& registrationIn,
+                             const mldsa44::PublicKey& keyIn, const std::vector<unsigned char>& bytes,
+                             std::string& reason)
+{
+    if (bytes.size() < HEADER_SIZE || bytes.size() > MAX_FILE_SIZE) {
+        reason = "pq-journal-header-size";
+        return false;
+    }
+    const auto prefix = HeaderPrefix(genesisIn, registrationIn, keyIn);
+    if (!std::equal(prefix.begin(), prefix.end(), bytes.begin())) {
+        reason = "pq-journal-header-mismatch";
+        return false;
+    }
+    const uint256 storedDigest(std::vector<unsigned char>(bytes.begin() + prefix.size(),
+                                                          bytes.begin() + HEADER_SIZE));
+    if (storedDigest != HeaderHash(prefix)) {
+        reason = "pq-journal-header-corrupt";
+        return false;
+    }
+    Journal dummy({}, genesisIn, registrationIn, keyIn, -1);
+    return dummy.Replay(bytes, reason);
 }
 
 bool Journal::HasSpace(size_t bytes, std::string& reason)
@@ -662,6 +689,7 @@ bool Journal::RecordFinalized(uint32_t height, const uint256& value, const uint2
     CDataStream stream(SER_NETWORK, 0);
     stream << height << value << anchorID;
     if (!Append(RECORD_FINALIZED, {stream.begin(), stream.end()}, reason)) return false;
+    const bool first = !hasFinalized;
     finalizedHeight = height;
     finalizedValue = value;
     finalizedAnchor = anchorID;
@@ -671,7 +699,10 @@ bool Journal::RecordFinalized(uint32_t height, const uint256& value, const uint2
     locks.erase(locks.begin(), locks.upper_bound(height));
     proofs.erase(proofs.begin(), proofs.upper_bound(height));
     reason.clear();
-    if (!Compact()) {
+    // Append already synced the safety record. Amortize replacement and
+    // directory sync, bounding replay even on voting-heavy networks.
+    const auto size = io::Size(io::Descriptor(file));
+    if ((first || height % 100 == 0 || size < 0 || size >= (1 << 20)) && !Compact()) {
         reason = "pq-journal-compaction-failed";
         return false;
     }

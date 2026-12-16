@@ -45,6 +45,7 @@ constexpr size_t PROOF_SIZE = 1 + 32 + mldsa44::SIGNATURE_SIZE;
 struct Transcript {
     uint256 genesis, initiatorChallenge, responderChallenge;
     bool signerIsInitiator{false};
+    uint256 channel{};
 };
 struct Proof {
     uint256 registration;

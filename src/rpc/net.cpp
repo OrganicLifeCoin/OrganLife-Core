@@ -322,6 +322,7 @@ UniValue getpeerinfo(const JSONRPCRequest& request)
         if (stats.m_mapped_as != 0) {
             obj.pushKV("mapped_as", uint64_t(stats.m_mapped_as));
         }
+        obj.pushKV("pq_encrypted", stats.pqEncrypted);
         obj.pushKV("services", strprintf("%016x", stats.nServices));
         obj.pushKV("lastsend", stats.nLastSend);
         obj.pushKV("lastrecv", stats.nLastRecv);

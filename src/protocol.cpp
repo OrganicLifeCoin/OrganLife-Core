@@ -56,6 +56,8 @@ const char* PQPROP = "pqprop";
 const char* PQVOTE = "pqvote";
 const char* PQCMT = "pqcmt";
 const char* PQSERVICE = "pqservice";
+const char* PQKEM = "pqkem";
+const char* PQFRAME = "pqframe";
 const char* QCONTRIB = "qcontrib";
 const char* QCOMPLAINT = "qcomplaint";
 const char* QJUSTIFICATION = "qjustify";
@@ -103,6 +105,8 @@ const static std::string allNetMessageTypes[] = {
     NetMsgType::PQVOTE,
     NetMsgType::PQCMT,
     NetMsgType::PQSERVICE,
+    NetMsgType::PQKEM,
+    NetMsgType::PQFRAME,
     "filtered block",  // Should never occur
     "ix",              // deprecated
     "txlvote",         // deprecated

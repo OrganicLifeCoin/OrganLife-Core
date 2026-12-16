@@ -16,6 +16,9 @@
 #include "init.h"
 #include "pqfinality.h"
 #include "pqservice.h"
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+#include <pqshielded.h>
+#endif
 #include "llmq/quorums_blockprocessor.h"
 #include "llmq/quorums_chainlocks.h"
 #include "llmq/quorums_dkgsessionmgr.h"
@@ -398,8 +401,15 @@ struct CNodeState {
 
     // PQ state is connection-owned under cs_main, never legacy tier-two authority.
     uint256 pqChallenge, pqTip;
+    std::chrono::steady_clock::time_point pqProofWindow{};
+    unsigned pqProofChecks{0};
     int64_t pqServiceNextRelay{0};
     uint256 pqServiceCursor;
+    std::map<uint256, uint32_t> serviceAnnouncements;
+    std::chrono::steady_clock::time_point serviceWindow{};
+    size_t serviceWork{0};
+    std::chrono::steady_clock::time_point finalityWindow{};
+    size_t finalityWork{0};
     bool pqHelloReceived{false}, pqProofReceived{false}, pqClosed{false};
     std::chrono::steady_clock::time_point pqDeadline{};
     std::unique_ptr<pqmnauth::Session> pqSession;
@@ -439,16 +449,18 @@ static bool PQAuthActive()
     return pq::MasternodesActive(Params(), chainActive.Height()) && evoDb;
 }
 
-// Shared sign/verify ceiling, with no queue. Exhaustion leaves ordinary peers
-// usable but unauthenticated. Reconnect to retry; no consensus privilege here.
-static bool TakePQAuthWork()
+// Hello/proof flags permit one sign and one verification per connection.
+// Bound reconnect churn per network group and reserve work for outbound peers.
+static bool TakePQAuthWork(const CNode& peer)
 {
     AssertLockHeld(cs_main);
     static auto window = std::chrono::steady_clock::now();
-    static unsigned int used = 0;
+    static std::map<std::vector<unsigned char>, unsigned> inbound;
+    static unsigned used = 0;
     const auto now = std::chrono::steady_clock::now();
-    if (now - window >= 1s) { window = now; used = 0; }
-    if (used == 16) return false;
+    if (now - window >= 1s) { window = now; used = 0; inbound.clear(); }
+    if (used >= 128 || (peer.fInbound && used >= 96)) return false;
+    if (peer.fInbound && inbound[peer.addr.GetGroup({})]++ >= 16) return false;
     ++used;
     return true;
 }
@@ -502,13 +514,13 @@ static bool ProcessPQAuth(CNode* peer, const std::string& command, CDataStream& 
         if (tip != state.pqTip) { state.pqClosed = true; return true; } // Sync first, reconnect for identity.
         pqmnauth::Transcript transcript{Params().GetConsensus().hashGenesisBlock,
             peer->fInbound ? challenge : state.pqChallenge,
-            peer->fInbound ? state.pqChallenge : challenge, peer->fInbound};
+            peer->fInbound ? state.pqChallenge : challenge, peer->fInbound, peer->transport.Binding()};
         state.pqSession = std::make_unique<pqmnauth::Session>(transcript);
         transcript.signerIsInitiator = !transcript.signerIsInitiator;
         const auto* local = GetPQOperator();
         std::vector<unsigned char> proof;
         std::string reason;
-        if (local && TakePQAuthWork() && local->SignProof(transcript, proof, reason)) {
+        if (local && TakePQAuthWork(*peer) && local->SignProof(transcript, proof, reason)) {
             CSerializedNetMsg message; message.command = NetMsgType::PQAUTH; message.data = std::move(proof);
             connman.PushMessage(peer, std::move(message));
         }
@@ -516,7 +528,7 @@ static bool ProcessPQAuth(CNode* peer, const std::string& command, CDataStream& 
     }
     if (!state.pqSession || state.pqProofReceived || bytes.size() != pqmnauth::PROOF_SIZE) return reject();
     state.pqProofReceived = true;
-    if (!TakePQAuthWork()) { state.pqSession.reset(); state.pqClosed = true; return true; }
+    if (!TakePQAuthWork(*peer)) { state.pqSession.reset(); state.pqClosed = true; return true; }
     try {
         pqmn::Index index(*evoDb, Params());
         std::string reason;
@@ -530,14 +542,20 @@ static bool ProcessPQAuth(CNode* peer, const std::string& command, CDataStream& 
 static bool ProcessPQFinality(CNode* peer, const std::string& command, CDataStream& bytes)
 {
     LOCK(cs_main);
-    // Finality traffic is only accepted from a running runtime; a peer sending
-    // it without finality configured is disconnected.
     auto& state = *State(peer->GetId());
     auto& manager = pqfinality::Manager::Get();
-    if (!manager.Started()) {
-        peer->fDisconnect = true;
-        return false;
+    if (!manager.Started()) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - state.finalityWindow >= 1s) {
+        state.finalityWindow = now;
+        state.finalityWork = 0;
     }
+    // Reserve room for bursts of normal votes. Charge full certificates
+    // proportionally to their maximum number of embedded signatures.
+    const size_t cost = command == NetMsgType::PQCMT
+        ? 1 + bytes.size() / pqquorum::SIGNATURE_RECORD_SIZE : 1;
+    if (state.finalityWork + cost > 512) return true;
+    state.finalityWork += cost;
     const Span<const unsigned char> payload(reinterpret_cast<const unsigned char*>(bytes.data()),
                                             bytes.size());
     if (command == NetMsgType::PQPROP) manager.OnProposal(*peer, payload);
@@ -922,8 +940,19 @@ void PeerLogicValidation::InitializeNode(CNode *pnode) {
         LOCK(cs_main);
         mapNodeState.emplace_hint(mapNodeState.end(), std::piecewise_construct, std::forward_as_tuple(nodeid), std::forward_as_tuple(addr, std::move(addrName)));
     }
-    if(!pnode->fInbound)
+    pnode->transport.required = gArgs.GetBoolArg("-pqtransport", false);
+    if (pnode->fInbound) return;
+    if (pnode->transport.required) {
+        CSerializedNetMsg request;
+        request.command = "pqkem";
+        if (!pnode->transport.Start(request.data)) {
+            pnode->fDisconnect = true;
+            return;
+        }
+        connman->PushMessage(pnode, std::move(request));
+    } else {
         PushNodeVersion(pnode, connman, GetTime());
+    }
 }
 
 void PeerLogicValidation::FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
@@ -995,9 +1024,28 @@ bool GetForkGuardStatus(ForkGuardStatus& status)
 
 bool AddOrphanTx(const CTransactionRef& tx, NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(g_cs_orphans)
 {
-    const uint256& hash = tx->GetHash();
+    // PQ v2 transactions share a txid across different witnesses. Key the
+    // orphan pool by wtxid (equal to txid for non-witness txes) so an invalid
+    // witness variant cannot suppress a valid variant with the same txid.
+    const uint256 hash = tx->GetWitnessHash();
     if (mapOrphanTransactions.count(hash))
         return false;
+
+    // Bound witness-variant fan-out and per-peer pool share. A single peer may
+    // contribute one witness variant per txid, at most two variants of any txid
+    // are retained overall, and one peer cannot fill the whole orphan pool.
+    const uint256 txid = tx->GetHash();
+    size_t forTxid = 0;
+    size_t forPeer = 0;
+    for (const auto& entry : mapOrphanTransactions) {
+        const COrphanTx& orphan = entry.second;
+        if (orphan.fromPeer == peer) {
+            ++forPeer;
+            if (orphan.tx->GetHash() == txid) return false;
+        }
+        if (orphan.tx->GetHash() == txid && ++forTxid >= 2) return false;
+    }
+    if (forPeer >= DEFAULT_MAX_ORPHAN_TRANSACTIONS_PER_PEER) return false;
 
     // Ignore big transactions, to avoid a
     // send-big-orphans memory exhaustion attack. If a peer has a legitimate
@@ -1008,6 +1056,11 @@ bool AddOrphanTx(const CTransactionRef& tx, NodeId peer) EXCLUSIVE_LOCKS_REQUIRE
     // at most 10 megabytes of orphans and somewhat more byprev index (in the worst case):
     unsigned int sz = tx->GetTotalSize();
     unsigned int nMaxSize = tx->IsShieldedTx() ? MAX_TX_SIZE_AFTER_SAPLING : MAX_STANDARD_TX_SIZE;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    // Shielded deposits require confirmed funding. An unconfirmed parent
+    // can never make a queued proof eligible through orphan processing.
+    if (pqshielded::IsExperiment(*tx)) return false;
+#endif
     if (sz >= nMaxSize) {
         LogPrint(BCLog::MEMPOOL, "ignoring large orphan tx (size: %u, hash: %s)\n", sz, hash.ToString());
         return false;
@@ -1023,6 +1076,15 @@ bool AddOrphanTx(const CTransactionRef& tx, NodeId peer) EXCLUSIVE_LOCKS_REQUIRE
     LogPrint(BCLog::MEMPOOL, "stored orphan tx %s (mapsz %u outsz %u)\n", hash.ToString(),
         mapOrphanTransactions.size(), mapOrphanTransactionsByPrev.size());
     return true;
+}
+
+bool HasOrphanTxForPeer(const uint256& txid, NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(g_cs_orphans)
+{
+    for (const auto& entry : mapOrphanTransactions) {
+        if (entry.second.fromPeer == peer && entry.second.tx->GetHash() == txid)
+            return true;
+    }
+    return false;
 }
 
 int static EraseOrphanTx(uint256 hash) EXCLUSIVE_LOCKS_REQUIRED(g_cs_orphans)
@@ -1062,7 +1124,7 @@ void EraseOrphansFor(NodeId peer)
     while (iter != mapOrphanTransactions.end()) {
         std::map<uint256, COrphanTx>::iterator maybeErase = iter++; // increment to avoid iterator becoming invalid
         if (maybeErase->second.fromPeer == peer) {
-            nErased += EraseOrphanTx(maybeErase->second.tx->GetHash());
+            nErased += EraseOrphanTx(maybeErase->first);
         }
     }
     if (nErased > 0) LogPrint(BCLog::MEMPOOL, "Erased %d orphan tx from peer %d\n", nErased, peer);
@@ -1084,7 +1146,7 @@ unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans)
         while (iter != mapOrphanTransactions.end()) {
             auto maybeErase = iter++;
             if (maybeErase->second.nTimeExpire <= nNow) {
-                nErased += EraseOrphanTx(maybeErase->second.tx->GetHash());
+                nErased += EraseOrphanTx(maybeErase->first);
             } else {
                 nMinExpTime = std::min(maybeErase->second.nTimeExpire, nMinExpTime);
             }
@@ -1176,30 +1238,6 @@ void HandleInvalidBlockFromPeer(NodeId nodeid, const CValidationState& state, in
 }
 
 // Requires cs_main.
-void WarningStaging(NodeId nodeid, int howmuch, const std::string& message) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
-{
-    if (howmuch == 0)
-        return;
-
-    CNodeState* state = State(nodeid);
-    if (state == nullptr)
-        return;
-
-    // For minor offenses, warn first (10 points), then ban if it repeats (20 points)
-    int warningThreshold = gArgs.GetArg("-banscore", GetDynamicBanScoreThreshold()) * 0.3; // 30% threshold for warnings
-    
-    if (state->nMisbehavior < warningThreshold) {
-        // First offense - just a warning
-        state->nMisbehavior += std::min(howmuch, 10);
-        std::string message_prefixed = message.empty() ? "" : (": " + message);
-        LogPrint(BCLog::NET, "%s: WARNING %s peer=%d (%d)%s\n", __func__, state->name, nodeid, state->nMisbehavior, message_prefixed);
-    } else {
-        // Repeated offense - full penalty
-        Misbehaving(nodeid, howmuch, message);
-    }
-}
-
-// Requires cs_main.
 void UpdatePeerReliability(NodeId nodeid, bool validData) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     CNodeState* state = State(nodeid);
@@ -1245,10 +1283,10 @@ static void CheckBlockSpam(NodeId nodeId, const uint256& hashBlock)
         return;
     }
 
+    LOCK(cs_main);
     CNodeState* nodestate = nullptr;
     int blockReceivedHeight = 0;
     {
-        LOCK(cs_main);
         nodestate = State(nodeId);
         if (!nodestate) { return; }
 
@@ -1265,7 +1303,6 @@ static void CheckBlockSpam(NodeId nodeId, const uint256& hashBlock)
     int nDoS = 0;
     if (state.IsInvalid(nDoS)) {
         if (nDoS > 0) {
-            LOCK(cs_main);
             Misbehaving(nodeId, nDoS);
         }
         nodeStatus = false;
@@ -1289,6 +1326,38 @@ PeerLogicValidation::PeerLogicValidation(CConnman* connmanIn) :
     recentRejects.reset(new CRollingBloomFilter(120000, 0.000001));
 }
 
+namespace {
+void UpdateRecentRejectsTipLocked() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    if (!recentRejects || !chainActive.Tip()) return;
+    if (chainActive.Tip()->GetBlockHash() != hashRecentRejectsChainTip) {
+        // If the chain tip has changed previously rejected transactions
+        // might be now valid, e.g. due to a nLockTime'd tx becoming valid,
+        // or a double-spend. Reset the rejects filter and give those
+        // txs a second chance.
+        hashRecentRejectsChainTip = chainActive.Tip()->GetBlockHash();
+        recentRejects->reset();
+    }
+}
+} // namespace
+
+bool IsRecentlyRejectedTransaction(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    if (!recentRejects) return false;
+    UpdateRecentRejectsTipLocked();
+    return tx.HasPQWitness() ? recentRejects->contains(tx.GetWitnessHash())
+                             : recentRejects->contains(tx.GetHash());
+}
+
+void AddRecentlyRejectedTransaction(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    if (!recentRejects) return;
+    UpdateRecentRejectsTipLocked();
+    recentRejects->insert(tx.HasPQWitness() ? tx.GetWitnessHash() : tx.GetHash());
+}
+
 void PeerLogicValidation::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)
 {
     LOCK(g_cs_orphans);
@@ -1303,9 +1372,7 @@ void PeerLogicValidation::BlockConnected(const std::shared_ptr<const CBlock>& pb
             auto itByPrev = mapOrphanTransactionsByPrev.find(tx.vin[j].prevout);
             if (itByPrev == mapOrphanTransactionsByPrev.end()) continue;
             for (auto mi = itByPrev->second.begin(); mi != itByPrev->second.end(); ++mi) {
-                const CTransaction& orphanTx = *(*mi)->second.tx;
-                const uint256& orphanHash = orphanTx.GetHash();
-                vOrphanErase.emplace_back(orphanHash);
+                vOrphanErase.emplace_back((*mi)->first);
             }
         }
     }
@@ -1378,22 +1445,18 @@ void PeerLogicValidation::BlockChecked(const CBlock& block, const CValidationSta
 // Messages
 //
 
-bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+bool AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     switch (inv.type) {
     case MSG_TX: {
         assert(recentRejects);
-        if (chainActive.Tip()->GetBlockHash() != hashRecentRejectsChainTip) {
-            // If the chain tip has changed previously rejected transactions
-            // might be now valid, e.g. due to a nLockTime'd tx becoming valid,
-            // or a double-spend. Reset the rejects filter and give those
-            // txs a second chance.
-            hashRecentRejectsChainTip = chainActive.Tip()->GetBlockHash();
-            recentRejects->reset();
-        }
+        UpdateRecentRejectsTipLocked();
 
         {
             LOCK(g_cs_orphans);
+            // Witness-keyed v2 orphans must not censor a different witness for
+            // the same txid. Non-witness entries are keyed by txid, retaining
+            // the O(1) lookup that stops same-peer request loops.
             if (mapOrphanTransactions.count(inv.hash)) return true;
         }
 
@@ -1408,49 +1471,8 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
             if (index->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK)) return true;
         }
         return mapRejectedBlocks.count(inv.hash);
-    case MSG_TXLOCK_REQUEST:
-        // deprecated
-        return true;
-    case MSG_TXLOCK_VOTE:
-        // deprecated
-        return true;
-    case MSG_SPORK:
-        return mapSporks.count(inv.hash);
-    case MSG_BUDGET_VOTE:
-        if (g_budgetman.HaveSeenProposalVote(inv.hash)) {
-            g_tiertwo_sync_state.AddedBudgetItem(inv.hash);
-            return true;
-        }
-        return false;
-    case MSG_BUDGET_PROPOSAL:
-        if (g_budgetman.HaveProposal(inv.hash)) {
-            g_tiertwo_sync_state.AddedBudgetItem(inv.hash);
-            return true;
-        }
-        return false;
-    case MSG_BUDGET_FINALIZED_VOTE:
-        if (g_budgetman.HaveSeenFinalizedBudgetVote(inv.hash)) {
-            g_tiertwo_sync_state.AddedBudgetItem(inv.hash);
-            return true;
-        }
-        return false;
-    case MSG_BUDGET_FINALIZED:
-        if (g_budgetman.HaveFinalizedBudget(inv.hash)) {
-            g_tiertwo_sync_state.AddedBudgetItem(inv.hash);
-            return true;
-        }
-        return false;
-    case MSG_QUORUM_FINAL_COMMITMENT:
-        return llmq::quorumBlockProcessor->HasMinableCommitment(inv.hash);
-    case MSG_QUORUM_CONTRIB:
-    case MSG_QUORUM_COMPLAINT:
-    case MSG_QUORUM_JUSTIFICATION:
-    case MSG_QUORUM_PREMATURE_COMMITMENT:
-        return llmq::quorumDKGSessionManager->AlreadyHave(inv);
-    case MSG_QUORUM_RECOVERED_SIG:
-        return llmq::quorumSigningManager->AlreadyHave(inv);
-    case MSG_CLSIG:
-        return llmq::chainLocksHandler->AlreadyHave(inv);
+    default:
+        break;
     }
 
     // Don't know what it is, just say we already got one
@@ -1497,118 +1519,6 @@ static void RelayAddress(const CAddress& addr, bool fReachable, CConnman* connma
     connman->ForEachNodeThen(std::move(sortfunc), std::move(pushfunc));
 }
 
-bool static PushTierTwoGetDataRequest(const CInv& inv,
-                                      CNode* pfrom,
-                                      CConnman* connman,
-                                      CNetMsgMaker& msgMaker)
-{
-    if (inv.type == MSG_SPORK) {
-        if (mapSporks.count(inv.hash)) {
-            CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
-            ss.reserve(1000);
-            ss << mapSporks[inv.hash];
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::SPORK, ss));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_QUORUM_FINAL_COMMITMENT) {
-        // Only respond if v6.0.0 is enforced and SPORK 22 is not active
-        if (!deterministicMNManager->IsDIP3Enforced()) return false;
-        if (sporkManager.IsSporkActive(SPORK_22_LLMQ_DKG_MAINTENANCE)) return false;
-        llmq::CFinalCommitment o;
-        if (llmq::quorumBlockProcessor->GetMinableCommitmentByHash(inv.hash, o)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::QFCOMMITMENT, o));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_QUORUM_CONTRIB) {
-        // Only respond if v6.0.0 is enforced.
-        if (!deterministicMNManager->IsDIP3Enforced()) return false;
-        llmq::CDKGContribution o;
-        if (llmq::quorumDKGSessionManager->GetContribution(inv.hash, o)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::QCONTRIB, o));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_QUORUM_COMPLAINT) {
-        // Only respond if v6.0.0 is enforced.
-        if (!deterministicMNManager->IsDIP3Enforced()) return false;
-        llmq::CDKGComplaint o;
-        if (llmq::quorumDKGSessionManager->GetComplaint(inv.hash, o)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::QCOMPLAINT, o));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_QUORUM_JUSTIFICATION) {
-        // Only respond if v6.0.0 is enforced.
-        if (!deterministicMNManager->IsDIP3Enforced()) return false;
-        llmq::CDKGJustification o;
-        if (llmq::quorumDKGSessionManager->GetJustification(inv.hash, o)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::QJUSTIFICATION, o));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_QUORUM_PREMATURE_COMMITMENT) {
-        // Only respond if v6.0.0 is enforced.
-        if (!deterministicMNManager->IsDIP3Enforced()) return false;
-        llmq::CDKGPrematureCommitment o;
-        if (llmq::quorumDKGSessionManager->GetPrematureCommitment(inv.hash, o)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::QPCOMMITMENT, o));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_BUDGET_VOTE) {
-        if (g_budgetman.HaveSeenProposalVote(inv.hash)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::BUDGETVOTE, g_budgetman.GetProposalVoteSerialized(inv.hash)));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_BUDGET_PROPOSAL) {
-        if (g_budgetman.HaveProposal(inv.hash)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::BUDGETPROPOSAL, g_budgetman.GetProposalSerialized(inv.hash)));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_BUDGET_FINALIZED_VOTE) {
-        if (g_budgetman.HaveSeenFinalizedBudgetVote(inv.hash)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::FINALBUDGETVOTE, g_budgetman.GetFinalizedBudgetVoteSerialized(inv.hash)));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_BUDGET_FINALIZED) {
-        if (g_budgetman.HaveFinalizedBudget(inv.hash)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::FINALBUDGET, g_budgetman.GetFinalizedBudgetSerialized(inv.hash)));
-            return true;
-        }
-    }
-
-    if (inv.type == MSG_QUORUM_RECOVERED_SIG) {
-        if (!deterministicMNManager->IsDIP3Enforced()) return false;
-        llmq::CRecoveredSig o;
-        if (llmq::quorumSigningManager->GetRecoveredSigForGetData(inv.hash, o)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::QSIGREC, o));
-            return true;
-        }
-    }
-    if (inv.type == MSG_CLSIG) {
-        llmq::CChainLockSig o;
-        if (llmq::chainLocksHandler->GetChainLockByHash(inv.hash, o)) {
-            connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::CLSIG, o));
-        }
-    }
-    // nothing was pushed.
-    return false;
-}
-
 void static ProcessGetBlockData(CNode* pfrom, const CInv& inv, CConnman* connman, const std::atomic<bool>& interruptMsgProc)
 {
     LOCK(cs_main);
@@ -1624,7 +1534,7 @@ void static ProcessGetBlockData(CNode* pfrom, const CInv& inv, CConnman* connman
             // chain if they are valid, and no more than a max reorg depth than the best header
             // chain we know about.
             send = pindex->IsValid(BLOCK_VALID_SCRIPTS) && pindexBestHeader &&
-                   (chainActive.Height() - pindex->nHeight < gArgs.GetArg("-maxreorg", DEFAULT_MAX_REORG_DEPTH));
+                   (chainActive.Height() - pindex->nHeight < GetMaxReorgDepth(Params()));
             if (!send) {
                 LogPrint(BCLog::NET, "ProcessGetData(): ignoring request from peer=%i for old block that isn't in the main chain\n", pfrom->GetId());
             }
@@ -1680,23 +1590,6 @@ void static ProcessGetBlockData(CNode* pfrom, const CInv& inv, CConnman* connman
     }
 }
 
-// Only return true if the inv type can be answered, not supported types return false.
-bool static IsTierTwoInventoryTypeKnown(int type)
-{
-    return type == MSG_SPORK ||
-           type == MSG_BUDGET_VOTE ||
-           type == MSG_BUDGET_PROPOSAL ||
-           type == MSG_BUDGET_FINALIZED ||
-           type == MSG_BUDGET_FINALIZED_VOTE ||
-           type == MSG_QUORUM_FINAL_COMMITMENT ||
-           type == MSG_QUORUM_CONTRIB ||
-           type == MSG_QUORUM_COMPLAINT ||
-           type == MSG_QUORUM_JUSTIFICATION ||
-           type == MSG_QUORUM_PREMATURE_COMMITMENT ||
-           type == MSG_QUORUM_RECOVERED_SIG ||
-           type == MSG_CLSIG;
-}
-
 void static ProcessGetData(CNode* pfrom, CConnman* connman, const std::atomic<bool>& interruptMsgProc)
 {
     AssertLockNotHeld(cs_main);
@@ -1707,7 +1600,7 @@ void static ProcessGetData(CNode* pfrom, CConnman* connman, const std::atomic<bo
     {
         LOCK(cs_main);
 
-        while (it != pfrom->vRecvGetData.end() && (it->type == MSG_TX || IsTierTwoInventoryTypeKnown(it->type))) {
+        while (it != pfrom->vRecvGetData.end() && it->type == MSG_TX) {
             if (interruptMsgProc)
                 return;
             // Don't bother if send buffer is too full to respond anyway
@@ -1728,11 +1621,6 @@ void static ProcessGetData(CNode* pfrom, CConnman* connman, const std::atomic<bo
                     connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::TX, ss));
                     pushed = true;
                 }
-            }
-
-            if (!pushed) {
-                // Now check if it's a tier two data request and push it.
-                pushed = PushTierTwoGetDataRequest(inv, pfrom, connman, msgMaker);
             }
 
             if (!pushed) {
@@ -1773,21 +1661,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         LogPrintf("dropmessagestest DROPPING RECV MESSAGE\n");
         return true;
     }
-
-        if (strCommand == NetMsgType::PQSERVICE) {
-            LOCK(cs_main);
-            if (!pfrom->fSuccessfullyConnected ||
-                !pqservice::Receive({reinterpret_cast<const unsigned char*>(vRecv.data()), vRecv.size()})) {
-                pfrom->fDisconnect = true;
-                return false;
-            }
-            return true;
-        }
-        if (strCommand == NetMsgType::PQHELLO || strCommand == NetMsgType::PQAUTH)
-            return ProcessPQAuth(pfrom, strCommand, vRecv, *connman);
-        if (strCommand == NetMsgType::PQPROP || strCommand == NetMsgType::PQVOTE ||
-            strCommand == NetMsgType::PQCMT)
-            return ProcessPQFinality(pfrom, strCommand, vRecv);
 
     if (strCommand == NetMsgType::VERSION) {
         // Each connection can only send one version message
@@ -1839,23 +1712,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (!vRecv.empty()) {
             vRecv >> fRelay;
         }
-        // Check if this is a quorum connection
-        if (!vRecv.empty()) {
-            WITH_LOCK(pfrom->cs_mnauth, vRecv >> pfrom->receivedMNAuthChallenge;);
-            bool fOtherMasternode = !pfrom->receivedMNAuthChallenge.IsNull();
-            if (pfrom->fInbound) {
-                pfrom->m_masternode_connection = fOtherMasternode;
-                if (fOtherMasternode) {
-                    LogPrint(BCLog::NET, "peer=%d is an inbound masternode connection, not relaying anything to it\n", pfrom->GetId());
-                    if (!fMasterNode) { // global MN flag
-                        LogPrint(BCLog::NET, "but we're not a masternode, disconnecting\n");
-                        pfrom->fDisconnect = true;
-                        return true;
-                    }
-                }
-            }
-        }
-
         // Disconnect if we connected to ourself
         if (pfrom->fInbound && !connman->CheckIncomingNonce(nNonce)) {
             LogPrintf("connected to self at %s, disconnecting\n", pfrom->addr.ToString());
@@ -1983,11 +1839,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             State(pfrom->GetId())->fCurrentlyConnected = true;
         }
 
-        if (pfrom->nVersion >= MNAUTH_NODE_VER_VERSION && !pfrom->m_masternode_probe_connection) {
-            // Only relayed if this is a mn connection
-            CMNAuth::PushMNAUTH(pfrom, *connman);
-        }
-
         pfrom->fSuccessfullyConnected = true;
         LogPrintf("New outbound peer connected: version: %d, blocks=%d, peer=%d%s\n",
                   pfrom->nVersion.load(), pfrom->nStartingHeight, pfrom->GetId(),
@@ -2008,39 +1859,28 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         return false;
     }
 
-    else if (strCommand == NetMsgType::QSENDRECSIGS) {
-        bool b;
-        vRecv >> b;
-        if (pfrom->m_wants_recsigs == b) return true;
-        // Only accept recsigs messages every 20 min to prevent spam.
-        int64_t nNow = GetAdjustedTime();
-        if (pfrom->m_last_wants_recsigs_recv > 0 &&
-            nNow - pfrom->m_last_wants_recsigs_recv < 20 * 60) {
-            LOCK(cs_main);
-            WarningStaging(pfrom->GetId(), 20, "sendrecssigs msg is only accepted every 20 minutes");
+    pfrom->fFirstMessageReceived = true;
+    if (strCommand == NetMsgType::PQSERVICE) {
+        LOCK(cs_main);
+        auto& state = *State(pfrom->GetId());
+        const auto now = std::chrono::steady_clock::now();
+        if (now - state.serviceWindow >= 1s) {
+            state.serviceWindow = now;
+            state.serviceWork = 0;
+        }
+        if (state.serviceWork >= pqservice::MAX_HEARTBEATS) return true;
+        ++state.serviceWork;
+        if (!pqservice::Receive({reinterpret_cast<const unsigned char*>(vRecv.data()), vRecv.size()})) {
+            Misbehaving(pfrom->GetId(), 20, "invalid PQ service proof");
             return false;
         }
-        pfrom->m_wants_recsigs = b;
-        pfrom->m_last_wants_recsigs_recv = nNow;
-        // Check if this is a iqr connection, and update the value
-        // if we haven't updated the connection during:
-        // (1) the relay quorum set function call, and (2) the verack receive.
-        connman->UpdateQuorumRelayMemberIfNeeded(pfrom);
         return true;
     }
-
-    if (strCommand != NetMsgType::GETSPORKS &&
-        strCommand != NetMsgType::SPORK &&
-        !pfrom->fFirstMessageReceived.exchange(true)) {
-        // First message after VERSION/VERACK (without counting the GETSPORKS/SPORK messages)
-        pfrom->fFirstMessageReceived = true;
-        pfrom->fFirstMessageIsMNAUTH = strCommand == NetMsgType::MNAUTH;
-        if (pfrom->m_masternode_probe_connection && !pfrom->fFirstMessageIsMNAUTH) {
-            LogPrint(BCLog::NET, "masternode probe connection first received message is not a MNAUTH, disconnecting peer=%d\n", pfrom->GetId());
-            pfrom->fDisconnect = true;
-            return false;
-        }
-    }
+    if (strCommand == NetMsgType::PQHELLO || strCommand == NetMsgType::PQAUTH)
+        return ProcessPQAuth(pfrom, strCommand, vRecv, *connman);
+    if (strCommand == NetMsgType::PQPROP || strCommand == NetMsgType::PQVOTE ||
+        strCommand == NetMsgType::PQCMT)
+        return ProcessPQFinality(pfrom, strCommand, vRecv);
 
     if (strCommand == NetMsgType::ADDR || strCommand == NetMsgType::ADDRV2) {
         int stream_version = vRecv.GetVersion();
@@ -2056,7 +1896,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         if (vAddr.size() > MAX_ADDR_TO_SEND) {
             LOCK(cs_main);
-            WarningStaging(pfrom->GetId(), 20, strprintf("%s message size = %u", strCommand, vAddr.size()));
+            Misbehaving(pfrom->GetId(), 20, strprintf("%s message size = %u", strCommand, vAddr.size()));
             return false;
         }
 
@@ -2109,9 +1949,13 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (fReachable)
                 vAddrOk.push_back(addr);
         }
-        CNodeState* state = State(pfrom->GetId());
-        state->amt_addr_processed += num_proc;
-        state->amt_addr_rate_limited += num_rate_limit;
+        {
+            LOCK(cs_main);
+            if (CNodeState* state = State(pfrom->GetId())) {
+                state->amt_addr_processed += num_proc;
+                state->amt_addr_rate_limited += num_rate_limit;
+            }
+        }
         LogPrint(BCLog::NET, "Received addr: %u addresses (%u processed, %u rate-limited) from peer=%d\n",
                  vAddr.size(), num_proc, num_rate_limit, pfrom->GetId());
         connman->AddNewAddresses(vAddrOk, pfrom->addr, 2 * 60 * 60);
@@ -2126,7 +1970,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         vRecv >> vInv;
         if (vInv.size() > MAX_INV_SZ) {
             LOCK(cs_main);
-            WarningStaging(pfrom->GetId(), 20, strprintf("message inv size() = %u", vInv.size()));
+            Misbehaving(pfrom->GetId(), 20, strprintf("message inv size() = %u", vInv.size()));
             return false;
         }
 
@@ -2140,12 +1984,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (interruptMsgProc)
                 return true;
 
-            // Reject deprecated messages
-            if (inv.type == MSG_TXLOCK_REQUEST || inv.type == MSG_TXLOCK_VOTE) {
-                Misbehaving(pfrom->GetId(), 100, strprintf("message inv deprecated %d", (int)inv.type));
-                return false;
-            }
-
+            if (inv.type != MSG_TX && inv.type != MSG_BLOCK) continue;
             pfrom->AddInventoryKnown(inv);
 
             bool fAlreadyHave = AlreadyHave(inv);
@@ -2158,42 +1997,15 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     vToFetch.push_back(inv);
                     LogPrint(BCLog::NET, "getblocks (%d) %s to peer=%d\n", pindexBestHeader->nHeight, inv.hash.ToString(), pfrom->GetId());
                 }
-            } else {
-                // Allowed inv request types while we are in IBD
-                static std::set<int> allowWhileInIBDObjs = {
-                        MSG_SPORK
-                };
-
-                // Can be safely removed post v6.0.0 enforcement
-                // Disallowed inv request
-                static std::set<int> disallowedRequestsUntilV6 = {
-                        MSG_QUORUM_FINAL_COMMITMENT
-                };
-                if (disallowedRequestsUntilV6.count(inv.type) &&
-                    !deterministicMNManager->IsDIP3Enforced()) {
-                    continue; // Move to next inv
+            } else if (!fAlreadyHave && !IsInitialBlockDownload()) {
+                bool fHasOrphanFromPeer;
+                {
+                    LOCK(g_cs_orphans);
+                    fHasOrphanFromPeer = HasOrphanTxForPeer(inv.hash, pfrom->GetId());
                 }
-
-                // If we don't have it, check if we should ask for it now or
-                // wait until we are sync
-                if (!fAlreadyHave) {
-                    bool allowWhileInIBD = allowWhileInIBDObjs.count(inv.type);
-                    if (allowWhileInIBD || !IsInitialBlockDownload()) {
-                        int64_t doubleRequestDelay = 2 * 60 * 1000000;
-                        // some messages need to be re-requested faster when the first announcing peer did not answer to GETDATA
-                        switch (inv.type) {
-                        case MSG_QUORUM_RECOVERED_SIG:
-                            doubleRequestDelay = 5 * 1000000;
-                            break;
-                        case MSG_CLSIG:
-                            doubleRequestDelay = 5 * 1000000;
-                            break;
-                        }
-                        pfrom->AskFor(inv, doubleRequestDelay);
-                    }
-                }
+                if (!fHasOrphanFromPeer)
+                    pfrom->AskFor(inv, 2 * 60 * 1000000);
             }
-
         }
 
         if (!vToFetch.empty())
@@ -2206,10 +2018,14 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         vRecv >> vInv;
         if (vInv.size() > MAX_INV_SZ) {
             LOCK(cs_main);
-            WarningStaging(pfrom->GetId(), 20, strprintf("message getdata size() = %u", vInv.size()));
+            Misbehaving(pfrom->GetId(), 20, strprintf("message getdata size() = %u", vInv.size()));
             return false;
         }
 
+        // Unsupported types must never block the head of the GETDATA queue.
+        vInv.erase(std::remove_if(vInv.begin(), vInv.end(), [](const CInv& inv) {
+            return inv.type != MSG_TX && inv.type != MSG_BLOCK && inv.type != MSG_FILTERED_BLOCK;
+        }), vInv.end());
         if (vInv.size() != 1)
             LogPrint(BCLog::NET, "received getdata (%u invsz) peer=%d\n", vInv.size(), pfrom->GetId());
 
@@ -2221,7 +2037,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     }
 
 
-    else if (strCommand == NetMsgType::GETBLOCKS || strCommand == NetMsgType::GETHEADERS) {
+    else if (strCommand == NetMsgType::GETBLOCKS || (strCommand == NetMsgType::GETHEADERS && !Params().HeadersFirstSyncingActive())) {
 
         // Don't relay blocks inv to masternode-only connections
         if (!pfrom->CanRelay()) {
@@ -2266,7 +2082,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     }
 
 
-    else if (strCommand == NetMsgType::HEADERS && Params().HeadersFirstSyncingActive()) {
+    else if (strCommand == NetMsgType::GETHEADERS && Params().HeadersFirstSyncingActive()) {
         CBlockLocator locator;
         uint256 hashStop;
         vRecv >> locator >> hashStop;
@@ -2285,7 +2101,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         CBlockIndex* pindex = nullptr;
         if (locator.IsNull()) {
             // If locator is null, return the hashStop block
-            CBlockIndex* pindex = LookupBlockIndex(hashStop);
+            pindex = LookupBlockIndex(hashStop);
             if (!pindex)
                 return true;
         } else {
@@ -2317,17 +2133,58 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         CInv inv(MSG_TX, tx.GetHash());
         pfrom->AddInventoryKnown(inv);
 
-        LOCK2(cs_main, g_cs_orphans);
-
-        bool ignoreFees = false;
-        bool fMissingInputs = false;
-        CValidationState state;
-
         {
             LOCK2(cs_mapAlreadyAskedFor, pfrom->cs_inventory);
             pfrom->setAskFor.erase(inv.hash);
             mapAlreadyAskedFor.erase(inv);
         }
+
+        if (tx.HasPQWitness()) {
+            LOCK(cs_main);
+            if (IsRecentlyRejectedTransaction(tx)) return true;
+        }
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        // Check a bounded snapshot before doing expensive verification. The
+        // normal admission path below repeats every contextual check against
+        // the current tip and only reuses exact successful proof cache entries.
+        if (pqshielded::IsExperiment(tx)) {
+            std::vector<CTxOut> prevouts;
+            std::string reason;
+            {
+                LOCK(cs_main);
+                auto* peer = State(pfrom->GetId());
+                const auto now = std::chrono::steady_clock::now();
+                if (!peer || !pqshielded::Active(Params(), chainActive.Height()+1, ParentMedianTime(chainActive.Tip())))
+                    return false;
+                if (now - peer->pqProofWindow >= 1s) {
+                    peer->pqProofWindow = now;
+                    peer->pqProofChecks = 0;
+                }
+                if (peer->pqProofChecks >= 8) return false;
+                ++peer->pqProofChecks;
+                if (mempool.exists(tx.GetHash()) ||
+                    !mempool.CheckPQShielded(tx, *pcoinsTip, chainActive.Height()+1, reason) ||
+                    !pqshielded::FundingCoins(*pcoinsTip, tx, Params(), chainActive.Height()+1, prevouts, reason))
+                    return true;
+            }
+            CAmount balance{};
+            if (!pqshielded::VerifyExperiment(tx, prevouts, Params(), balance, reason)) {
+                if (reason == "bad-shielded-experiment-proof" ||
+                    reason == "bad-shielded-experiment-signature" ||
+                    reason == "bad-shielded-experiment-effects") {
+                    LOCK(cs_main);
+                    Misbehaving(pfrom->GetId(), 100, strprintf("invalid PQ shielded tx: %s", reason));
+                }
+                return false;
+            }
+        }
+#endif
+        LOCK2(cs_main, g_cs_orphans);
+
+        bool ignoreFees = false;
+        bool fMissingInputs = false;
+        CValidationState state;
 
         if (AcceptToMemoryPool(mempool, state, ptx, true, &fMissingInputs, false, ignoreFees)) {
             mempool.check(pcoinsTip.get());
@@ -2351,6 +2208,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     mi != itByPrev->second.end();
                     ++mi) {
                     const CTransactionRef& orphanTx = (*mi)->second.tx;
+                    const uint256 orphanKey = (*mi)->first;
                     const uint256& orphanHash = orphanTx->GetHash();
                     NodeId fromPeer = (*mi)->second.fromPeer;
                     bool fMissingInputs2 = false;
@@ -2360,15 +2218,17 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     CValidationState stateDummy;
 
 
-                    if (setMisbehaving.count(fromPeer))
+                    if (setMisbehaving.count(fromPeer)) {
+                        vEraseQueue.push_back(orphanKey);
                         continue;
+                    }
                     if (AcceptToMemoryPool(mempool, stateDummy, orphanTx, true, &fMissingInputs2)) {
                         LogPrint(BCLog::MEMPOOL, "   accepted orphan tx %s\n", orphanHash.ToString());
                         RelayTransaction(*orphanTx, connman);
                         for (unsigned int i = 0; i < orphanTx->vout.size(); i++) {
                             vWorkQueue.emplace_back(orphanHash, i);
                         }
-                        vEraseQueue.push_back(orphanHash);
+                        vEraseQueue.push_back(orphanKey);
                     } else if (!fMissingInputs2) {
                         int nDos = 0;
                         if(stateDummy.IsInvalid(nDos) && nDos > 0) {
@@ -2380,18 +2240,21 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                         // Has inputs but not accepted to mempool
                         // Probably non-standard or insufficient fee
                         LogPrint(BCLog::MEMPOOL, "   removed orphan tx %s\n", orphanHash.ToString());
-                        vEraseQueue.push_back(orphanHash);
-                        assert(recentRejects);
-                        recentRejects->insert(orphanHash);
+                        vEraseQueue.push_back(orphanKey);
+                        if (!mempool.exists(orphanHash))
+                            AddRecentlyRejectedTransaction(*orphanTx);
                     }
                     mempool.check(pcoinsTip.get());
                 }
             }
 
+            for (const NodeId peer : setMisbehaving)
+                EraseOrphansFor(peer);
             for (uint256& hash : vEraseQueue) EraseOrphanTx(hash);
 
         } else if (fMissingInputs) {
             bool fRejectedParents = false; // It may be the case that the orphans parents have all been rejected
+            UpdateRecentRejectsTipLocked();
 
             // Deduplicate parent txids, so that we don't have to loop over
             // the same parent txid more than once down below.
@@ -2404,24 +2267,26 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             std::sort(unique_parents.begin(), unique_parents.end());
             unique_parents.erase(std::unique(unique_parents.begin(), unique_parents.end()), unique_parents.end());
             for (const uint256& parent_txid : unique_parents) {
-                if (recentRejects->contains(parent_txid)) {
+                if (recentRejects && recentRejects->contains(parent_txid)) {
                     fRejectedParents = true;
                     break;
                 }
             }
             if (!fRejectedParents) {
-                for (const uint256& parent_txid : unique_parents) {
-                    CInv _inv(MSG_TX, parent_txid);
-                    pfrom->AddInventoryKnown(_inv);
-                    if (!AlreadyHave(_inv)) pfrom->AskFor(_inv);
-                }
-                AddOrphanTx(ptx, pfrom->GetId());
+                if (AddOrphanTx(ptx, pfrom->GetId())) {
+                    for (const uint256& parent_txid : unique_parents) {
+                        CInv _inv(MSG_TX, parent_txid);
+                        pfrom->AddInventoryKnown(_inv);
+                        if (!AlreadyHave(_inv) && !HasOrphanTxForPeer(parent_txid, pfrom->GetId()))
+                            pfrom->AskFor(_inv);
+                    }
 
-                // DoS prevention: do not allow mapOrphanTransactions to grow unbounded
-                unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, gArgs.GetArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
-                unsigned int nEvicted = LimitOrphanTxSize(nMaxOrphanTx);
-                if (nEvicted > 0)
-                    LogPrint(BCLog::MEMPOOL, "mapOrphan overflow, removed %u tx\n", nEvicted);
+                    // DoS prevention: do not allow mapOrphanTransactions to grow unbounded
+                    unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, gArgs.GetArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
+                    unsigned int nEvicted = LimitOrphanTxSize(nMaxOrphanTx);
+                    if (nEvicted > 0)
+                        LogPrint(BCLog::MEMPOOL, "mapOrphan overflow, removed %u tx\n", nEvicted);
+                }
             } else {
                 LogPrint(BCLog::MEMPOOL, "not keeping orphan with rejected parents %s\n",tx.GetHash().ToString());
             }
@@ -2430,8 +2295,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             // already in the mempool; if the tx isn't in the mempool that
             // means it was rejected and we shouldn't ask for it again.
             if (!mempool.exists(tx.GetHash())) {
-                assert(recentRejects);
-                recentRejects->insert(tx.GetHash());
+                // Cache by wtxid for PQ v2 txs so an identical invalid witness is
+                // not re-verified, while a different valid witness can still pass.
+                AddRecentlyRejectedTransaction(tx);
             }
             if (pfrom->fWhitelisted) {
                 // Always relay transactions received from whitelisted peers, even
@@ -2465,7 +2331,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         unsigned int nCount = ReadCompactSize(vRecv);
         if (nCount > MAX_HEADERS_RESULTS) {
             LOCK(cs_main);
-            WarningStaging(pfrom->GetId(), 20, strprintf("headers message size = %u", nCount));
+            Misbehaving(pfrom->GetId(), 20, strprintf("headers message size = %u", nCount));
             return false;
         }
         headers.resize(nCount);
@@ -2537,6 +2403,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         // sometimes we will be sent their most recent block and its not the one we want, in that case tell where we are
         if (!haveParent) {
             CBlockLocator locator = WITH_LOCK(cs_main, return chainActive.GetLocator(););
+            if (pfrom->vBlockRequested.size() >= MAX_HEADERS_RESULTS)
+                pfrom->vBlockRequested.erase(pfrom->vBlockRequested.begin());
             if (find(pfrom->vBlockRequested.begin(), pfrom->vBlockRequested.end(), hashBlock) != pfrom->vBlockRequested.end()) {
                 // we already asked for this block, so lets work backwards and ask for the previous block
                 connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::GETBLOCKS, locator, pblock->hashPrevBlock));
@@ -2811,6 +2679,10 @@ bool PeerLogicValidation::ProcessMessages(CNode* pfrom, std::atomic<bool>& inter
     // Scan for message start
     if (memcmp(msg.hdr.pchMessageStart, Params().MessageStart(), CMessageHeader::MESSAGE_START_SIZE) != 0) {
         LogPrint(BCLog::NET, "PROCESSMESSAGE: INVALID MESSAGESTART %s peer=%d\n", SanitizeString(msg.hdr.GetCommand()), pfrom->GetId());
+        if (pfrom->transport.required) {
+            LOCK(pfrom->cs_vSend);
+            pfrom->transport.Reset();
+        }
         pfrom->fDisconnect = true;
         return false;
     }
@@ -2819,6 +2691,16 @@ bool PeerLogicValidation::ProcessMessages(CNode* pfrom, std::atomic<bool>& inter
     CMessageHeader& hdr = msg.hdr;
     if (!hdr.IsValid(Params().MessageStart())) {
         LogPrint(BCLog::NET, "PROCESSMESSAGE: ERRORS IN HEADER '%s' peer=%d\n", SanitizeString(hdr.GetCommand()), pfrom->GetId());
+        if (pfrom->transport.required) {
+            {
+                LOCK(pfrom->cs_vSend);
+                pfrom->transport.Reset();
+            }
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 50, "invalid PQ transport header");
+            pfrom->fDisconnect = true;
+            return false;
+        }
         return fMoreWork;
     }
     std::string strCommand = hdr.GetCommand();
@@ -2835,7 +2717,58 @@ bool PeerLogicValidation::ProcessMessages(CNode* pfrom, std::atomic<bool>& inter
            SanitizeString(strCommand), nMessageSize,
            HexStr(Span<uint8_t>(hash.begin(), hash.begin() + CMessageHeader::CHECKSUM_SIZE)),
            HexStr(hdr.pchChecksum));
+        if (pfrom->transport.required) {
+            {
+                LOCK(pfrom->cs_vSend);
+                pfrom->transport.Reset();
+            }
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 50, "invalid PQ transport checksum");
+            pfrom->fDisconnect = true;
+            return false;
+        }
         return fMoreWork;
+    }
+
+    auto& transport = pfrom->transport;
+    if (transport.required) {
+        std::vector<unsigned char> record(vRecv.begin(), vRecv.end());
+        if (!transport.Active()) {
+            CSerializedNetMsg reply;
+            reply.command = NetMsgType::PQKEM;
+            bool finished = false;
+            {
+                LOCK(pfrom->cs_vSend);
+                if (strCommand == NetMsgType::PQKEM && transport.Finish(pfrom->fInbound,
+                        Params().GetConsensus().hashGenesisBlock, record, reply.data)) {
+                    finished = true;
+                } else {
+                    transport.Reset();
+                }
+            }
+            if (!finished) {
+                pfrom->fDisconnect = true;
+                LOCK(cs_main);
+                Misbehaving(pfrom->GetId(), 50, "invalid PQ transport handshake");
+                return false;
+            }
+            if (pfrom->fInbound) connman->PushMessage(pfrom, std::move(reply));
+            else PushNodeVersion(pfrom, connman, GetTime());
+            return fMoreWork;
+        }
+        if (!transport.Open(strCommand, record)) {
+            {
+                LOCK(pfrom->cs_vSend);
+                transport.Reset();
+            }
+            pfrom->fDisconnect = true;
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 50, "invalid PQ transport frame");
+            return false;
+        }
+        vRecv.clear();
+        if (!record.empty()) vRecv.write(reinterpret_cast<const char*>(record.data()), record.size());
+        nMessageSize = record.size();
     }
 
     // Process message
@@ -2934,7 +2867,7 @@ bool PeerLogicValidation::SendMessages(CNode* pto, std::atomic<bool>& interruptM
         CNodeState& state = *State(pto->GetId());
 
         CurrentPQPeer(state);
-        pqservice::Send(*pto, state.pqServiceNextRelay, state.pqServiceCursor);
+        pqservice::Send(*pto, state.pqServiceNextRelay, state.pqServiceCursor, state.serviceAnnouncements);
         if (PQAuthActive() && GetPQOperator() && !IsInitialBlockDownload()) SendPQHello(pto, state, *connman);
         if (!state.pqChallenge.IsNull() && std::chrono::steady_clock::now() >= state.pqDeadline)
             state.pqClosed = true; // Missing proof is normal for non-operator peers.

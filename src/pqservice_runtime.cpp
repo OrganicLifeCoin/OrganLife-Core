@@ -57,17 +57,20 @@ bool Receive(Span<const unsigned char> bytes)
     const auto& heartbeat = carrier.heartbeats[0];
     const auto existing = pending.find(heartbeat.registration);
     if (existing != pending.end() && existing->second.height >= heartbeat.height) return true;
-    static auto window = std::chrono::steady_clock::now();
-    static size_t used = 0;
-    const auto now = std::chrono::steady_clock::now();
-    if (now - window >= std::chrono::seconds(1)) { window = now; used = 0; }
-    if (used >= MAX_HEARTBEATS) return true;
-    ++used;
-    Prune(chainActive.Tip());
-    if (pending.size() >= pqquorum::MAX_MEMBERS && !pending.count(heartbeat.registration)) return true;
     pqmn::Index index(*evoDb, Params()); std::string reason;
-    if (index.MatchesChainTip(chainActive.Tip()) && Verify(heartbeat, index, chainActive.Tip(), Params(), reason))
+    if (!index.MatchesChainTip(chainActive.Tip())) return true;
+    pqmn::Record record;
+    if (!index.Get(heartbeat.registration, record)) return true;
+    static uint256 lastPrunedTip;
+    const uint256 currentTip = chainActive.Tip()->GetBlockHash();
+    if (lastPrunedTip != currentTip) {
+        Prune(chainActive.Tip());
+        lastPrunedTip = currentTip;
+    }
+    if (pending.size() >= pqquorum::MAX_MEMBERS && !pending.count(heartbeat.registration)) return true;
+    if (Verify(heartbeat, index, chainActive.Tip(), Params(), reason))
         pending[heartbeat.registration] = heartbeat;
+    else if (reason == "bad-pq-service-signature") return false;
     // In-flight proofs may normally become stale across blocks/reorgs/key updates.
     return true;
 }
@@ -95,20 +98,27 @@ std::vector<Heartbeat> Pending(const CBlockIndex* parent)
     return result;
 }
 
-void Send(CNode& peer, int64_t& nextRelay, uint256& cursor)
+void Send(CNode& peer, int64_t& nextRelay, uint256& cursor, std::map<uint256, uint32_t>& announced)
 {
     AssertLockHeld(cs_main);
     const int64_t now = GetTimeMillis();
     if (now < nextRelay || !g_connman) return;
     nextRelay = now + 1000;
     Refresh();
+    for (auto it = announced.begin(); it != announced.end();) {
+        if (!pending.count(it->first)) it = announced.erase(it);
+        else ++it;
+    }
     auto it = pending.upper_bound(cursor);
     if (it == pending.end()) it = pending.begin();
     for (size_t n = 0; it != pending.end() && n < MAX_HEARTBEATS; ++n, ++it) {
+        cursor = it->first;
+        auto& sent = announced[it->first];
+        if (sent == it->second.height) continue;
+        sent = it->second.height;
         CSerializedNetMsg message;
         message.command = NetMsgType::PQSERVICE;
         message.data = Encode({{}, {it->second}});
-        cursor = it->first;
         g_connman->PushMessage(&peer, std::move(message));
     }
 }

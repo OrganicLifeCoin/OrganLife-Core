@@ -37,7 +37,7 @@ constexpr int64_t PROPOSE_TIMEOUT_SECONDS = 15;
 constexpr int64_t VOTE_TIMEOUT_SECONDS = 10;
 constexpr uint32_t ROUND_HISTORY = 4; // retained rounds, not a round-number limit
 
-// Shared bounded inbox; drop-oldest on exhaustion. Per-pass limits leave
+// Bounded inbox with a per-peer quota. Per-pass limits leave
 // queued work for another chain-lock acquisition without skipping validation.
 // These budget inbox dispatch only, not Drive's proof checks or storage time.
 constexpr size_t MAX_INBOX = 64;
@@ -71,10 +71,11 @@ bool JournalVote(pqquorum::RoundState& state, pqjournal::Journal& journal,
                  pqjournal::Journal::Signature& signature, std::string& reason);
 
 struct InboxItem {
-    CNode* peer; // for per-peer disconnect on late protocol violations
+    NodeId peerId{-1};
     uint16_t member;
     uint32_t round;
     pqquorum::Purpose step;
+    bool isCommitment{false};
     uint256 value; // empty for proposals (carried in Proposal)
     std::unique_ptr<Proposal> proposal;
     pqquorum::Certificate certificate; // vote or commitment payload
@@ -106,10 +107,12 @@ public:
     // when none is pending. Caller holds cs_main. Recovered from the durable
     // anchor store, including after restart.
     bool PendingCertificate(pqquorum::Certificate& out);
+    std::vector<unsigned char> PendingEvidence(uint256& offender);
 
 private:
     friend struct ManagerTestAccess;
     Manager() = default;
+    std::map<uint256, std::vector<unsigned char>> conflicts; // protected by cs_main
     void Run();
     // One driver step. Returns the suggested sleep in milliseconds.
     int64_t Process();

@@ -53,6 +53,11 @@ std::vector<unsigned char> Message(const Statement& statement);
 std::vector<unsigned char> Encode(const Certificate& certificate);
 // Clears output on failure; rejects noncanonical and oversized messages before allocation.
 bool Decode(Span<const unsigned char> bytes, Certificate& certificate);
+// A lone certificate keeps its v1 encoding. Bundles are coinbase-only.
+constexpr size_t MAX_BUNDLE = 4;
+constexpr size_t MAX_BUNDLE_SIGNATURES = 96;
+std::vector<unsigned char> EncodeBundle(const std::vector<Certificate>& certificates);
+bool DecodeBundle(Span<const unsigned char> bytes, std::vector<Certificate>& certificates);
 // Caller supplies the expected statement and a trusted finalized committee snapshot.
 // Success proves endorsements only, not that the statement is safe to finalize.
 bool Verify(const Certificate& certificate, const Statement& expected,
