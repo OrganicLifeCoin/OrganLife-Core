@@ -745,6 +745,13 @@ organiclifed_LDFLAGS += -Wl,--gc-sections
 endif
 
 if TARGET_WINDOWS
+# MinGW resolves references in unused COFF sections before garbage collection.
+# Drop unreachable legacy paths in the compiler, before the PE link. One LTO
+# partition avoids a GCC 9 partitioner crash. Throw Boost exceptions directly
+# to avoid duplicate destructor thunks for its diagnostic wrappers.
+organiclifed_CPPFLAGS += -DBOOST_EXCEPTION_DISABLE
+organiclifed_CXXFLAGS += -flto -fno-fat-lto-objects
+organiclifed_LDFLAGS += -flto -flto-partition=none
 organiclifed_SOURCES += organiclifed-res.rc
 endif
 organiclifed_LDADD = \

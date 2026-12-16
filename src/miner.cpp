@@ -32,7 +32,7 @@
 #include "invalid.h"
 #include "policy/policy.h"
 
-#include <boost/thread.hpp>
+#include <boost/thread/thread.hpp>
 
 #ifdef ENABLE_WALLET
 //////////////////////////////////////////////////////////////////////////////

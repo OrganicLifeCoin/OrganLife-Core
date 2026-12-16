@@ -21,7 +21,7 @@
 #include <atomic>
 #include <map>
 
-#include <boost/thread.hpp>
+#include <boost/thread/thread.hpp>
 
 namespace DBKeys {
     const std::string BESTBLOCK_NOMERKLE{"bestblock_nomerkle"};

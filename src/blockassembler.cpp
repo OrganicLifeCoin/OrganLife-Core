@@ -48,7 +48,7 @@
 #endif
 
 #include <algorithm>
-#include <boost/thread.hpp>
+#include <boost/thread/thread.hpp>
 
 // Unconfirmed transactions in the memory pool often depend on other
 // transactions in the memory pool. When we select transactions from the

@@ -1396,8 +1396,8 @@ AC_SUBST(UNIVALUE_LIBS)
 RUST_LIBS=""
 case $host in
   *mingw*)
-    dnl Triton's memory-stats crate calls GetProcessMemoryInfo on Windows.
-    RUST_LIBS="$RUST_LIBS -luserenv -lpsapi"
+    dnl Rust std uses NT file APIs and Triton calls GetProcessMemoryInfo.
+    RUST_LIBS="$RUST_LIBS -luserenv -lpsapi -lntdll"
     ;;
   *)
     RUST_LIBS="$RUST_LIBS -ldl"

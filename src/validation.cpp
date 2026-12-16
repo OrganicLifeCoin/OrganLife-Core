@@ -62,7 +62,7 @@
 #include <future>
 
 #include <boost/algorithm/string/replace.hpp>
-#include <boost/thread.hpp>
+#include <boost/thread/thread.hpp>
 #include <atomic>
 #include <queue>
 
