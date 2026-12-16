@@ -286,6 +286,10 @@ configure_project() {
     
     # Configure with Windows settings
     log_info "Running configure..."
+    # Resolve Rust before Qt and config.site prepend a cached native/bin.
+    # Older depends prefixes can contain Cargo without lockfile v4 support.
+    export RUSTC="${RUSTC:-$(command -v rustc)}"
+    export CARGO="${CARGO:-$(command -v cargo)}"
     local depends_prefix="$DEPENDS_DIR/$HOST"
     local target_bin="$depends_prefix/bin"
     # Ensure native Qt tools (moc/uic/rcc/...) are used during configure & build.
