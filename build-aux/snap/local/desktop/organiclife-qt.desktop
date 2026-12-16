@@ -1,0 +1,15 @@
+# http://standards.freedesktop.org/desktop-entry-spec/desktop-entry-spec-1.0.html
+
+[Desktop Entry]
+Encoding=UTF-8
+Name=OrganicLife Core
+Comment=OrganicLife Core QT main network
+GenericName=OrganicLife Digital Currency QT client main network
+Exec=organiclife-core.qt %u
+Terminal=false
+Type=Application
+Icon=${SNAP}/share/pixmaps/organiclife.png
+MimeType=x-scheme-handler/organiclife;
+Categories=X-Office;X-Finance;
+Keywords=internet;organiclife;olc;core;wallet;qt;main;snap;launchpad;crypto;digital;currency;coin;token;
+Version=1.0

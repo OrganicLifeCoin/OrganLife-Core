@@ -7,7 +7,7 @@ define(_CLIENT_VERSION_BUILD, 0)
 define(_CLIENT_VERSION_RC, 0)
 define(_CLIENT_VERSION_IS_RELEASE, true)
 define(_COPYRIGHT_YEAR, 2026)
-AC_INIT([OrganicLife],m4_join([.], _CLIENT_VERSION_MAJOR, _CLIENT_VERSION_MINOR, _CLIENT_VERSION_REVISION, m4_if(_CLIENT_VERSION_BUILD, [0], [], _CLIENT_VERSION_BUILD))m4_if(_CLIENT_VERSION_RC, [0], [], [rc]_CLIENT_VERSION_RC),[https://github.com/organiclifecoin/organiclifecoin/issues],[organiclife],[https://example.invalid/])
+AC_INIT([OrganicLife],m4_join([.], _CLIENT_VERSION_MAJOR, _CLIENT_VERSION_MINOR, _CLIENT_VERSION_REVISION, m4_if(_CLIENT_VERSION_BUILD, [0], [], _CLIENT_VERSION_BUILD))m4_if(_CLIENT_VERSION_RC, [0], [], [rc]_CLIENT_VERSION_RC),[https://github.com/OrganicLifeCoin/OrganLife-Core/issues],[organiclife],[https://github.com/OrganicLifeCoin/OrganLife-Core])
 AC_CONFIG_SRCDIR([src/validation.cpp])
 AC_CONFIG_HEADERS([src/config/pivx-config.h])
 AC_CONFIG_AUX_DIR([build-aux])
@@ -75,6 +75,7 @@ AC_PROG_OBJCXX
 
 dnl Libtool init checks.
 LT_INIT([pic-only])
+AM_PROG_AS
 
 dnl Check/return PATH for base programs.
 AC_PATH_TOOL([AR], [ar])
@@ -246,6 +247,61 @@ AC_ARG_ENABLE([asm],
   [Enable assembly routines (default is yes)])],
   [use_asm=$enableval],
   [use_asm=yes])
+
+AC_ARG_ENABLE([mldsa-simd],
+  [AS_HELP_STRING([--enable-mldsa-simd], [Target ML-DSA arithmetic to AArch64 NEON or x86-64 AVX2/BMI2/POPCNT (default no)])],
+  [use_mldsa_simd=$enableval], [use_mldsa_simd=no])
+AS_IF([test "x$use_mldsa_simd" = xyes && test "x$use_asm" != xyes],
+  [AC_MSG_ERROR([--enable-mldsa-simd requires assembly support])])
+MLDSA_SIMD_CPPFLAGS=""
+MLDSA_SIMD_FLAGS=""
+if test "x$use_mldsa_simd" = xyes; then
+  case "$host_cpu" in
+    aarch64*|arm64*)
+      MLDSA_SIMD_CPPFLAGS="-DOLC_MLDSA_SIMD"
+      AC_MSG_CHECKING([whether the compiler targets little-endian AArch64 with NEON])
+      AC_LANG_PUSH([C++])
+      mldsa_save_CPPFLAGS="$CPPFLAGS"
+      CPPFLAGS="$CPPFLAGS $MLDSA_SIMD_CPPFLAGS"
+      AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+        #if !defined(__AARCH64EL__) || !defined(__ARM_NEON)
+        #error "ML-DSA SIMD requires little-endian AArch64 NEON"
+        #endif
+      ]], [[]])], [AC_MSG_RESULT([yes])],
+        [CPPFLAGS="$mldsa_save_CPPFLAGS";
+         AC_MSG_ERROR([--enable-mldsa-simd requires little-endian AArch64 NEON target macros])])
+      CPPFLAGS="$mldsa_save_CPPFLAGS"
+      AC_LANG_POP([C++])
+      ;;
+    x86_64*|amd64*)
+      MLDSA_SIMD_CPPFLAGS="-DOLC_MLDSA_SIMD"
+      MLDSA_SIMD_FLAGS="-mavx2 -mbmi2 -mpopcnt"
+      AC_MSG_CHECKING([whether the compiler supports x86-64 AVX2, BMI2 and POPCNT target macros])
+      AC_LANG_PUSH([C++])
+      mldsa_save_CPPFLAGS="$CPPFLAGS"
+      mldsa_save_CXXFLAGS="$CXXFLAGS"
+      CPPFLAGS="$CPPFLAGS $MLDSA_SIMD_CPPFLAGS"
+      CXXFLAGS="$CXXFLAGS $MLDSA_SIMD_FLAGS"
+      AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+        #if !defined(__x86_64__) || !defined(__AVX2__) || !defined(__BMI2__) || !defined(__POPCNT__)
+        #error "ML-DSA SIMD requires x86-64 AVX2, BMI2 and POPCNT"
+        #endif
+      ]], [[]])], [AC_MSG_RESULT([yes])],
+        [CPPFLAGS="$mldsa_save_CPPFLAGS";
+         CXXFLAGS="$mldsa_save_CXXFLAGS";
+         AC_MSG_ERROR([--enable-mldsa-simd requires compiler support for -mavx2 -mbmi2 -mpopcnt])])
+      CPPFLAGS="$mldsa_save_CPPFLAGS"
+      CXXFLAGS="$mldsa_save_CXXFLAGS"
+      AC_LANG_POP([C++])
+      ;;
+    *)
+      AC_MSG_ERROR([--enable-mldsa-simd supports only AArch64 and x86-64 targets])
+      ;;
+  esac
+fi
+AC_SUBST([MLDSA_SIMD_CPPFLAGS])
+AC_SUBST([MLDSA_SIMD_FLAGS])
+AM_CONDITIONAL([ENABLE_MLDSA_SIMD], [test "x$use_mldsa_simd" = xyes])
 
 if test "x$use_asm" = xyes; then
   AC_DEFINE([USE_ASM], [1], [Define this symbol to build in assembly routines])
@@ -1340,7 +1396,8 @@ AC_SUBST(UNIVALUE_LIBS)
 RUST_LIBS=""
 case $host in
   *mingw*)
-    RUST_LIBS="$RUST_LIBS -luserenv"
+    dnl Triton's memory-stats crate calls GetProcessMemoryInfo on Windows.
+    RUST_LIBS="$RUST_LIBS -luserenv -lpsapi"
     ;;
   *)
     RUST_LIBS="$RUST_LIBS -ldl"
@@ -1625,7 +1682,7 @@ AC_SUBST(HAVE_BUILTIN_PREFETCH)
 AC_SUBST(HAVE_MM_PREFETCH)
 AC_SUBST(HAVE_STRONG_GETAUXVAL)
 AC_SUBST(HAVE_WEAK_GETAUXVAL)
-AC_CONFIG_FILES([Makefile src/Makefile doc/man/Makefile params/Makefile share/setup.nsi share/qt/Info.plist test/config.ini])
+AC_CONFIG_FILES([Makefile src/Makefile doc/man/Makefile share/setup.nsi share/qt/Info.plist test/config.ini])
 AC_CONFIG_FILES([contrib/devtools/split-debug.sh],[chmod +x contrib/devtools/split-debug.sh])
 AM_COND_IF([HAVE_DOXYGEN], [AC_CONFIG_FILES([doc/Doxyfile])])
 AC_CONFIG_LINKS([contrib/filter-lcov.py:contrib/filter-lcov.py])
@@ -1718,6 +1775,7 @@ echo "  with upnp     = $use_upnp"
 echo "  with natpmp   = $use_natpmp"
 echo "  with params   = $params_path"
 echo "  use asm       = $use_asm"
+echo "  ML-DSA SIMD   = $use_mldsa_simd${MLDSA_SIMD_CPPFLAGS:+ ($MLDSA_SIMD_CPPFLAGS${MLDSA_SIMD_FLAGS:+ $MLDSA_SIMD_FLAGS})}"
 echo "  sanitizers    = $use_sanitizers"
 echo "  debug enabled = $enable_debug"
 echo "  gprof enabled = $enable_gprof"

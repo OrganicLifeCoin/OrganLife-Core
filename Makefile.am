@@ -11,7 +11,6 @@ SUBDIRS = src
 if ENABLE_MAN
 SUBDIRS += doc/man
 endif
-SUBDIRS += params
 .PHONY: deploy FORCE
 
 export PYTHONPATH
@@ -60,10 +59,10 @@ DIST_CARGO = \
            $(top_srcdir)/.cargo/config.offline \
            $(top_srcdir)/Cargo.lock \
            $(top_srcdir)/Cargo.toml \
-           $(top_srcdir)/rust-toolchain \
-           $(top_srcdir)/params/install-params.sh
+           $(top_srcdir)/rust-toolchain
 
-DIST_CARGO += $(wildcard $(top_srcdir)/contrib/pq-shielded-prototype/Cargo.*) \
+DIST_CARGO += $(shell find $(top_srcdir)/contrib/pq-shielded-prototype/third_party/triton-vm-9.0.0 -type f -not -path "*/target/*") \
+              $(wildcard $(top_srcdir)/contrib/pq-shielded-prototype/Cargo.*) \
               $(wildcard $(top_srcdir)/contrib/pq-shielded-prototype/src/*.rs) \
               $(wildcard $(top_srcdir)/contrib/pq-shielded-prototype/node/Cargo.*) \
               $(top_srcdir)/contrib/pq-shielded-prototype/README.md \
@@ -89,8 +88,6 @@ OSX_PACKAGING = $(OSX_DEPLOY_SCRIPT) $(OSX_INSTALLER_ICONS) \
   $(top_srcdir)/contrib/macdeploy/detached-sig-apply.sh \
   $(top_srcdir)/contrib/macdeploy/detached-sig-create.sh
 
-SPEND_PARAMS = $(top_srcdir)/params/sapling-spend.params
-OUTPUT_PARAMS = $(top_srcdir)/params/sapling-output.params
 
 COVERAGE_INFO = baseline.info \
   test_organiclife_filtered.info total_coverage.info \
@@ -135,18 +132,9 @@ $(OSX_APP)/Contents/Resources/Base.lproj/InfoPlist.strings:
 	$(MKDIR_P) $(@D)
 	echo '{	CFBundleDisplayName = "$(PACKAGE_NAME)"; CFBundleName = "$(PACKAGE_NAME)"; }' > $@
 
-$(OSX_APP)/Contents/Resources/sapling-spend.params: $(SPEND_PARAMS)
-	$(MKDIR_P) $(@D)
-	$(INSTALL_DATA) $< $@
-
-$(OSX_APP)/Contents/Resources/sapling-output.params: $(OUTPUT_PARAMS)
-	$(MKDIR_P) $(@D)
-	$(INSTALL_DATA) $< $@
-
 OSX_APP_BUILT=$(OSX_APP)/Contents/PkgInfo $(OSX_APP)/Contents/Resources/empty.lproj \
   $(OSX_APP)/Contents/Resources/organiclife.icns $(OSX_APP)/Contents/Info.plist \
-  $(OSX_APP)/Contents/MacOS/OrganicLife $(OSX_APP)/Contents/Resources/Base.lproj/InfoPlist.strings \
-  $(OSX_APP)/Contents/Resources/sapling-spend.params $(OSX_APP)/Contents/Resources/sapling-output.params
+  $(OSX_APP)/Contents/MacOS/OrganicLife $(OSX_APP)/Contents/Resources/Base.lproj/InfoPlist.strings
 
 osx_volname:
 	echo $(OSX_VOLNAME) >$@

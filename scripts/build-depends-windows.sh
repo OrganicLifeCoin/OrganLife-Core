@@ -394,15 +394,6 @@ package_binaries() {
     cp src/organiclife-tx.exe "$PACKAGE_DIR/" 2>/dev/null || true
     cp src/qt/organiclife-qt.exe "$PACKAGE_DIR/" 2>/dev/null || true
 
-    # Include Sapling params so the wallet can copy them to %APPDATA%\\OrganicLifeCoinParams on first run
-    if [ -f "params/sapling-spend.params" ] && [ -f "params/sapling-output.params" ]; then
-        mkdir -p "$PACKAGE_DIR/params"
-        cp params/sapling-spend.params "$PACKAGE_DIR/params/"
-        cp params/sapling-output.params "$PACKAGE_DIR/params/"
-    else
-        log_warn "Sapling params not found in ./params; Windows wallet may fail to start shielded features without manual params installation."
-    fi
-    
     # Create archive
     zip -r "$PACKAGE_DIR.zip" "$PACKAGE_DIR"
     

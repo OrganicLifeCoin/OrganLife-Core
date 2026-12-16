@@ -1,78 +1,66 @@
 # Copyright (c) 2018-2019 The Ion developers
 # Copyright (c) 2019 The PIVX developers
-name: pivx-core
+name: organiclife-core
 base: core18
-version: 5.6.99
-summary:   PIVX (Private – Instant – Verified – Transaction)
+version: 1.12.0-dev
+summary: OrganicLife Core
 description: |
-  PIVX is an MIT licensed,
-  open source, blockchain-based cryptocurrency with
-  ultra fast transactions, low fees, high network decentralization, and
-  Zero Knowledge cryptography proofs for industry-leading
-  transaction anonymity.
-
-  - [Download](https://pivx.org/wp-content/uploads/2018/10/PIVX-White.pdf) PIVX White Paper PDF
+  OrganicLifeCoin node and wallet for post-quantum payments and staking.
 grade: devel
 confinement: strict
 
 apps:
   daemon:
-    command: pivxd
+    command: organiclifed
     plugs: [network, network-bind, home, removable-media]
-    desktop: pivxd.desktop
+    desktop: organiclifed.desktop
     environment:
       XDG_DATA_DIRS: $SNAP_USER_DATA:$SNAP/usr/share:$XDG_DATA_DIRS
       HOME: $SNAP_USER_COMMON
   daemon-testnet:
-    command: pivxd --testnet
+    command: organiclifed --testnet
     plugs: [network, network-bind, home, removable-media]
-    desktop: pivxd_testnet.desktop
+    desktop: organiclifed_testnet.desktop
     environment:
       XDG_DATA_DIRS: $SNAP_USER_DATA:$SNAP/usr/share:$XDG_DATA_DIRS
       HOME: $SNAP_USER_COMMON
   qt:
-    command: desktop-launch pivx-qt
+    command: desktop-launch organiclife-qt
     plugs: [network, network-bind, network-status, unity7, desktop, desktop-legacy, wayland, x11, mir, opengl, home, gsettings, removable-media, screen-inhibit-control, pulseaudio, media-hub]
-    desktop: pivx-qt.desktop
+    desktop: organiclife-qt.desktop
     environment:
       QT_XKB_CONFIG_ROOT: $SNAP_USER_DATA:$SNAP/usr/share:$QT_XKB_CONFIG_ROOT
       XDG_DATA_DIRS: $SNAP_USER_DATA:$SNAP/usr/share:$XDG_DATA_DIRS
       HOME: $SNAP_USER_COMMON
   qt-testnet:
-    command: desktop-launch pivx-qt --testnet
+    command: desktop-launch organiclife-qt --testnet
     plugs: [network, network-bind, network-status, unity7, desktop, desktop-legacy, wayland, x11, mir, opengl, home, gsettings, removable-media, screen-inhibit-control, pulseaudio, media-hub]
-    desktop: pivx-qt_testnet.desktop
+    desktop: organiclife-qt_testnet.desktop
     environment:
       QT_XKB_CONFIG_ROOT: $SNAP_USER_DATA:$SNAP/usr/share:$QT_XKB_CONFIG_ROOT
       XDG_DATA_DIRS: $SNAP_USER_DATA:$SNAP/usr/share:$XDG_DATA_DIRS
       HOME: $SNAP_USER_COMMON
   cli:
-    command: pivx-cli
+    command: organiclife-cli
     plugs: [network, network-bind, home, removable-media]
     environment:
       XDG_DATA_DIRS: $SNAP_USER_DATA:$SNAP/usr/share:$XDG_DATA_DIRS
       HOME: $SNAP_USER_COMMON
   cli-testnet:
-    command: pivx-cli --testnet
+    command: organiclife-cli --testnet
     plugs: [network, network-bind, home, removable-media]
     environment:
       XDG_DATA_DIRS: $SNAP_USER_DATA:$SNAP/usr/share:$XDG_DATA_DIRS
       HOME: $SNAP_USER_COMMON
   tx:
-    command: pivx-tx
+    command: organiclife-tx
     plugs: [home]
   test:
-    command: test_pivx
+    command: test_organiclife
     plugs: [home]
   testqt:
-    command: test_pivx-qt
+    command: test_organiclife-qt
     plugs: [home]
-
-layout:
-  /usr/share/pivx/sapling-spend.params:
-    bind-file: $SNAP/share/pivx/sapling-spend.params
-  /usr/share/pivx/sapling-output.params:
-    bind-file: $SNAP/share/pivx/sapling-output.params
 
 parts:
 
@@ -105,8 +93,8 @@ parts:
       - xdg-user-dirs
       - fcitx-frontend-qt5
 
-  pivx-core:
-    source: https://github.com/PIVX-Project/PIVX
+  organiclife-core:
+    source: https://github.com/OrganicLifeCoin/OrganLife-Core
     source-type: git
     source-tag: master
     plugin: nil
@@ -118,7 +106,7 @@ parts:
       #    project is called ioncore because ion exists already as package. For anybody
       #    offering non official release and using own SNAP, this variable should be used
       #    default value is "false", to enable it, use your projects binary prefix
-      OVERRIDEBINPREFIX="pivx"
+      OVERRIDEBINPREFIX="organiclife"
       OVERRIDEDATADIR="false"
       OVERRIDECONF="${OVERRIDEDATADIR}"
       COPYCONF=0    # copy example config into users data folder, 1 = enabled
@@ -194,9 +182,9 @@ parts:
       echo "Configure and build ${BINPREF}"
       ./autogen.sh
       if [ $DEPENDS = 1 ]; then
-        ./configure --prefix=`pwd`/depends/${HOST}
+        ./configure --without-libs --prefix=`pwd`/depends/${HOST}
       else
-        ./configure --with-incompatible-bdb
+        ./configure --without-libs --with-incompatible-bdb
       fi
       echo "-----------------------------------------------"
       echo "+++++++++++++++++++++++++++++++++++++++++++++++"
@@ -212,8 +200,8 @@ parts:
       echo "INSTALLATION OF ${BINPREF}-${SNAPCRAFT_PROJECT_VERSION}" # run make install with a prefix where to install
       echo "+++++++++++++++++++++++++++++++++++++++++++++++"
       make install prefix=${SNAPCRAFT_PART_INSTALL}
-      install -m 0644 -D -T $SNAPCRAFT_PART_BUILD/src/qt/res/icons/bitcoin.png $SNAPCRAFT_PART_INSTALL/share/pixmaps/pivx.png
-      install -m 0644 -D -T $SNAPCRAFT_PART_BUILD/src/qt/res/icons/bitcoin_testnet.png $SNAPCRAFT_PART_INSTALL/share/pixmaps/pivx_testnet.png
+      install -m 0644 -D -T $SNAPCRAFT_PART_BUILD/src/qt/res/icons/bitcoin.png $SNAPCRAFT_PART_INSTALL/share/pixmaps/organiclife.png
+      install -m 0644 -D -T $SNAPCRAFT_PART_BUILD/src/qt/res/icons/bitcoin_testnet.png $SNAPCRAFT_PART_INSTALL/share/pixmaps/organiclife_testnet.png
       echo "-----------------------------------------------"
       echo "+++++++++++++++++++++++++++++++++++++++++++++++"
       echo "POST INSTALL SCRIPTS OF ${BINPREF}-${SNAPCRAFT_PROJECT_VERSION}" # run make install with a prefix where to install
@@ -247,7 +235,7 @@ parts:
       fi
       echo "-----------------------------------------------"
       echo "+++++++++++++++++++++++++++++++++++++++++++++++"
-      echo "CONFIG FILE" # create .pivx folder and copy example config - !!!warning!!!: do not copy as pivx.conf
+      echo "CONFIG FILE" # create .organiclife folder and copy example config - !!!warning!!!: do not copy as organiclife.conf
       echo "+++++++++++++++++++++++++++++++++++++++++++++++"
       mkdir -p ${SNAP_USER_COMMON}/.${DATADIR}
       if [ $COPYCONF = 1 ]; then

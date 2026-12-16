@@ -17,6 +17,7 @@ src/qt/organiclife-qt
 src/bench/bench_organiclife
 src/test/test_organiclife
 src/test/pqjournal_io_tests
+src/test/pqdaemon_tests
 src/test/test_organiclife_fuzzy
 src/qt/test/test_organiclife-qt
 src/test/fuzz/address_deserialize
@@ -39,6 +40,12 @@ src/test/fuzz/txoutcompressor_deserialize
 src/test/fuzz/txundo_deserialize
 src/test/fuzz/transaction
 src/test/fuzz/*deserialize
+src/test/fuzz/pq_payload
+src/test/fuzz/pq_masternode
+src/test/fuzz/pq_certificate
+src/test/fuzz/pq_service
+src/test/fuzz/pq_shielded
+src/test/fuzz/pq_journal
 
 
 # autoreconf
@@ -261,3 +268,14 @@ build-arm64/
 build-x86_64/
 build-logs/
 Organic-Life-Icon.png
+
+# Local cross-builds, packaging output and workstation metadata
+/__cmake_systeminformation/
+/build-arm64*/
+/build-x86_64*/
+/build-logs/
+/dist*/
+/OrganicLife-macos-universal-*/
+/OrganicLife-macos-universal-*.zip
+/result.json
+.DS_Store

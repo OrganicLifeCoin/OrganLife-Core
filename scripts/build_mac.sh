@@ -537,21 +537,6 @@ rm -f "$OUT_ZIP_UNIVERSAL" "$OUT_ZIP_DAEMON" "$OUT_DMG"
 
 mkdir -p "$OUT_DIR/$BASE_UNIVERSAL/bin"
 mkdir -p "$OUT_DIR/$BASE_DAEMON/bin"
-mkdir -p "$OUT_DIR/$BASE_UNIVERSAL/params"
-mkdir -p "$OUT_DIR/$BASE_DAEMON/params"
-
-PARAMS_SRC_DIR="$REPO_ROOT/params"
-declare -a SAPLING_PARAMS=("sapling-output.params" "sapling-spend.params")
-for p in "${SAPLING_PARAMS[@]}"; do
-  if [[ ! -f "$PARAMS_SRC_DIR/$p" ]]; then
-    echo "ERROR: missing params file: $PARAMS_SRC_DIR/$p" >&2
-    echo "       (Needed for distribution; run ./params/install-params.sh if required.)" >&2
-    exit 1
-  fi
-  cp -f "$PARAMS_SRC_DIR/$p" "$OUT_DIR/$BASE_UNIVERSAL/params/"
-  cp -f "$PARAMS_SRC_DIR/$p" "$OUT_DIR/$BASE_DAEMON/params/"
-done
-
 declare -a BINS_ALL=("organiclifed" "organiclife-cli" "organiclife-tx")
 for bin in "${BINS_ALL[@]}"; do
   lipo -create \
@@ -579,10 +564,6 @@ APP_DISPLAY_NAME="OrganicLife"
 APP_BUNDLE="$OUT_DIR/$BASE_UNIVERSAL/${APP_DISPLAY_NAME}.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp -f "$OUT_DIR/$BASE_UNIVERSAL/bin/organiclife-qt" "$APP_BUNDLE/Contents/MacOS/${APP_DISPLAY_NAME}"
-for p in "${SAPLING_PARAMS[@]}"; do
-  cp -f "$PARAMS_SRC_DIR/$p" "$APP_BUNDLE/Contents/Resources/$p"
-done
-
 ICON_FILE=""
 
 # Prefer branding icon source (png) and convert to .icns for Finder.

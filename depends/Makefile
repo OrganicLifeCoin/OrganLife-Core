@@ -39,7 +39,7 @@ NO_UPNP ?=
 NO_NATPMP ?=
 NO_RUST ?=
 MINING_RPC ?= 1
-FALLBACK_DOWNLOAD_PATH ?= https://depends.pivx.org
+FALLBACK_DOWNLOAD_PATH ?=
 
 BUILD = $(shell ./config.guess)
 HOST ?= $(BUILD)

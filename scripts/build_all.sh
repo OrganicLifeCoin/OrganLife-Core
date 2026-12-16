@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and package OrganicLife artifacts for Linux amd64, Linux aarch64 (cross), and Windows.
-# Produces two zips per platform: daemon+cli+tx+params and qt+params.
+# Produces two zips per platform: daemon+cli+tx and qt.
 
 set -euo pipefail
 
@@ -18,7 +18,6 @@ fi
 . "$REPO_ROOT/scripts/version.sh"
 
 DIST_DIR="$REPO_ROOT/dist"
-PARAMS_DIR="$REPO_ROOT/params"
 
 mkdir -p "$DIST_DIR"
 
@@ -46,18 +45,6 @@ host_matches_target() {
   esac
 }
 
-require_params() {
-  if [ ! -d "$PARAMS_DIR" ]; then
-    echo "params directory not found: $PARAMS_DIR" >&2
-    exit 1
-  fi
-  local count
-  count=$(ls "$PARAMS_DIR"/*.params 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$count" -eq 0 ]; then
-    echo "no *.params found in $PARAMS_DIR" >&2
-    exit 1
-  fi
-}
 
 assert_file_arch() {
   local path="$1"
@@ -82,8 +69,6 @@ make_zip() {
   local tmp
   tmp=$(mktemp -d)
   rm -f "$DIST_DIR/$zip_name"
-  mkdir -p "$tmp/params"
-  cp "$PARAMS_DIR"/*.params "$tmp/params/"
   for f in "$@"; do
     if [ ! -f "$f" ]; then
       echo "missing file for zip: $f" >&2
@@ -206,7 +191,6 @@ build_windows() {
 }
 
 main() {
-  require_params
 
   local do_linux=true
   local do_aarch64=true
