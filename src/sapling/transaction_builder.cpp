@@ -11,6 +11,9 @@
 #include "policy/policy.h"
 #include "validation.h"
 
+#if defined(HAVE_CONFIG_H)
+#include <config/pivx-config.h>
+#endif
 #include <librustzcash.h>
 
 SpendDescriptionInfo::SpendDescriptionInfo(const libzcash::SaplingExpandedSpendingKey& _expsk,
@@ -26,6 +29,9 @@ SpendDescriptionInfo::SpendDescriptionInfo(const libzcash::SaplingExpandedSpendi
 }
 
 Optional<OutputDescription> OutputDescriptionInfo::Build(void* ctx) {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    return nullopt;
+#else
     auto cmu = this->note.cmu();
     if (!cmu) {
         return nullopt;
@@ -69,6 +75,7 @@ Optional<OutputDescription> OutputDescriptionInfo::Build(void* ctx) {
         encryptor);
 
     return odesc;
+#endif
 }
 
 // Dummy constants used during fee-calculation loop
@@ -238,6 +245,9 @@ TransactionBuilderResult TransactionBuilder::ProveAndSign()
     //
     if (!spends.empty() || !outputs.empty()) {
 
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        return TransactionBuilderResult("Legacy Sapling proving is disabled");
+#else
         auto ctx = librustzcash_sapling_proving_ctx_init();
 
         // Create Sapling OutputDescriptions
@@ -324,6 +334,7 @@ TransactionBuilderResult TransactionBuilder::ProveAndSign()
                 mtx.sapData->bindingSig.data());
 
         librustzcash_sapling_proving_ctx_free(ctx);
+#endif
     }
 
     // Transparent signatures

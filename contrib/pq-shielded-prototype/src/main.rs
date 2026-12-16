@@ -130,7 +130,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let proof = decode_proof_bytes(&read_proof_file(path.as_ref())?)?;
                 let claim = payment.claim()?;
                 let start = Instant::now();
-                if !triton_vm::verify(triton_vm::prelude::Stark::default(), &claim, &proof) {
+                if !triton_vm::verify(pq_shielded_stark_benchmark::payment::payment_parameters(), &claim, &proof) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "invalid fixed payment proof",

@@ -1131,8 +1131,6 @@ dependencies = [
 [[package]]
 name = "triton-vm"
 version = "9.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc5c2b343f60bdaaff8f5174a237a32609a07cc865713b9b0f1f8f39c8839b58"
 dependencies = [
  "arbitrary",
  "colored",
@@ -1148,6 +1146,7 @@ dependencies = [
  "rand",
  "rayon",
  "serde",
+ "sha2",
  "strum",
  "syn 2.0.119",
  "thiserror",

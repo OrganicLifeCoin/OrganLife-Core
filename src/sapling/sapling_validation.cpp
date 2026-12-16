@@ -3,6 +3,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
+#if defined(HAVE_CONFIG_H)
+#include <config/pivx-config.h>
+#endif
 #include "sapling/sapling_validation.h"
 
 #include "consensus/consensus.h" // for MAX_BLOCK_SIZE_CURRENT
@@ -159,6 +162,9 @@ bool ContextualCheckTransaction(
     }
 
     if (hasShieldedData) {
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        return state.DoS(100, false, REJECT_INVALID, "legacy-sapling-disabled");
+#else
         uint256 dataToBeSigned;
 
         if (tx.HasExchangeAddr() && Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_V5_6)) {
@@ -227,6 +233,7 @@ bool ContextualCheckTransaction(
         }
 
         librustzcash_sapling_verification_ctx_free(ctx);
+#endif
     }
     return true;
 }

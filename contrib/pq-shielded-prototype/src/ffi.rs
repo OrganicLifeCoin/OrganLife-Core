@@ -10,6 +10,10 @@ pub const NOTE_BYTES: usize = crate::recovery::NOTE_BYTES;
 pub const NOTE_INFO_BYTES: usize = crate::recovery::NOTE_INFO_BYTES;
 pub const MAX_REQUEST_BYTES: usize = crate::builder::MAX_REQUEST_BYTES;
 
+// Tests sharing the process-wide nonblocking FFI must not manufacture
+// contention for each other. The busy test still holds the real lock.
+#[cfg(test)]
+pub(crate) static PROVE_ABI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static PROVE_REQUEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Validate the canonical owner lock and ML-KEM public key.
@@ -404,7 +408,7 @@ pub unsafe extern "C" fn olc_pqsh_verify_experiment(
             let Ok(claim) = payment.claim() else {
                 return false;
             };
-            triton_vm::verify(triton_vm::prelude::Stark::default(), &claim, &proof)
+            triton_vm::verify(crate::payment::payment_parameters(), &claim, &proof)
         })
         .unwrap_or(false),
     )
@@ -505,6 +509,7 @@ mod tests {
 
     #[test]
     fn prove_payment_abi_rejects_null_empty_and_oversized_request_without_writes() {
+        let _test = PROVE_ABI_TEST_LOCK.lock().unwrap();
         let request = vec![0x41; crate::builder::MAX_REQUEST_BYTES + 1];
         let mut statement = vec![0x52; MAX_STATEMENT_BYTES];
         let mut proof = vec![0x63; crate::MAX_PROOF_FILE_BYTES];
@@ -631,6 +636,7 @@ mod tests {
 
     #[test]
     fn prove_payment_abi_requires_exact_capacities_without_writes() {
+        let _test = PROVE_ABI_TEST_LOCK.lock().unwrap();
         let request = valid_private_deposit_request();
         for (statement_capacity, proof_capacity, statement_backing, proof_backing) in [
             (
@@ -685,6 +691,7 @@ mod tests {
 
     #[test]
     fn prove_payment_abi_malformed_request_preserves_output_and_length_markers() {
+        let _test = PROVE_ABI_TEST_LOCK.lock().unwrap();
         let request = [0x41];
         let mut statement = vec![0x52; MAX_STATEMENT_BYTES];
         let mut proof = vec![0x63; crate::MAX_PROOF_FILE_BYTES];
@@ -713,6 +720,7 @@ mod tests {
 
     #[test]
     fn prove_payment_abi_rejects_busy_prover_without_writes() {
+        let _test = PROVE_ABI_TEST_LOCK.lock().unwrap();
         let _guard = PROVE_REQUEST_LOCK.lock().unwrap();
         let request = valid_private_deposit_request();
         let mut statement = vec![0x52; MAX_STATEMENT_BYTES];
@@ -1421,7 +1429,7 @@ mod tests {
         bound.effects = b"trusted-node-effects-fixture".to_vec();
         let proof = prove_bound_fixture(&encode_statement(&bound).unwrap()).unwrap();
         assert!(triton_vm::verify(
-            triton_vm::prelude::Stark::default(),
+            crate::payment::payment_parameters(),
             &bound.claim().unwrap(),
             &proof
         ));
@@ -1590,4 +1598,134 @@ mod tests {
             );
         }
     }
+}
+
+// The transport has a separate ephemeral seed and never uses a wallet receiver.
+// C++ passes fixed-size arrays. Keep panic handling on the Rust side of the ABI.
+
+/// # Safety
+/// seed points to 64 readable bytes and public to 1184 disjoint writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn olc_transport_public(seed: *const u8, public: *mut u8) -> i32 {
+    use ml_kem::{DecapsulationKey768, KeyExport, Seed};
+    if seed.is_null() || public.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(seed, 64) };
+        let seed = zeroize::Zeroizing::new(Seed::try_from(bytes).unwrap());
+        let dk = DecapsulationKey768::from_seed(*seed);
+        let encoded = dk.encapsulation_key().to_bytes();
+        unsafe { public.copy_from_nonoverlapping(encoded.as_ptr(), encoded.len()) };
+        1
+    })
+    .unwrap_or(0)
+}
+
+/// # Safety
+/// public points to 1184 readable bytes. ct and secret point to 1088 and 32
+/// writable bytes respectively. All three regions must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn olc_transport_encap(public: *const u8, ct: *mut u8, secret: *mut u8) -> i32 {
+    use ml_kem::{Encapsulate, EncapsulationKey768};
+    if public.is_null() || ct.is_null() || secret.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let encoded = unsafe { std::slice::from_raw_parts(public, 1184) };
+        let Ok(ek) = EncapsulationKey768::new(&encoded.try_into().unwrap()) else {
+            return 0;
+        };
+        let (ciphertext, shared) = ek.encapsulate();
+        let shared = zeroize::Zeroizing::new(shared);
+        unsafe {
+            ct.copy_from_nonoverlapping(ciphertext.as_ptr(), ciphertext.len());
+            secret.copy_from_nonoverlapping(shared.as_ptr(), shared.len());
+        }
+        1
+    })
+    .unwrap_or(0)
+}
+
+/// # Safety
+/// seed and ct point to 64 and 1088 readable bytes respectively.
+/// secret points to a disjoint 32-byte writable buffer.
+#[no_mangle]
+pub unsafe extern "C" fn olc_transport_decap(seed: *const u8, ct: *const u8, secret: *mut u8) -> i32 {
+    use ml_kem::{ml_kem_768::Ciphertext, Decapsulate, DecapsulationKey768, Seed};
+    if seed.is_null() || ct.is_null() || secret.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(seed, 64) };
+        let seed = zeroize::Zeroizing::new(Seed::try_from(bytes).unwrap());
+        let dk = DecapsulationKey768::from_seed(*seed);
+        let bytes = unsafe { std::slice::from_raw_parts(ct, 1088) };
+        let shared = zeroize::Zeroizing::new(dk.decapsulate(&Ciphertext::try_from(bytes).unwrap()));
+        unsafe { secret.copy_from_nonoverlapping(shared.as_ptr(), shared.len()) };
+        1
+    })
+    .unwrap_or(0)
+}
+
+/// Expand one recipient-scoped viewing key. No spending material is accepted.
+///
+/// # Safety
+/// Both arrays must be readable for the specified lengths. The caller owns
+/// the returned opaque handle and must release it with olc_pqsh_view_free.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_view_new(
+    seed: *const u8,
+    seed_len: usize,
+    recipient: *const u8,
+    recipient_len: usize,
+) -> *mut crate::recovery::IncomingKey {
+    if seed.is_null() || recipient.is_null() || seed_len != 64 || recipient_len != RECEIVER_BYTES {
+        return std::ptr::null_mut();
+    }
+    std::panic::catch_unwind(|| {
+        let seed = unsafe { std::slice::from_raw_parts(seed, seed_len) };
+        let public = unsafe { std::slice::from_raw_parts(recipient, recipient_len) };
+        let recipient = crate::recovery::Recipient::from_bytes(public).ok()?;
+        let key = crate::recovery::IncomingKey::new(recipient, seed).ok()?;
+        Some(Box::into_raw(Box::new(key)))
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// Pass null or one live, exclusively owned handle returned by olc_pqsh_view_new.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_view_free(key: *mut crate::recovery::IncomingKey) {
+    if !key.is_null() {
+        drop(unsafe { Box::from_raw(key) });
+    }
+}
+
+/// Return zero for unowned or invalid outputs.
+///
+/// # Safety
+/// The handle and statement bytes must remain valid throughout the call.
+#[no_mangle]
+pub unsafe extern "C" fn olc_pqsh_incoming_value(
+    key: *const crate::recovery::IncomingKey,
+    statement: *const u8,
+    statement_len: usize,
+    index: u32,
+) -> u64 {
+    if key.is_null() || statement.is_null()
+        || statement_len == 0 || statement_len > MAX_STATEMENT_BYTES || index >= 2
+    {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(statement, statement_len) };
+        let payment = decode_statement(bytes).ok()?;
+        unsafe { &*key }.value(&payment, index).ok()
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(0)
 }

@@ -306,15 +306,26 @@ pub fn recover(
     context: &[u8],
     index: u32,
 ) -> Result<Note, &'static str> {
+    recover_with_key(&receiver.decapsulation_key, &receiver.recipient(), commitment, envelope, context, index)
+}
+
+fn recover_with_key(
+    dk: &DecapsulationKey768,
+    recipient: &Recipient,
+    commitment: Digest,
+    envelope: &[u8],
+    context: &[u8],
+    index: u32,
+) -> Result<Note, &'static str> {
     if envelope.len() != ENVELOPE_BYTES {
         return Err("invalid recovery envelope size");
     }
     let kem: Ciphertext = envelope[..KEM_BYTES]
         .try_into()
         .expect("fixed-size KEM ciphertext");
-    let shared = Zeroizing::new(receiver.decapsulation_key.decapsulate(&kem));
+    let shared = Zeroizing::new(dk.decapsulate(&kem));
     let aad = aad(context, index, commitment, kem.as_slice())?;
-    let key = key(shared.as_slice(), &aad, &receiver.recipient());
+    let key = key(shared.as_slice(), &aad, recipient);
     let cipher = Aes256Gcm::new_from_slice(key.as_ref()).expect("32-byte key");
     let nonce =
         Nonce::try_from(&envelope[KEM_BYTES..KEM_BYTES + NONCE_BYTES]).expect("12-byte nonce");
@@ -330,17 +341,13 @@ pub fn recover(
             .map_err(|_| "note recovery failed")?,
     );
     let note = decode_note(&plaintext)?;
-    if note.owner_lock != owner_lock(receiver.owner_secret()) || note.commitment() != commitment {
+    if note.owner_lock != recipient.owner_lock || note.commitment() != commitment {
         return Err("recovered note is not owned or does not match commitment");
     }
     Ok(note)
 }
 
-/// Client-side recovery from exact final effects. This is not a consensus rule.
-pub fn recover_outputs(
-    payment: &Payment,
-    receivers: &[(u32, &Receiver)],
-) -> Result<Vec<Note>, &'static str> {
+fn recovery_records(payment: &Payment) -> Result<(Vec<u8>, &[[u8; ENVELOPE_BYTES]]), &'static str> {
     payment.claim()?;
     let effects = &payment.effects;
     let read_length = |offset: usize| -> Result<usize, &'static str> {
@@ -364,6 +371,43 @@ pub fn recover_outputs(
     base.effects = effects[4..4 + length].to_vec();
     let context = base.recovery_context();
     let records = effects[8 + length..].as_chunks::<ENVELOPE_BYTES>().0;
+    Ok((context, records))
+}
+
+/// The viewing key never receives owner secret words. With the pinned
+/// ml-kem zeroize feature the expanded key is scrubbed on drop.
+pub struct IncomingKey {
+    recipient: Recipient,
+    dk: DecapsulationKey768,
+}
+
+impl IncomingKey {
+    pub fn new(recipient: Recipient, seed: &[u8]) -> Result<Self, &'static str> {
+        let seed = Zeroizing::new(Seed::try_from(seed).map_err(|_| "invalid viewing seed")?);
+        let dk = DecapsulationKey768::from_seed(*seed);
+        if dk.encapsulation_key().to_bytes() != recipient.encapsulation_key.to_bytes() {
+            return Err("viewing key mismatch");
+        }
+        Ok(Self { recipient, dk })
+    }
+
+    pub fn value(&self, payment: &Payment, index: u32) -> Result<u64, &'static str> {
+        let (context, records) = recovery_records(payment)?;
+        let record = records.get(index as usize).ok_or("invalid viewing index")?;
+        let note = recover_with_key(
+            &self.dk, &self.recipient, payment.commitments[index as usize], record, &context, index,
+        )?;
+        Ok(note.value)
+    }
+}
+
+/// Client-side recovery from exact final effects. This is not a consensus rule.
+pub fn recover_outputs(
+    payment: &Payment,
+    receivers: &[(u32, &Receiver)],
+) -> Result<Vec<Note>, &'static str> {
+    let (context, records) = recovery_records(payment)?;
+    let count = records.len();
     let mut seen = [false; 2];
     let mut notes = Vec::new();
     for &(index, receiver) in receivers {

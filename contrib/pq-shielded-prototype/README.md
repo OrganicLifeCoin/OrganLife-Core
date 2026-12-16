@@ -161,7 +161,8 @@ relaying. `signshieldedexperiment` verifies the proof and signs funding inputs
 with matching wallet keys; encrypted wallets require full unlock. Keys do not
 leave the wallet. Neither hook creates private notes or recovery keys.
 
-The node admits at most one shielded payment in the mempool and one
+The regtest node queues eight independent shielded payments by default
+(1–32 depending on the mempool budget) and mines one
 per block, with confirmed transparent funding only. Mode-specific transaction
 and payload limits allow a proof up to 1 MiB; other limits remain unchanged. The
 default block template reserves enough space. See the network reference for fees.
@@ -179,7 +180,7 @@ private wallet notes. The command `export-lifecycle-statement` takes an action
 (`deposit`, `transfer` or `withdraw`) and a new output filename. These fixtures
 leave 9 base units in the pool, not 9 OLC. The separate wallet test below
 uses privately generated notes and a restored receiver. Resource qualification and independent cryptographic review remain open.
-Public activation follows the network schedule.
+Public activation is disabled on both mainnet and testnet.
 
 ## Native state foundation
 
@@ -273,16 +274,20 @@ made after creating each receiver. There is no receiver key export.
 
 Native wallet notifications and rescans can recognize owned recovery envelopes
 and persist their transactions through the existing wallet database and backups.
-The encrypted envelope is the durable note record. Private note bytes are
-recovered on demand with the protected receiver, using secure memory; no extra
-plaintext value, randomness or nullifier index is written. Locked or staking-only
-encrypted wallets cannot scan or read this inventory. Unlock fully and rescan to
-recover receipts missed while locked, including from a keys-only backup.
+The encrypted envelope is the durable note record. Fully unlocked encrypted
+wallets can cache note bytes and nullifiers in fixed-size XChaCha20-Poly1305
+records. The associated data binds the network, transaction and receiver set.
+A missing or invalid record triggers recovery from the envelope. Unencrypted
+wallets keep the index in memory only. Expanded ML-KEM keys used for scanning
+are dropped on lock. Explicit `loadview` permits incoming amount detection while
+locked or staking. The spending inventory still requires a full unlock.
+Unlock fully and rescan for receipts missed while locked or after restoring a
+keys-only backup.
 
 Internal snapshots check commitment positions and spent nullifiers against the
 current trusted public pool. Confirmed notes also require an active-chain wallet
 transaction; competing transaction IDs cannot double-count one commitment.
-Pending spend reservations use the existing experimental mempool slot, including
+Pending spend reservations use the bounded experimental mempool queue, including
 spends notified while locked. Pool rollback therefore does not leave a separate
 private spend journal stale. Corrupt public markers or positions fail closed.
 
@@ -420,9 +425,53 @@ Observed payment proofs contain approximately 0.77-0.88 MB of native data.
 Actual sizes vary with prover randomness. This exceeds ordinary OLC transaction
 limits; PQ shielded payments have a separate size limit. The
 experiment does not use an elliptic-curve wrapper.
-The default Triton security parameter is conjectured, not independent quantum certification.
+### Regtest proof profile
 
-One measured two-input proof required about 5 seconds and 3.5-3.6 GiB of peak
+The payment prover, wallet and verifier pin Triton VM 9.0.0 to expansion 8
+and 86 FRI queries. The verifier takes no parameters from the sender.
+The educational sum-of-squares example retains the default query count.
+
+Under the heuristic that each independent query has error 1/8, the query
+term is (1/8)^86 = 2^-258. Halving that exponent for idealized quantum search
+gives 129 bits for that term. This is a **model for one term only**.
+No proven end-to-end post-quantum bit count is available. The arithmetic
+does not bound the AIR, extension-field challenges, Tip5, the Fiat–Shamir
+transform in the quantum random oracle model or multi-target attacks.
+Public activation stays disabled pending independent analysis of all terms.
+The current cubic extension over a roughly 64-bit base field has fewer
+than 192 bits of challenge space per element. More queries and grinding
+alone cannot certify a 128-bit PQ bound for this protocol. A replacement
+profile must justify its field, commitments and transcript together.
+
+The wallet child sets `TVM_LDE_TRACE=no_cache`. On macOS arm64 a local
+two-input benchmark using this setting proved and verified a 992,680-byte
+proof with 1,463,074,816 bytes peak RSS. An earlier cached run used
+6,872,907,776 bytes peak RSS and produced a 984,320-byte proof. Both are
+samples. Proof sizes vary, and the 1,048,576-byte cap still applies.
+Disabling trace caching changes the time and memory trade-off only.
+
+The local Triton fork requires a 16-bit SHA-256 work check after the last
+FRI polynomial and before sampling any opening indices. The prefix hashes
+the ASCII domain `OrganicLife/PQSH/FRI/grind/v1`, difficulty as LE32 and
+one squeeze of the transcript sponge copy (each field element as LE64).
+The prover appends a LE32 nonce to this hash input until the first 16 hash
+bits are zero. The verifier checks once. Both absorb the tagged nonce item
+in the original sponge before deriving the queries. No grinding bits are
+credited to the estimate. Old proofs fail verification. Use a fresh
+disposable regtest chain for this profile.
+
+The source under `third_party/triton-vm-9.0.0` comes from the crates.io
+archive with SHA-256
+`dc5c2b343f60bdaaff8f5174a237a32609a07cc865713b9b0f1f8f39c8839b58`
+and upstream revision `b37f47373a12c34a54db8a78cc7db25f35fb7cc6`.
+The fork adds sha2 in Cargo.toml, a tagged nonce in src/proof_item.rs,
+errors in src/error.rs and the protocol in src/fri.rs. Both Rust entry
+points use this source. Treat protocol updates as incompatible until tested.
+
+Run `cargo test --release --locked --lib measure_high_query_payment -- --ignored --nocapture`
+to measure the two-input fixture and check the 1 MiB cap.
+
+Under the older proof profile one measured two-input proof required about 5 seconds and 3.5-3.6 GiB of peak
 resident memory on Mac ARM64 and Linux x86-64. Cross-machine verification took
 about 22-33 ms. The three-payment Mac demo reached approximately 4.1 GiB of peak
 resident memory. These samples do not establish worst-case resource limits.

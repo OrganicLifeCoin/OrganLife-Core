@@ -54,6 +54,15 @@ int32_t olc_pqsh_prove_payment(const uint8_t* request, size_t request_len,
 // by OLC_PQSH_EXPERIMENT_MAX_STATEMENT_BYTES. Pointers must reference valid
 // buffers for the duration of the call; buffers must not overlap. Failures
 // leave output buffers unchanged. Null pointers and panics return 0.
+// Only the 64-byte ML-KEM seed and public recipient. The caller must release
+// the returned handle once after its last use. Null indicates failure.
+struct OlcIncomingKey;
+struct OlcIncomingKey* olc_pqsh_view_new(const uint8_t* seed, size_t seed_len,
+                                         const uint8_t* recipient, size_t recipient_len);
+void olc_pqsh_view_free(struct OlcIncomingKey* key);
+// Return zero for any mismatch, invalid framing or invalid note.
+uint64_t olc_pqsh_incoming_value(const struct OlcIncomingKey* key,
+                                const uint8_t* statement, size_t statement_len, uint32_t index);
 int32_t olc_pqsh_receiver_generate(uint8_t* secret, size_t secret_len,
                                    uint8_t* recipient, size_t recipient_len);
 int32_t olc_pqsh_receiver_valid(const uint8_t* data, size_t len);

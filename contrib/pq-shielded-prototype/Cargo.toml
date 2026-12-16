@@ -5,12 +5,13 @@ edition = "2021"
 publish = false
 
 [workspace]
+exclude = ["third_party/triton-vm-9.0.0"]
 
 [lib]
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
-triton-vm = { version = "=9.0.0", default-features = false }
+triton-vm = { path = "third_party/triton-vm-9.0.0", version = "=9.0.0", default-features = false }
 ml-kem = { version = "=0.3.2", features = ["getrandom", "zeroize"] }
 aes-gcm = { version = "=0.11.1", features = ["getrandom", "zeroize"] }
 hkdf = "=0.13.0"

@@ -1,6 +1,25 @@
 //! Disposable payment-relation experiment. Not a consensus or privacy protocol.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock};
 use triton_vm::prelude::*;
+use zeroize::{Zeroize, Zeroizing};
+
+// BFieldElement is a single u64 in the pinned twenty-first crate. Wipe
+// each initialized word, never the Vec header or an arbitrary Rust type.
+fn wipe_fields(fields: &mut [BFieldElement]) {
+    for field in fields {
+        // SAFETY: BFieldElement has no references and zero represents zero.
+        unsafe { zeroize::zeroize_flat_type(field) }
+    }
+}
+
+struct PrivateWords(Vec<BFieldElement>);
+
+impl Zeroize for PrivateWords {
+    fn zeroize(&mut self) {
+        wipe_fields(&mut self.0);
+    }
+}
 
 const CONTEXT: &[u8] = b"OLC-PQSH-standalone-v0";
 pub const EXPERIMENT_ID: [u8; 32] = *b"OLC-PQSH-offline-experiment-0000";
@@ -22,9 +41,10 @@ fn prefix(role: u32, length: usize) -> Vec<BFieldElement> {
 }
 
 fn hash(role: u32, words: &[BFieldElement]) -> Digest {
-    let mut input = prefix(role, words.len());
-    input.extend_from_slice(words);
-    Tip5::hash_varlen(&input)
+    let input = prefix(role, words.len());
+    let mut input = Zeroizing::new(PrivateWords(input));
+    input.0.extend_from_slice(words);
+    Tip5::hash_varlen(&input.0)
 }
 
 fn load(address: usize) -> String {
@@ -89,20 +109,39 @@ fn limbs(value: u64) -> [BFieldElement; 2] {
     [bfe!(value as u32), bfe!((value >> 32) as u32)]
 }
 
+impl Drop for Note {
+    fn drop(&mut self) {
+        self.value.zeroize();
+        wipe_fields(&mut self.randomness.0);
+        wipe_fields(&mut self.owner_lock.0);
+    }
+}
+
 impl Note {
-    fn words(&self) -> Vec<BFieldElement> {
-        let mut words = limbs(self.value).to_vec();
+    fn append_words(&self, words: &mut Vec<BFieldElement>) {
+        words.extend(limbs(self.value));
         words.extend(self.randomness.values());
         words.extend(self.owner_lock.values());
+    }
+
+    #[cfg(test)]
+    fn words(&self) -> Vec<BFieldElement> {
+        let mut words = Vec::with_capacity(12);
+        self.append_words(&mut words);
         words
     }
 
     pub fn commitment(&self) -> Digest {
-        hash(2, &self.words())
+        let mut words = Zeroizing::new(PrivateWords(Vec::with_capacity(12)));
+        self.append_words(&mut words.0);
+        hash(2, &words.0)
     }
 
     pub fn nullifier(&self, secret: Digest) -> Digest {
-        hash(3, &[secret.values(), self.commitment().values()].concat())
+        let mut words = Zeroizing::new(PrivateWords(Vec::with_capacity(10)));
+        words.0.extend(secret.values());
+        words.0.extend(self.commitment().values());
+        hash(3, &words.0)
     }
 }
 
@@ -193,14 +232,31 @@ pub struct Spend {
     pub path: [Digest; TREE_DEPTH],
 }
 
+impl Drop for Spend {
+    fn drop(&mut self) {
+        wipe_fields(&mut self.secret.0);
+        self.index.zeroize();
+        for sibling in &mut self.path {
+            wipe_fields(&mut sibling.0);
+        }
+        // The note's own Drop runs after this method.
+    }
+}
+
 impl Spend {
-    fn words(&self) -> Vec<BFieldElement> {
-        let mut words = self.note.words();
+    fn append_words(&self, words: &mut Vec<BFieldElement>) {
+        self.note.append_words(words);
         words.extend(self.secret.values());
         words.push(bfe!(self.index));
         for sibling in &self.path {
             words.extend(sibling.values());
         }
+    }
+
+    #[cfg(test)]
+    fn words(&self) -> Vec<BFieldElement> {
+        let mut words = Vec::with_capacity(178);
+        self.append_words(&mut words);
         words
     }
 }
@@ -391,7 +447,8 @@ impl Payment {
     }
 
     pub fn claim(&self) -> Result<Claim, &'static str> {
-        Ok(Claim::about_program(&payment_program(self)?).with_input(self.words()))
+        let (_, base_claim) = cached_payment_program(self)?;
+        Ok(base_claim.with_input(self.words()))
     }
 
     /// Call before adding envelopes: fixed statement plus length-prefixed base effects.
@@ -408,7 +465,33 @@ impl Payment {
     }
 }
 
+fn cached_payment_program(payment: &Payment) -> Result<(Program, Claim), &'static str> {
+    payment.check_shape()?;
+    let key = (
+        payment.action as u8,
+        payment.nullifiers.len(),
+        payment.commitments.len(),
+    );
+    static CACHE: OnceLock<Mutex<BTreeMap<(u8, usize, usize), (Program, Claim)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.get(&key) {
+            return Ok(entry.clone());
+        }
+    }
+    let program = build_payment_program(payment)?;
+    let claim = Claim::about_program(&program);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (program.clone(), claim.clone()));
+    }
+    Ok((program, claim))
+}
+
 pub fn payment_program(payment: &Payment) -> Result<Program, &'static str> {
+    Ok(cached_payment_program(payment)?.0)
+}
+
+fn build_payment_program(payment: &Payment) -> Result<Program, &'static str> {
     payment.check_shape()?;
     let inputs = payment.nullifiers.len();
     let outputs = payment.commitments.len();
@@ -491,7 +574,28 @@ pub fn payment_program(payment: &Payment) -> Result<Program, &'static str> {
     Ok(Program::from_code(&code).expect("locally generated bounded payment program"))
 }
 
+/// Regtest payment profile. Select 86 FRI queries at expansion 8 (Triton
+/// rounds down when dividing the parameter by log2(expansion)). This is
+/// a conjectured setting, not a bound on end-to-end quantum soundness.
+pub fn payment_parameters() -> Stark {
+    const LOG_EXPANSION: usize = 3;
+    const QUERIES: usize = 86;
+    const TARGET: usize = 128;
+    const _: () = assert!(QUERIES * LOG_EXPANSION >= 2 * TARGET);
+    const _: () = assert!(triton_vm::fri::GRINDING_BITS >= 16);
+    Stark::new(QUERIES * LOG_EXPANSION, LOG_EXPANSION)
+}
+
 pub fn prove_payment(
+    payment: &Payment,
+    spends: &[Spend],
+    outputs: &[Note],
+) -> Result<Proof, &'static str> {
+    prove_with_parameters(payment_parameters(), payment, spends, outputs)
+}
+
+fn prove_with_parameters(
+    parameters: Stark,
     payment: &Payment,
     spends: &[Spend],
     outputs: &[Note],
@@ -499,18 +603,23 @@ pub fn prove_payment(
     if spends.len() != payment.nullifiers.len() || outputs.len() != payment.commitments.len() {
         return Err("witness count mismatch");
     }
-    let words: Vec<_> = spends
-        .iter()
-        .flat_map(Spend::words)
-        .chain(outputs.iter().flat_map(Note::words))
-        .collect();
-    triton_vm::prove(
-        Stark::default(),
-        &payment.claim()?,
-        payment_program(payment)?,
-        words.into(),
-    )
-    .map_err(|_| "payment witness does not satisfy the native relation")
+    let claim = payment.claim()?;
+    let program = payment_program(payment)?;
+    // Avoid reallocating secret-filled buffers. Triton takes ownership of
+    // its own copy. It can retain further trace copies until worker exit.
+    let mut words = Zeroizing::new(PrivateWords(Vec::with_capacity(
+        178 * spends.len() + 12 * outputs.len(),
+    )));
+    for spend in spends {
+        spend.append_words(&mut words.0);
+    }
+    for output in outputs {
+        output.append_words(&mut words.0);
+    }
+    let witness = NonDeterminism::from(words.0.as_slice());
+    drop(words);
+    triton_vm::prove(parameters, &claim, program, witness)
+        .map_err(|_| "payment witness does not satisfy the native relation")
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -561,7 +670,7 @@ impl Pool {
         }
         let proof =
             crate::decode_proof_bytes(bytes).map_err(|_| "invalid bounded proof encoding")?;
-        if !triton_vm::verify(Stark::default(), &claim, &proof) {
+        if !triton_vm::verify(payment_parameters(), &claim, &proof) {
             return Err("invalid payment proof");
         }
         let balance = self
@@ -903,6 +1012,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fixed_profile_rejects_downgrades() {
+        let parameters = payment_parameters();
+        assert_eq!(parameters.fri_expansion_factor, 8);
+        assert_eq!(parameters.num_collinearity_checks, 86);
+        assert_eq!(parameters.security_level, 258);
+        assert_eq!(triton_vm::fri::GRINDING_BITS, 16);
+        let (_, claim, proof) = crate::sample_proof();
+        assert!(!triton_vm::verify(parameters, &claim, &proof));
+    }
+
+    #[test]
+    fn grinding_nonce_is_mandatory_and_bound() {
+        use triton_vm::proof_item::ProofItem;
+        use triton_vm::proof_stream::ProofStream;
+        let (parameters, claim, proof) = crate::sample_proof();
+        assert!(triton_vm::verify(parameters, &claim, &proof));
+        let mut stream = ProofStream::try_from(&proof).unwrap();
+        let index = stream
+            .items
+            .iter()
+            .position(|item| matches!(item, ProofItem::GrindingNonce(_)))
+            .unwrap();
+        use triton_vm::error::{FriValidationError, VerificationError};
+        let ProofItem::GrindingNonce(nonce) = stream.items[index] else {
+            unreachable!()
+        };
+        // Changing the nonce must invalidate the proof even if the altered
+        // value happens to meet the target. Also exercise the actual work
+        // check, independently of the opening authentication failure.
+        let mut rejected_work = false;
+        for mask in [1, 2, 4, 8] {
+            stream.items[index] = ProofItem::GrindingNonce(nonce ^ mask);
+            let error = parameters
+                .verify(&claim, &Proof::from(&stream))
+                .unwrap_err();
+            rejected_work |= matches!(
+                error,
+                VerificationError::FriValidationError(FriValidationError::InvalidGrindingNonce)
+            );
+        }
+        assert!(rejected_work);
+        stream.items.remove(index);
+        assert!(!triton_vm::verify(
+            parameters,
+            &claim,
+            &Proof::from(&stream)
+        ));
+    }
+
+    // Exercise the fixed payment profile and reject the previous
+    // verifier. A higher FRI setting alone cannot certify quantum soundness.
+    #[test]
+    #[ignore = "large offline payment proof, run in release mode"]
+    fn measure_high_query_payment() {
+        let (payment, spends, outputs) = public_payment_fixture();
+        let parameters = payment_parameters();
+        assert_eq!(parameters.num_collinearity_checks, 86);
+        let proof = prove_with_parameters(parameters, &payment, &spends, &outputs).unwrap();
+        let bytes = crate::encode_proof_bytes(&proof).len();
+        eprintln!(
+            "FRI expansion {}, queries {}, proof bytes {}, current limit {}",
+            parameters.fri_expansion_factor,
+            parameters.num_collinearity_checks,
+            bytes,
+            crate::MAX_PROOF_FILE_BYTES,
+        );
+        let claim = payment.claim().unwrap();
+        assert!(triton_vm::verify(parameters, &claim, &proof));
+        assert!(bytes <= crate::MAX_PROOF_FILE_BYTES);
+        assert!(!triton_vm::verify(Stark::default(), &claim, &proof));
+    }
+
+    #[test]
     fn encrypted_fake_payment_lifecycle() {
         assert_eq!(payment_demo().unwrap(), 9);
     }
@@ -1065,10 +1247,8 @@ mod tests {
         assert!(pool.apply(&deposit, &bytes).is_err());
         assert!(pool == before);
 
-        let alice = Spend {
-            path: pool.tree.path(0).unwrap(),
-            ..first
-        };
+        let mut alice = first;
+        alice.path = pool.tree.path(0).unwrap();
         let bob_secret = Digest::new([bfe!(4); 5]);
         let bob_note = Note {
             value: 90,
@@ -1113,10 +1293,18 @@ mod tests {
         }
         let mut wrong_context = transfer.claim().unwrap();
         wrong_context.input[0] += bfe!(1);
-        assert!(!triton_vm::verify(Stark::default(), &wrong_context, &proof));
+        assert!(!triton_vm::verify(
+            payment_parameters(),
+            &wrong_context,
+            &proof
+        ));
         let mut wrong_version = transfer.claim().unwrap();
         wrong_version.input[8] += bfe!(1);
-        assert!(!triton_vm::verify(Stark::default(), &wrong_version, &proof));
+        assert!(!triton_vm::verify(
+            payment_parameters(),
+            &wrong_version,
+            &proof
+        ));
         pool.apply(&transfer, &bytes).unwrap();
         assert_eq!(pool.balance, 99);
         let before = pool.clone();
@@ -1162,11 +1350,10 @@ mod tests {
             owner_lock: first.note.owner_lock,
         };
         tree.append(second_note.commitment()).unwrap();
+        let mut initial = first;
+        initial.path = tree.path(0).unwrap();
         let spends = [
-            Spend {
-                path: tree.path(0).unwrap(),
-                ..first
-            },
+            initial,
             Spend {
                 note: second_note,
                 secret: Digest::new([bfe!(1); 5]),
@@ -1243,7 +1430,7 @@ mod tests {
                         println!("native_two_input_proof_bytes: {}", bytes.len());
                         let decoded = crate::decode_proof_bytes(&bytes).unwrap();
                         assert!(triton_vm::verify(
-                            Stark::default(),
+                            payment_parameters(),
                             &payment.claim().unwrap(),
                             &decoded
                         ));
@@ -1310,11 +1497,10 @@ mod tests {
             ..spend.note.clone()
         };
         tree.append(second.commitment()).unwrap();
+        let mut initial = spend;
+        initial.path = tree.path(0).unwrap();
         let spends = [
-            Spend {
-                path: tree.path(0).unwrap(),
-                ..spend
-            },
+            initial,
             Spend {
                 note: second.clone(),
                 secret: Digest::new([bfe!(1); 5]),
@@ -1391,7 +1577,7 @@ mod tests {
     #[test]
     fn imbalanced_payment_fails_inside_vm() {
         let (_, spend) = fixture(7);
-        let mut note = spend.note;
+        let mut note = spend.note.clone();
         let mut payment = Payment {
             action: Action::Deposit,
             root: NoteTree::default().root(),

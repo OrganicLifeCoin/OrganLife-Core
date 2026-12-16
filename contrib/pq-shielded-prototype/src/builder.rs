@@ -190,7 +190,7 @@ pub fn prove_request(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
     if proof_bytes.is_empty() || proof_bytes.len() > crate::MAX_PROOF_FILE_BYTES {
         return Err("generated proof exceeds bounded encoding");
     }
-    if !triton_vm::verify(Stark::default(), &prepared.payment.claim()?, &proof) {
+    if !triton_vm::verify(crate::payment::payment_parameters(), &prepared.payment.claim()?, &proof) {
         return Err("generated payment proof failed verification");
     }
     Ok((
@@ -247,6 +247,7 @@ mod tests {
     }
 
     fn prove_abi(bytes: &[u8]) -> (Payment, Vec<u8>) {
+        let _test = crate::ffi::PROVE_ABI_TEST_LOCK.lock().unwrap();
         let mut statement = vec![0x52; crate::ffi::MAX_STATEMENT_BYTES];
         let mut proof = vec![0x63; crate::MAX_PROOF_FILE_BYTES];
         let mut statement_len = usize::MAX;
