@@ -6,29 +6,25 @@ Its code comes from PIVX and Bitcoin.
 
 ## Network status
 
-This README describes v1.12.0, the fresh mainnet and the existing PQ testnet.
-Mainnet launch is scheduled for 2026-09-16 14:00 UTC (16:00 Europe/Prague).
-The node can start before launch for wallet and operator preparation.
-It must not accept or create mainnet blocks before launch time.
-Testnet keeps its existing pinned checkpoint.
-Mainnet includes two bootstrap peers on port `43721`.
+This development tree disables shielded payments on mainnet and testnet.
+The activation dates in v1.12.0 no longer apply to this code. Nodes running
+v1.12.0 still enforce their old schedule and can disagree with this build.
+Coordinate any public rollout before using these consensus changes.
 
-## Required upgrade for shielded payments
+The consensus changes for governance, staking, committee size, service ports,
+verification cost, v2 transfers, and finality apply from mainnet height 0, testnet height 240,000
+and regtest height 288. Rebuild existing mainnet indexes with
+`-reindex` and verify all historical blocks before rollout. Old binaries
+cannot reliably disconnect blocks that use the new sparse undo format.
+Regtest initializes the shielded pool at height 200. See the [network reference](doc/pq-only.md).
 
-Upgrade nodes, wallets, staking hosts, masternodes and indexers before activation.
-Version 1.12.0 changes consensus. Older validators reject the first block with
-a PQ shielded payment and can follow an incompatible chain.
+Wallets encrypted or rewrapped with this build use Argon2id and XChaCha20-Poly1305
+for the master key. Older releases cannot unlock them. Keep a verified backup
+and make a new backup after every new key or receiver.
 
-| Network | First eligible block | Receiver prefix |
-| --- | --- | --- |
-| Testnet | Parent median time at least 2026-12-19 00:00 UTC | `olcshtest1` |
-| Mainnet | Parent median time at least 2027-01-09 00:00 UTC | `olcsh1` |
-| Regtest | Height 200 | `olcshreg1` |
-
-The parent median covers the previous 11 blocks. Local clocks do not activate
-payments. The wallet can spend after the activation block has initialized the
-pool. Back up the wallet after generating a receiver. See the [network reference](doc/pq-only.md)
-for compatibility, fee and resource limits.
+The experimental [encrypted transport](doc/pq-only.md#experimental-encrypted-transport)
+requires both endpoints to opt in with `-pqtransport=1`. Standard peers use
+plaintext. Encrypted mode has no automatic fallback.
 
 ## Post-quantum security
 
@@ -83,8 +79,9 @@ The Qt wallet uses the normal Dashboard, Send, Receive, and transaction-history 
 PQ payments do not require a separate wallet screen.
 The wallet also provides coin control and shows immature rewards.
 
-Each receive key and change key has an independent ML-DSA-44 seed.
-The wallet stores these seeds. Encryption is optional.
+By default each receive and change key has an independent ML-DSA-44 seed.
+Fully unlocked encrypted wallets on POSIX can opt into [24-word PQ recovery](doc/pq-only.md#deterministic-pq-recovery).
+The phrase covers only keys derived after setup. Keep a complete wallet backup.
 A legacy private-key export or a BIP32 seed cannot replace a PQ wallet backup.
 
 Qt and the daemon create a wallet on first start. By default, they keep up to
@@ -111,9 +108,11 @@ Loss of the private keys can prevent access to your coins.
 
 | Command | Purpose |
 | --- | --- |
+| `setuppqhd` | Create or restore a PQ phrase through a private local file on POSIX |
 | `getnewpqaddress` | Create a receive address; an additional backup destination is optional |
 | `listpqaddresses` | List PQ addresses |
 | `listpqunspent` | List unspent PQ outputs |
+| `sendpqmany` | Send a v2 payment to up to 15 PQ addresses with one output reserved for change |
 | `sendpqtoaddress` | Send a PQ payment; an additional backup destination is optional |
 | `backupwallet` | Save a wallet backup |
 | `getstakingstatus` | Show the staking status |
@@ -245,10 +244,13 @@ cd OrganicLifeCoin
 ### Build a development wallet
 
 ```bash
-./build.sh
+./autogen.sh
+./configure --without-libs --with-gui=qt6 --enable-tests --enable-mining-rpc
+make -j4
 ```
 
-The development script uses vcpkg and writes its output to `build/`.
+Autotools is the supported build system. The obsolete CMake and vcpkg entry
+points have been retired. The mining RPC is needed for the functional suite.
 
 ### Build with static dependencies
 
@@ -261,7 +263,6 @@ It writes the Qt wallet to `src/qt/`.
 
 | Script | Purpose |
 | --- | --- |
-| `build.sh` | Development build |
 | `scripts/build-depends.sh` | Build with static dependencies |
 | `scripts/build-depends-aarch64.sh` | ARM64 cross-build |
 | `scripts/build-depends-windows.sh` | Windows cross-build |

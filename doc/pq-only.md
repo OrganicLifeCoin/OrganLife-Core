@@ -5,19 +5,15 @@ staking, operator signatures, and governance. This is a clean incompatible
 chain. Legacy wallets, addresses, transactions, staking, multisig, Sapling
 payments, delegation, WIF, and BIP32 seeds are not accepted.
 
-## PQ shielded payments in 1.12.0
+## PQ shielded payments on regtest
 
-This release is a consensus upgrade. The parent block's median time past must
-reach 1797638400 on testnet (19 December 2026, 00:00 UTC) or 1799452800 on
-mainnet (9 January 2027, 00:00 UTC). Regtest retains height 200. The node
-checks the candidate branch, including during reindex and reorganization.
-The first eligible block initializes the pool even when it contains no payments.
-
-Upgrade every validator before its network's threshold. Stop staking on old
-binaries. Confirm the network and synchronized tip with `getblockchaininfo`
-and check the tip's `mediantime` using `getblockheader`. A wallet backup must
-include each new receiver key. Older versions do not support these records.
-After restoring an encrypted wallet, fully unlock it and rescan before spending.
+Mainnet and testnet reject shielded payments at every height in this tree.
+Do not use the former v1.12.0 dates to plan an upgrade. Existing v1.12.0
+nodes still use those dates. A coordinated release is required before any
+public activation. On regtest the pool initializes at height 200.
+The new experimental proof parameters reject old regtest proofs. Use fresh
+disposable regtest data. The 128-bit PQ soundness target remains unverified. Each backup
+must include all receiver keys. Fully unlock and rescan after restoring.
 
 Use Rust 1.91.1 with the locked node manifest. Run `./autogen.sh`, configure
 with `--without-libs` and rebuild. Shielded verification is mandatory. The
@@ -26,17 +22,48 @@ with these binaries.
 
 In Receive choose Shielded and generate an address. In Send the selected tab
 sets the source. The recipient address determines whether the output is
-transparent or private. The wallet selects at most two inputs, pays 0.02 OLC
-and returns change to an input key. This may link transparent change to its
-source. For explicit inputs, see the [wallet RPC](../contrib/pq-shielded-prototype/README.md#private-wallet-payments).
+transparent or private. The Qt shielded flow selects at most two inputs,
+lets the sender edit the total fee (default 0.02 OLC), creates fresh
+change and shuffles shielded outputs.
+The [wallet RPC](../contrib/pq-shielded-prototype/README.md#private-wallet-payments)
+requires explicit outputs including change.
 Addresses bind the public receiver to its network with Base58Check.
 
-One shielded transaction fits in the mempool and one in each block. Funding
-must be confirmed. Proofs can reach 1 MiB and proving requires several GiB
-of memory. The default shielded relay floor is 1,000 base units per kB.
+The regtest queue admits one shielded transaction per 36 MB of
+`-maxmempool`, clamped to 1–32 entries (eight by default). A replacement
+may displace one conflicting shielded transaction or, when full, the
+lowest-fee eligible entry. Its fee rate must increase and the absolute fee
+increase must cover the relay floor for the new transaction (minimum one
+base unit). Transparent transactions and entries with descendants cannot be
+displaced this way. Block templates select one eligible proof by fee.
+Funding must be confirmed. Nodes do not store shielded orphans.
+Proofs can reach 1 MiB. The default shielded relay floor is 1,000 base units per kB.
 Explicit `-minrelaytxfee` and `-blockmaxsize` settings can prevent inclusion.
 Transparent payments retain their existing fee policy. Fees, timing, input
 and output counts, deposits and withdrawals remain observable.
+
+Wallet proving runs in a child process on macOS and Linux with glibc 2.34
+or newer. The worker disables Triton trace caching to reduce peak memory
+at the cost of extra computation. Unsupported hosts fail the job. The worker receives private inputs
+through a socket and has a ten-minute deadline. It shares the user's OS
+permissions. A separate process limits the effects of a prover crash but
+cannot guarantee that a machine under memory pressure will stay responsive.
+
+On regtest, fully unlock an encrypted wallet and use
+`walletshieldedexperiment loadview` to retain incoming viewing keys for
+the current receivers in memory. This explicitly permits incoming detection
+and amount lookup while locked or staking. Use
+`walletshieldedexperiment incoming '{"txid":"…"}'` for a wallet transaction.
+The result cannot tell whether a note was spent. Use `clearview` or restart
+to remove viewing keys. Load again after adding receivers. A full unlock
+and rescan recover missed transactions.
+
+For encrypted wallets a full unlock also allows reading a fixed-size encrypted
+note and nullifier cache in `wallet.dat`. Each entry authenticates the transaction,
+network and receiver set. A missing or damaged entry is rebuilt from the stored
+transaction. Spend status, position and pending reservations are checked live.
+The wallet clears its normal scanning keys on lock. Only explicitly loaded
+viewing keys can persist in memory until `clearview` or exit.
 
 ## Network profiles
 
@@ -90,8 +117,7 @@ not be used as mainnet recovery controls.
 Wallet encryption is optional. Encrypted wallets require full unlock before
 creating an address or sending a payment. The Qt
 Dashboard, Send, Receive, and history screens use the PQ path automatically.
-Each receive and change key has an independent ML-DSA-44 seed stored in the
-wallet. A text private-key export, WIF, or BIP32 seed cannot replace
+By default, the wallet stores an independent ML-DSA-44 seed for each key. A text private-key export, WIF, or BIP32 seed cannot replace
 a PQ wallet backup.
 
 Qt and the daemon create the wallet on first start. Automatic backups are on
@@ -101,6 +127,12 @@ before use. Set `createwalletbackups=0` to opt out. A separate backup destinatio
 is optional; if requested, it must succeed before the address or transaction is
 exposed. Unencrypted wallets produce unencrypted backups.
 Encrypting the wallet later does not encrypt its older backup files.
+After encryption or a passphrase change, make and verify a new backup.
+Secure older copies separately, including snapshots in `backups`. Changing
+the passphrase rotates the master key and re-encrypts the live wallet.
+Older backups still hold the old keys. A copy containing HD entropy can
+also derive later keys from that phrase. Move funds to an independent
+wallet if the phrase or an earlier backup was exposed.
 
 Automatic snapshots create a new file, flush it, compare it with the wallet checkpoint, and
 do not replace existing files or links. A failed snapshot may leave an
@@ -119,6 +151,7 @@ Useful RPCs are:
 - `listpqaddresses`
 - `listpqunspent`
 - `sendpqtoaddress address amount ( backup_destination selected_inputs )`
+- `sendpqmany {"address":amount,...} ( backup_destination selected_inputs )`
 - `backupwallet destination`
 - `getstakingstatus`
 
@@ -168,11 +201,61 @@ device paths, aliases, wrong sizes, and concurrent writers are rejected.
 Native Windows checks use handle-based security inspection. Cross-compilation
 does not qualify runtime behavior; run the native executable on local NTFS.
 
+## Deterministic PQ recovery
+
+Start with a fully unlocked encrypted wallet without an existing
+PQ phrase. In Qt, open the wallet backup settings and choose **Create
+recovery phrase** or **Restore from file**. On Windows use a private
+directory on a fixed local NTFS volume. The file must have a private ACL
+and cannot be a reparse point. Native Windows runtime qualification is pending.
+
+For RPC, check the `pqhd` flag in `getwalletinfo`. Run the following commands
+on **separate wallets** for creation and recovery, respectively.
+
+```text
+setuppqhd create "/absolute/private/new.words"
+setuppqhd restore "/absolute/private/new.words" 20
+```
+
+The file is on the node host. Creation requires a new path and writes
+**plaintext** with owner-only permissions. Anyone with the words can derive
+the keys. Use a private directory on protected storage. Keep the phrase
+offline and never paste it into the console. Restore requires a regular
+owner-only file without symlinks or additional hard links.
+
+The 24 English words encode 256 bits and a checksum using the
+[BIP39 word list and checksum](https://bips.dev/39/). OrganicLife takes the
+decoded entropy directly into HKDF-SHA512 with the network genesis as salt.
+It uses separate receive, change, operator and shielded branches. Generic
+BIP39 wallets use a different key derivation and cannot reproduce these keys.
+
+Restore needs the complete confirmed block history. Each branch stops after
+the configured number of consecutive unused keys (default 20, range 1–1,000).
+Cancelling a new unused address rolls back the counter only if that key
+is still the most recent on its branch. Choose a gap larger than any unused
+run before a used key. Later unused
+addresses may be issued again. A phrase cannot restore older random keys,
+labels, unused keys or an operator's finality journal. Preserve and test full
+wallet backups. Do not start a recovered operator with an old signing journal.
+
 ## Transactions and consensus
 
-PQ transfers use transaction version 3, type 8, and payload version 1. Transfer
-mode has one or two ML-DSA inputs and one or two PQ outputs. Stake mode has one
-ML-DSA input, an empty coinstake marker, a staker output, and an optional masternode output. Coinbase and
+PQ transfers use transaction version 3 and type 8. Payload v1 allows two
+inputs. From mainnet height 0, testnet height 240,000 and regtest height 288,
+wallets emit transfer payload v2 with up to 16 inputs and 16 outputs. V1
+allows two outputs. The `sendpqmany` RPC pays up to 15 distinct recipients
+in one v2 transaction, reserving one output for change. V1 keeps its historical hash. Masternode and
+governance wallet operations also use v2 from the same heights, with up to
+16 inputs, two outputs and a 76,000-byte limit. Their txid commits to the
+operation data and excludes trailing role or vote signatures. All of these
+v2 txids exclude the input authorization witnesses. The wtxid hashes the complete wire bytes.
+Block Merkle proofs use the full witness hash. Outpoints use the txid.
+Qt backup settings offer **Consolidate outputs** for same-address UTXOs.
+Consolidation takes up to two inputs before hardening and 16 afterwards.
+
+At a PoS transition with hardening active and retargeting enabled, the first
+PoS target resets to `posLimitV2`. Staking coinbase outputs requires both
+coinbase maturity and the staking depth. Stake mode has one ML-DSA input, an empty coinstake marker, a staker output, and an optional masternode output. Coinbase and
 stake rewards use PQ outputs, and matured rewards require ML-DSA authorization.
 
 Transaction, block, Merkle, and staking identifiers retain 256-bit hashes.
@@ -188,8 +271,7 @@ removal preserve the registry invariants. Automatic wallet funding and staking
 exclude collateral, including revoked collateral. Explicit coin control may
 select confirmed collateral and deliberately remove that registration.
 
-The optional `sendpqtoaddress` input list selects one or two unique confirmed
-inputs. No other inputs are added. Malformed, unavailable, locked, or
+The optional `sendpqtoaddress` or `sendpqmany` input list selects unique confirmed inputs up to the active limit. No other inputs are added. Malformed, unavailable, locked, or
 insufficient selections fail before relay. Controller registration uses the
 same automatic backup policy. The Qt dialog asks for fee and action approval.
 
@@ -230,6 +312,30 @@ Service heartbeats and operator proofs bind the genesis, registration, operator
 key, registry sequence, and a recent ancestor. Revocation, rotation, collateral
 immaturity, and stale endpoints invalidate service eligibility. Service proofs
 do not prove endpoint ownership, encryption, rewards, or committee membership.
+
+After hardening, one block may carry up to four sequential finality certificates
+with at most 96 signatures in total. Two conflicting authenticated votes by
+one operator in the same committee, height, round and voting step can be
+included as evidence. The operator loses eligibility for future rewards.
+Collateral stays intact. The owner can replace the operator with a fresh key.
+Disconnecting the evidence block restores the previous registry state.
+
+## Experimental encrypted transport
+
+Start both endpoints with `-pqtransport=1` to require encryption on every
+connection. All profiles default to plaintext. Use `-connect` with upgraded
+peers when testing this mode. A node with no compatible connections cannot
+synchronize or contribute to finality. The transport requires
+an ephemeral ML-KEM-768 exchange before VERSION. Each direction has its own
+ChaCha20-Poly1305 key and sequence counter. Handshake key schedule 1
+requires both encrypted endpoints to upgrade together. After 65,536
+authenticated records in a direction the endpoints derive its next key,
+erase that direction’s old key and continue the sequence counter. The
+derivation adds no fresh entropy. Operator proofs bind the channel.
+Check `pq_encrypted` in `getpeerinfo` after the handshake. Encrypted nodes
+reject plaintext and cannot connect to default-mode nodes. Sizes and timing
+remain visible. Ordinary peers have no authenticated identity. This experimental
+protocol needs independent review before production use.
 
 ## Regtest qualification controls
 

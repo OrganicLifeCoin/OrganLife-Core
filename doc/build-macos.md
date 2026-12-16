@@ -46,38 +46,8 @@ Binaries in `src/`:
 Build (Development)
 -------------------
 
-Faster build for development:
-
-```bash
-# Note: Requires Berkeley DB from Homebrew
-brew install berkeley-db@4
-
-./build.sh
-```
-
-Binaries in `build/`:
-- `build/organiclifed`
-- `build/organiclife-qt`
-
-Build Options
--------------
-
-```bash
-./build-depends.sh --no-gui       # Daemon only
-./build-depends.sh --debug        # Debug build
-./build-depends.sh --clean        # Clean rebuild
-./build-depends.sh --jobs 4       # Limit parallel jobs
-```
-
-CMake Presets
--------------
-
-With CMake 3.14+:
-
-```bash
-cmake --preset=vcpkg              # Configure
-cmake --build --preset=vcpkg      # Build
-```
+Use the [Autotools instructions](../README.md#build-a-development-wallet)
+with the dependencies in [the macOS guide](build-osx.md).
 
 Running
 -------
