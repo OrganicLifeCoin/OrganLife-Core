@@ -1713,10 +1713,9 @@ unset PKG_CONFIG_PATH
 PKG_CONFIG_PATH="$PKGCONFIG_PATH_TEMP"
 export PKG_CONFIG_PATH
 
-PKGCONFIG_LIBDIR_TEMP="$PKG_CONFIG_LIBDIR"
-unset PKG_CONFIG_LIBDIR
-PKG_CONFIG_LIBDIR="$PKGCONFIG_LIBDIR_TEMP"
-export PKG_CONFIG_LIBDIR
+dnl Leave PKG_CONFIG_LIBDIR unset for native builds. Exporting an empty
+dnl value hides the default search paths from subprojects such as chiabls.
+dnl Cross-build config.site files already export their target directories.
 
 if test x$need_bundled_univalue = xyes; then
   AC_CONFIG_SUBDIRS([src/univalue])
