@@ -75,7 +75,6 @@ bool FillPQMasternodePayment(CMutableTransaction& coinbase, CMutableTransaction*
     return true;
 }
 
-namespace {
 CAmount GetGovernanceCapacity(int nHeight, CAmount nChainMinted, CAmount nBaseIssuance)
 {
     const auto& consensus = Params().GetConsensus();
@@ -89,7 +88,6 @@ CAmount GetGovernanceCapacity(int nHeight, CAmount nChainMinted, CAmount nBaseIs
     const CAmount nRemainingAfterBase = consensus.nMaxMoneyOut - nChainMinted - nBaseIssuance;
     return nRemainingAfterBase >= nTotalBudget ? nTotalBudget : 0;
 }
-} // namespace
 
 bool IsBlockValueValid(int nHeight, CAmount& nExpectedValue, CAmount nMinted, CAmount& nBudgetAmt,
                        CAmount nChainMinted, CAmount nRecycledFees)
@@ -127,9 +125,10 @@ bool IsBlockValueValid(int nHeight, CAmount& nExpectedValue, CAmount nMinted, CA
             fUsingBudgetWindowFallback = true;
         }
     } else {
+#ifndef OLC_PQ_DAEMON
         // we're synced and have data so check the budget schedule
-        // if the superblock spork is enabled
-        if (sporkManager.IsSporkActive(SPORK_13_ENABLE_SUPERBLOCKS)) {
+        // if the superblock spork is enabled (always enabled on PQ-only chains)
+        if (Params().SupportsPQ() || sporkManager.IsSporkActive(SPORK_13_ENABLE_SUPERBLOCKS)) {
             // add current payee amount to the expected block value
             if (g_budgetman.GetExpectedPayeeAmount(nHeight, nBudgetAmt)) {
                 if (nGovernanceCapacity > 0 && nBudgetAmt <= nGovernanceCapacity) {
@@ -139,6 +138,7 @@ bool IsBlockValueValid(int nHeight, CAmount& nExpectedValue, CAmount nMinted, CA
                 }
             }
         }
+#endif
     }
 
     if (nMinted < 0 && consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_V5_3)) {
@@ -184,7 +184,7 @@ bool IsBlockPayeeValid(const CBlock& block, const CBlockIndex* pindexPrev)
 
     //check if it's a budget block
     if (fTierTwoSynced && nGovernanceCapacity > 0 &&
-            sporkManager.IsSporkActive(SPORK_13_ENABLE_SUPERBLOCKS)) {
+            (Params().SupportsPQ() || sporkManager.IsSporkActive(SPORK_13_ENABLE_SUPERBLOCKS))) {
         if (g_budgetman.IsBudgetPaymentBlock(nBlockHeight)) {
             transactionStatus = g_budgetman.IsTransactionValid(txNew, block.GetHash(), nBlockHeight);
             if (transactionStatus == TrxValidationStatus::Valid) {
@@ -193,7 +193,7 @@ bool IsBlockPayeeValid(const CBlock& block, const CBlockIndex* pindexPrev)
 
             if (transactionStatus == TrxValidationStatus::InValid) {
                 LogPrint(BCLog::MASTERNODE,"Invalid budget payment detected %s\n", txNew.ToString().c_str());
-                if (sporkManager.IsSporkActive(SPORK_9_MASTERNODE_BUDGET_ENFORCEMENT))
+                if (Params().SupportsPQ() || sporkManager.IsSporkActive(SPORK_9_MASTERNODE_BUDGET_ENFORCEMENT))
                     return false;
 
                 LogPrint(BCLog::MASTERNODE,"Budget enforcement is disabled, accepting block\n");
@@ -223,7 +223,7 @@ bool IsBlockPayeeValid(const CBlock& block, const CBlockIndex* pindexPrev)
         }
     }
 
-    if (sporkManager.IsSporkActive(SPORK_8_MASTERNODE_PAYMENT_ENFORCEMENT))
+    if (Params().SupportsPQ() || sporkManager.IsSporkActive(SPORK_8_MASTERNODE_PAYMENT_ENFORCEMENT))
         return false;
     LogPrint(BCLog::MASTERNODE,"Masternode payment enforcement is disabled, accepting block\n");
     return true;
@@ -235,7 +235,7 @@ void FillBlockPayee(CMutableTransaction& txCoinbase, CMutableTransaction& txCoin
     const int nHeight = pindexPrev->nHeight + 1;
     const CAmount nBlockValue = GetBlockValue(nHeight, pindexPrev->nChainMinted);
     const CAmount nGovernanceCapacity = GetGovernanceCapacity(nHeight, pindexPrev->nChainMinted, nBlockValue);
-    if (!sporkManager.IsSporkActive(SPORK_13_ENABLE_SUPERBLOCKS) ||           // if superblocks are not enabled
+    if ((!Params().SupportsPQ() && !sporkManager.IsSporkActive(SPORK_13_ENABLE_SUPERBLOCKS)) ||           // if superblocks are not enabled
             // ... or this is not a superblock
             !g_budgetman.FillBlockPayee(txCoinbase, txCoinstake, nHeight, fProofOfStake,
                                         nBlockValue, nGovernanceCapacity) ) {
@@ -249,7 +249,7 @@ bool CanBuildRequiredMasternodePayment(const CBlockIndex* pindexPrev)
     if (!pindexPrev)
         return false;
 
-    if (Params().IsRegTestNet() || (Params().IsTestnet() && !deterministicMNManager))
+    if (Params().SupportsPQ() || Params().IsRegTestNet() || (Params().IsTestnet() && !deterministicMNManager))
         return true;
 
     const int nHeight = pindexPrev->nHeight + 1;
@@ -278,7 +278,7 @@ bool CanBuildRequiredMasternodePayment(const CBlockIndex* pindexPrev)
 
 std::string GetRequiredPaymentsString(int nBlockHeight)
 {
-    if (sporkManager.IsSporkActive(SPORK_13_ENABLE_SUPERBLOCKS) && g_budgetman.IsBudgetPaymentBlock(nBlockHeight)) {
+    if ((Params().SupportsPQ() || sporkManager.IsSporkActive(SPORK_13_ENABLE_SUPERBLOCKS)) && g_budgetman.IsBudgetPaymentBlock(nBlockHeight)) {
         return g_budgetman.GetRequiredPaymentsString(nBlockHeight);
     } else {
         return masternodePayments.GetRequiredPaymentsString(nBlockHeight);
@@ -404,7 +404,7 @@ void CMasternodePayments::FillBlockPayee(CMutableTransaction& txCoinbase, CMutab
 
 std::string CMasternodePayments::GetRequiredPaymentsString(int nBlockHeight)
 {
-    if (!deterministicMNManager->LegacyMNObsolete()) {
+    if (!deterministicMNManager || !deterministicMNManager->LegacyMNObsolete()) {
         return "Unknown";
     }
 
@@ -456,6 +456,7 @@ std::string CMasternodePayments::GetRequiredPaymentsString(int nBlockHeight)
 bool CMasternodePayments::IsTransactionValid(const CTransaction& txNew, const CBlockIndex* pindexPrev)
 {
     const int nBlockHeight = pindexPrev->nHeight + 1;
+    if (!deterministicMNManager) return Params().SupportsPQ() || Params().IsTestnet();
     if (deterministicMNManager->LegacyMNObsolete(nBlockHeight)) {
         std::vector<CTxOut> vecMnOuts;
         if (!GetMasternodeTxOuts(pindexPrev, vecMnOuts)) {

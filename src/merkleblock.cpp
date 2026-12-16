@@ -46,11 +46,13 @@ CMerkleBlock::CMerkleBlock(const CBlock& block, CBloomFilter* filter, const std:
             vMatch.push_back(true);
         } else if (filter && filter->IsRelevantAndUpdate(*block.vtx[i])) {
             vMatch.push_back(true);
-            vMatchedTxn.emplace_back(i, hash);
+            // The filter matches stable txids. The returned proof commits
+            // to witness hashes, so report the same leaf as ExtractMatches.
+            vMatchedTxn.emplace_back(i, block.vtx[i]->GetWitnessHash());
         } else {
             vMatch.push_back(false);
         }
-        vHashes.push_back(hash);
+        vHashes.push_back(block.vtx[i]->GetWitnessHash());
     }
 
     txn = CPartialMerkleTree(vHashes, vMatch);

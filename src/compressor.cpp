@@ -44,7 +44,11 @@ static bool IsToPubKey(const CScript& script, CPubKey &pubkey)
     }
     if (script.size() == 67 && script[0] == 65 && script[66] == OP_CHECKSIG && script[1] == 0x04) {
         pubkey.Set(&script[1], &script[66]);
+#ifndef OLC_PQ_DAEMON
         return pubkey.IsFullyValid(); // if not fully valid, a case that would not be compressible
+#else
+        return false;
+#endif
     }
     return false;
 }
@@ -118,6 +122,7 @@ bool DecompressScript(CScript& script, unsigned int nSize, const std::vector<uns
         return true;
     case 0x04:
     case 0x05:
+#ifndef OLC_PQ_DAEMON
         unsigned char vch[33] = {};
         vch[0] = nSize - 2;
         memcpy(&vch[1], in.data(), 32);
@@ -130,6 +135,9 @@ bool DecompressScript(CScript& script, unsigned int nSize, const std::vector<uns
         memcpy(&script[1], pubkey.begin(), 65);
         script[66] = OP_CHECKSIG;
         return true;
+#else
+        return false;
+#endif
     }
     return false;
 }

@@ -701,7 +701,8 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
 
         entry.pushKV("data", EncodeHexTx(tx));
 
-        entry.pushKV("hash", txHash.GetHex());
+        entry.pushKV("txid", txHash.GetHex());
+        entry.pushKV("hash", tx.GetWitnessHash().GetHex());
 
         UniValue deps(UniValue::VARR);
         for (const CTxIn& in : tx.vin) {
@@ -802,7 +803,7 @@ UniValue preparepqstake(const JSONRPCRequest& request)
         if (!from || !consensus.HasStakeMinAgeOrDepth(height, blockTime, from->nHeight, from->nTime)) continue;
         CGovVoteLockRecord governanceLock;
         if (governanceVoteIndex && governanceVoteIndex->GetLockRecord(outpoint, governanceLock) &&
-            height < static_cast<int>(governanceLock.unlockHeight)) continue;
+            static_cast<int64_t>(height) < static_cast<int64_t>(governanceLock.unlockHeight)) continue;
         if (pq::MasternodesActive(Params(), height)) {
             if (!evoDb) throw JSONRPCError(RPC_MISC_ERROR, "PQ registry is unavailable");
             uint256 registration;

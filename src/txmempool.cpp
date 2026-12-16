@@ -6,6 +6,10 @@
 
 #include "txmempool.h"
 #include <evo/pqmasternode.h>
+#include <evo/governancevoteindex.h>
+#include <evo/governancevotetx.h>
+#include <budget/budgetproposal.h>
+#include <budget/budgetmanager.h>
 
 #include "clientversion.h"
 #include "bls/bls_wrapper.h"
@@ -13,6 +17,7 @@
 #include "evo/specialtx_validation.h"
 #include "evo/providertx.h"
 #include "policy/fees.h"
+#include "policy/policy.h"
 #include "pqtransaction.h"
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
 #include <pqshielded.h>
@@ -441,6 +446,227 @@ void CTxMemPool::removeInvalidPQMN(const CCoinsViewCache& coins, int height)
     }
 }
 
+bool CTxMemPool::GetPQGovClaims(const CTransaction& tx, PQGovClaims& claims, std::string& reason) const
+{
+    claims = {}; reason.clear();
+    pq::Payload payload;
+    if (!pq::DecodePayload(tx, payload) || !pq::IsGovernanceMode(payload.mode)) return true;
+    if (payload.mode == pq::GOVERNANCE_PROPOSAL) {
+        CGovProposalTx proposalPayload;
+        CValidationState state;
+        if (!DecodeGovernanceData(payload, proposalPayload) || !proposalPayload.IsTriviallyValid(state)) {
+            reason = "bad-govtx-proposal-payload";
+            return false;
+        }
+        const CBudgetProposal proposal(proposalPayload.name, proposalPayload.url, proposalPayload.paymentCount,
+                                       pq::GetScript(proposalPayload.recipient), proposalPayload.amount,
+                                       proposalPayload.blockStart, tx.GetHash());
+        claims.mode = payload.mode;
+        claims.proposalHash = proposal.GetHash();
+        return true;
+    }
+    if (payload.mode == pq::GOVERNANCE_LOCK) {
+        CGovVoteLockTx lockPayload;
+        if (!DecodeGovernanceData(payload, lockPayload)) {
+            reason = "bad-govtx-lock-payload";
+            return false;
+        }
+        claims.mode = payload.mode;
+        claims.proposalHash = lockPayload.proposalHash;
+        return true;
+    }
+    if (payload.mode == pq::GOVERNANCE_CAST) {
+        CGovVoteCastTx castPayload;
+        if (!DecodeGovernanceData(payload, castPayload)) {
+            reason = "bad-govtx-cast-payload";
+            return false;
+        }
+        claims.mode = payload.mode;
+        claims.proposalHash = castPayload.proposalHash;
+        claims.lockRefs = std::move(castPayload.lockRefs);
+        return true;
+    }
+    return true;
+}
+
+bool CTxMemPool::ValidatePQGovernanceTx(const CTransaction& tx, const PQGovClaims& claims,
+                                         int height, std::string& reason) const
+{
+    const auto fail = [&](const char* message) { reason = message; return false; };
+    if (!claims.mode) return true;
+    if (claims.mode == pq::GOVERNANCE_PROPOSAL) {
+        pq::Payload payload;
+        CGovProposalTx proposalPayload;
+        if (!pq::DecodePayload(tx, payload) || !DecodeGovernanceData(payload, proposalPayload))
+            return fail("bad-govtx-proposal-payload");
+        if (governanceVoteIndex && governanceVoteIndex->HasProposal(claims.proposalHash))
+            return fail("pqgov-proposal-exists");
+        const auto pending = mapPQProposals.find(claims.proposalHash);
+        if (pending != mapPQProposals.end() && pending->second != tx.GetHash())
+            return fail("pqgov-proposal-pending");
+        if (proposalPayload.blockStart <= uint32_t(height))
+            return fail("bad-govtx-proposal-start");
+        if (Params().PQHardeningActive(height) &&
+            (proposalPayload.paymentCount != 1 ||
+             int64_t(proposalPayload.blockStart) <
+                 int64_t(height) + Params().GetConsensus().nBudgetCycleBlocks / 2))
+            return fail("bad-govtx-establishment");
+        return true;
+    }
+
+    auto loadProposal = [&](const uint256& hash, CBudgetProposal& proposal) {
+        return governanceVoteIndex && governanceVoteIndex->ReadProposal(hash, proposal);
+    };
+    const int freeze = Params().PQHardeningActive(height) ? 6 : 0;
+    if (claims.mode == pq::GOVERNANCE_LOCK) {
+        pq::Payload payload;
+        CGovVoteLockTx lock;
+        if (!pq::DecodePayload(tx, payload) || !DecodeGovernanceData(payload, lock))
+            return fail("bad-govtx-lock-payload");
+        CBudgetProposal proposal;
+        if (!loadProposal(claims.proposalHash, proposal))
+            return fail("bad-govtx-proposal-unknown");
+        if (height >= proposal.GetBlockStart() - freeze)
+            return fail("bad-govtx-voting-closed");
+        if (lock.proposalHash != claims.proposalHash ||
+            lock.lockAmount < GOV_VOTE_LOCK_MIN_AMOUNT || lock.lockAmount > GOV_VOTE_LOCK_MAX_AMOUNT ||
+            lock.lockAmount % COIN != 0 || lock.unlockHeight < GOV_VOTE_LOCK_MIN_UNLOCK_HEIGHT ||
+            lock.ownerKeyId == pq::KeyID{})
+            return fail("bad-govtx-lock-payload");
+        const CScript ownerScript = pq::GetScript(lock.ownerKeyId);
+        uint32_t firstMatch = UINT32_MAX;
+        size_t matches = 0;
+        for (uint32_t i = 0; i < tx.vout.size(); ++i) {
+            if (tx.vout[i].nValue == lock.lockAmount && tx.vout[i].scriptPubKey == ownerScript) {
+                if (!matches++) firstMatch = i;
+            }
+        }
+        if (!matches) return fail("bad-govtx-lock-output");
+        if (Params().PQHardeningActive(height) && matches != 1)
+            return fail("bad-govtx-lock-output");
+        (void)firstMatch;
+        if (lock.unlockHeight <= static_cast<uint32_t>(proposal.GetBlockEnd()))
+            return fail("bad-govtx-unlock-too-early");
+        return true;
+    }
+    if (claims.mode == pq::GOVERNANCE_CAST) {
+        pq::Payload payload;
+        CGovVoteCastTx cast;
+        if (!pq::DecodePayload(tx, payload) || !DecodeGovernanceData(payload, cast))
+            return fail("bad-govtx-cast-payload");
+        CBudgetProposal proposal;
+        if (!loadProposal(claims.proposalHash, proposal))
+            return fail("bad-govtx-proposal-unknown");
+        if (height >= proposal.GetBlockStart() - freeze)
+            return fail("bad-govtx-voting-closed");
+        if (cast.proposalHash != claims.proposalHash)
+            return fail("bad-govtx-cast-payload");
+        const auto signer = pq::GetID(cast.ownerPublicKey, Params().NetworkIDString());
+        if (!signer) return fail("bad-govtx-sig");
+        pq::KeyID owner{};
+        bool ownerSet = false;
+        for (const auto& ref : cast.lockRefs) {
+            const auto pendingCast = mapPQCasts.find(std::make_pair(claims.proposalHash, ref));
+            if (pendingCast != mapPQCasts.end() && pendingCast->second != tx.GetHash())
+                return fail("pqgov-cast-lock-pending");
+            CGovVoteLockRecord record;
+            if (governanceVoteIndex && governanceVoteIndex->GetLockRecord(ref, record)) {
+                if (record.proposalHash != claims.proposalHash)
+                    return fail("bad-govtx-proposal-mismatch");
+                for (const auto& direction : record.proposalVoteDirections)
+                    if (direction.first != record.proposalHash)
+                        return fail("bad-govtx-lock-scope");
+                if (record.HasVotedForProposal(claims.proposalHash))
+                    return fail("pqgov-lock-already-used");
+                if (record.unlockHeight <= static_cast<uint32_t>(height))
+                    return fail("bad-govtx-lock-expired");
+                if (!ownerSet) {
+                    owner = record.ownerKeyId;
+                    ownerSet = true;
+                } else if (owner != record.ownerKeyId) {
+                    return fail("bad-govtx-lock-owner-mismatch");
+                }
+                if (*signer != owner) return fail("bad-govtx-sig");
+                continue;
+            }
+            const auto pendingLock = mapPQGov.find(ref.hash);
+            const CTransactionRef lockTx = get(ref.hash);
+            if (pendingLock == mapPQGov.end() || pendingLock->second.mode != pq::GOVERNANCE_LOCK || !lockTx)
+                return fail("pqgov-lock-missing");
+            pq::Payload lockEnvelope;
+            CGovVoteLockTx lock;
+            if (!pq::DecodePayload(*lockTx, lockEnvelope) || !DecodeGovernanceData(lockEnvelope, lock))
+                return fail("bad-govtx-lock-payload");
+            if (lock.proposalHash != claims.proposalHash)
+                return fail("bad-govtx-proposal-mismatch");
+            const CScript ownerScript = pq::GetScript(lock.ownerKeyId);
+            uint32_t firstMatch = UINT32_MAX;
+            size_t matches = 0;
+            for (uint32_t i = 0; i < lockTx->vout.size(); ++i) {
+                if (lockTx->vout[i].nValue == lock.lockAmount && lockTx->vout[i].scriptPubKey == ownerScript) {
+                    if (!matches++) firstMatch = i;
+                }
+            }
+            if (!matches || ref.n != firstMatch || ref.n >= lockTx->vout.size())
+                return fail("bad-govtx-lock-ref");
+            if (Params().PQHardeningActive(height) && matches != 1)
+                return fail("bad-govtx-lock-output");
+            if (lock.lockAmount < GOV_VOTE_LOCK_MIN_AMOUNT || lock.lockAmount > GOV_VOTE_LOCK_MAX_AMOUNT ||
+                lock.lockAmount % COIN != 0 || lock.unlockHeight < GOV_VOTE_LOCK_MIN_UNLOCK_HEIGHT ||
+                lock.ownerKeyId == pq::KeyID{})
+                return fail("bad-govtx-lock-payload");
+            if (lock.unlockHeight <= static_cast<uint32_t>(proposal.GetBlockEnd()))
+                return fail("bad-govtx-unlock-too-early");
+            if (lock.unlockHeight <= static_cast<uint32_t>(height))
+                return fail("bad-govtx-lock-expired");
+            if (!ownerSet) {
+                owner = lock.ownerKeyId;
+                ownerSet = true;
+            } else if (owner != lock.ownerKeyId) {
+                return fail("bad-govtx-lock-owner-mismatch");
+            }
+            if (*signer != owner) return fail("bad-govtx-sig");
+        }
+        if (cast.lockRefs.empty()) return fail("bad-govtx-lock-refs");
+        return true;
+    }
+    return true;
+}
+
+bool CTxMemPool::CheckPQGovernance(const CTransaction& tx, int height, std::string& reason) const
+{
+    AssertLockHeld(cs_main);
+    LOCK(cs);
+    reason.clear();
+    PQGovClaims claims;
+    if (!GetPQGovClaims(tx, claims, reason)) return false;
+    if (!claims.mode) return true;
+    return ValidatePQGovernanceTx(tx, claims, height, reason);
+}
+
+void CTxMemPool::removeInvalidPQGovernance(const CCoinsViewCache& coins, int height)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(cs);
+    (void)coins;
+    if (mapPQGov.empty()) return;
+    std::vector<uint256> invalid;
+    for (const auto& item : mapPQGov) {
+        const auto tx = get(item.first);
+        if (!tx) {
+            invalid.push_back(item.first);
+            continue;
+        }
+        std::string reason;
+        if (!ValidatePQGovernanceTx(*tx, item.second, height, reason))
+            invalid.push_back(item.first);
+    }
+    for (const auto& id : invalid) {
+        const auto tx = get(id);
+        if (tx) removeRecursive(*tx, MemPoolRemovalReason::REORG);
+    }
+}
+
 void CTxMemPool::addUncheckedSpecialTx(const CTransaction& tx)
 {
     if (!tx.IsSpecialTx()) return;
@@ -453,7 +679,24 @@ void CTxMemPool::addUncheckedSpecialTx(const CTransaction& tx)
         mapPQMNCollateral.emplace(claims.collateral, tx.GetHash());
         return;
     }
+    {
+        PQGovClaims claims; std::string reason;
+        const bool valid = GetPQGovClaims(tx, claims, reason);
+        assert(valid);
+        if (claims.mode) {
+            const uint256 txid = tx.GetHash();
+            mapPQGov.emplace(txid, claims);
+            if (claims.mode == pq::GOVERNANCE_PROPOSAL) {
+                mapPQProposals.emplace(claims.proposalHash, txid);
+            } else if (claims.mode == pq::GOVERNANCE_CAST) {
+                for (const auto& lockRef : claims.lockRefs)
+                    mapPQCasts.emplace(std::make_pair(claims.proposalHash, lockRef), txid);
+            }
+            return;
+        }
+    }
 
+#ifndef OLC_PQ_DAEMON
     // Invalid special txes never get this far because transactions should be
     // fully checked by AcceptToMemoryPool() at this point, so we just assume that
     // everything is fine here.
@@ -500,6 +743,7 @@ void CTxMemPool::addUncheckedSpecialTx(const CTransaction& tx)
         }
 
     }
+#endif
 }
 
 bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry, setEntries &setAncestors, bool validFeeEstimate)
@@ -551,8 +795,7 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     if (pqshielded::IsExperiment(tx)) {
-        assert(!pqShieldedPending);
-        pqShieldedPending = tx.GetHash();
+        pqShieldedPending.insert(tx.GetHash());
     }
 #endif
     // Save spent nullifiers
@@ -581,7 +824,25 @@ void CTxMemPool::removeUncheckedSpecialTx(const CTransaction& tx)
         mapPQMN.erase(pqmn);
         return;
     }
+    {
+        const auto gov = mapPQGov.find(tx.GetHash());
+        if (gov != mapPQGov.end()) {
+            if (gov->second.mode == pq::GOVERNANCE_PROPOSAL) {
+                const auto it = mapPQProposals.find(gov->second.proposalHash);
+                if (it != mapPQProposals.end() && it->second == tx.GetHash()) mapPQProposals.erase(it);
+            } else if (gov->second.mode == pq::GOVERNANCE_CAST) {
+                for (const auto& lockRef : gov->second.lockRefs) {
+                    const auto key = std::make_pair(gov->second.proposalHash, lockRef);
+                    const auto it = mapPQCasts.find(key);
+                    if (it != mapPQCasts.end() && it->second == tx.GetHash()) mapPQCasts.erase(it);
+                }
+            }
+            mapPQGov.erase(gov);
+            return;
+        }
+    }
 
+#ifndef OLC_PQ_DAEMON
     auto eraseProTxRef = [&](const uint256& proTxHash, const uint256& txHash) {
         auto its = mapProTxRefs.equal_range(proTxHash);
         for (auto it = its.first; it != its.second;) {
@@ -636,6 +897,7 @@ void CTxMemPool::removeUncheckedSpecialTx(const CTransaction& tx)
         }
 
     }
+#endif
 }
 
 void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
@@ -661,7 +923,7 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
 
     removeUncheckedSpecialTx(tx);
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    if (pqshielded::IsExperiment(tx)) pqShieldedPending = nullopt;
+    if (pqshielded::IsExperiment(tx)) pqShieldedPending.erase(tx.GetHash());
 #endif
 
     totalTxSize -= it->GetTxSize();
@@ -729,6 +991,10 @@ void CTxMemPool::removeRecursive(const CTransaction& origTx, MemPoolRemovalReaso
         for (const txiter& it : txToRemove) {
             CalculateDescendants(it, setAllRemoves);
         }
+        if (reason != MemPoolRemovalReason::BLOCK) {
+            const std::set<uint256> removed{origTx.GetHash()};
+            ExpandForGovernanceRemoval(removed, setAllRemoves);
+        }
 
         RemoveStaged(setAllRemoves, false, reason);
     }
@@ -743,9 +1009,19 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
     for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
         const CTransactionRef& tx = it->GetSharedTx();
         std::string pq_reason;
-        if (!CheckFinalTx(tx, flags) || !pq::CheckContext(*tx, Params(), nMemPoolHeight, pq_reason, ParentMedianTime(chainActive.Tip()))) {
-            txToRemove.insert(it);
-        } else if (it->GetSpendsCoinbaseOrCoinstake()) {
+        bool fRemove = !CheckFinalTx(tx, flags) ||
+                       !pq::CheckContext(*tx, Params(), nMemPoolHeight, pq_reason, ParentMedianTime(chainActive.Tip()));
+        if (!fRemove && governanceVoteIndex) {
+            for (const CTxIn& txin : tx->vin) {
+                CGovVoteLockRecord lock;
+                if (governanceVoteIndex->GetLockRecord(txin.prevout, lock) &&
+                    static_cast<int64_t>(nMemPoolHeight) < static_cast<int64_t>(lock.unlockHeight)) {
+                    fRemove = true;
+                    break;
+                }
+            }
+        }
+        if (!fRemove && it->GetSpendsCoinbaseOrCoinstake()) {
             for (const CTxIn& txin : tx->vin) {
                 indexed_transaction_set::const_iterator it2 = mapTx.find(txin.prevout.hash);
                 if (it2 != mapTx.end())
@@ -753,11 +1029,29 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
                 const Coin &coin = pcoins->AccessCoin(txin.prevout);
                 if (nCheckFrequency != 0) assert(!coin.IsSpent());
                 if (coin.IsSpent() || ((coin.IsCoinBase() || coin.IsCoinStake()) && ((signed long)nMemPoolHeight) - coin.nHeight < (signed long)Params().GetConsensus().nCoinbaseMaturity)) {
-                    txToRemove.insert(it);
+                    fRemove = true;
                     break;
                 }
             }
         }
+        if (fRemove) txToRemove.insert(it);
+    }
+    // A resurrected shielded experiment or governance lock may already have
+    // in-mempool children linked by UpdateTransactionsFromBlock. Evict those
+    // descendants while keeping the valid parent itself in the pool.
+    for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); ++it) {
+        const CTransaction& tx = it->GetTx();
+        bool fEvictDescendants = false;
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+        if (pqshielded::IsExperiment(tx)) fEvictDescendants = true;
+#endif
+        if (!fEvictDescendants) {
+            pq::Payload payload;
+            if (pq::DecodePayload(tx, payload) && payload.mode == pq::GOVERNANCE_LOCK)
+                fEvictDescendants = true;
+        }
+        if (!fEvictDescendants) continue;
+        for (const txiter& child : GetMemPoolChildren(it)) txToRemove.insert(child);
     }
     setEntries setAllRemoves;
     for (txiter it : txToRemove) {
@@ -765,6 +1059,7 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
     }
     RemoveStaged(setAllRemoves, false, MemPoolRemovalReason::REORG);
     removeInvalidPQMN(*pcoins, nMemPoolHeight);
+    removeInvalidPQGovernance(*pcoins, nMemPoolHeight);
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     removeInvalidPQShielded(*pcoins, nMemPoolHeight);
 #endif
@@ -876,6 +1171,7 @@ void CTxMemPool::removeProTxReferences(const uint256& proTxHash, MemPoolRemovalR
 
 void CTxMemPool::removeProTxSpentCollateralConflicts(const CTransaction &tx)
 {
+    if (!deterministicMNManager) return;
     auto mnList = deterministicMNManager->GetListAtChainTip();
     for (const auto& in : tx.vin) {
         auto collateralIt = mapProTxCollaterals.find(in.prevout);
@@ -893,6 +1189,7 @@ void CTxMemPool::removeProTxSpentCollateralConflicts(const CTransaction &tx)
 
 void CTxMemPool::removeProTxConflicts(const CTransaction &tx)
 {
+#ifndef OLC_PQ_DAEMON
     removeProTxSpentCollateralConflicts(tx);
 
     if (!tx.IsSpecialTx()) return;
@@ -945,6 +1242,7 @@ void CTxMemPool::removeProTxConflicts(const CTransaction &tx)
         }
 
     }
+#endif
 }
 
 /**
@@ -975,19 +1273,54 @@ void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigne
     lastRollingFeeUpdate = GetTime();
     blockSinceLastRollingFeeBump = true;
     if (!mapPQMN.empty()) removeInvalidPQMN(*pcoinsTip, nBlockHeight + 1);
+    if (!mapPQGov.empty()) removeInvalidPQGovernance(*pcoinsTip, nBlockHeight + 1);
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     removeInvalidPQShielded(*pcoinsTip, nBlockHeight + 1);
 #endif
 }
 
 
-#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-bool CTxMemPool::CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& coins,
-                               int height, std::string& reason) const
+std::unique_ptr<CTxMemPoolEntry> CTxMemPool::GetEntry(const uint256& hash) const
 {
     LOCK(cs);
+    const auto it = mapTx.find(hash);
+    if (it == mapTx.end()) return nullptr;
+    return std::make_unique<CTxMemPoolEntry>(*it);
+}
+
+bool CTxMemPool::ReplacementFits(const CTransactionRef& victim, const CTxMemPoolEntry& entry, size_t limit) const
+{
+    LOCK(cs);
+    const auto it = mapTx.find(victim->GetHash());
+    if (it == mapTx.end()) return false;
+    const size_t victimUsage = it->DynamicMemoryUsage();
+    const size_t entryUsage = entry.DynamicMemoryUsage();
+    const size_t current = DynamicMemoryUsage();
+    size_t after;
+    if (current >= victimUsage) {
+        after = current - victimUsage;
+        if (entryUsage > limit || after > limit - entryUsage) return false;
+        after += entryUsage;
+    } else {
+        if (current > limit || entryUsage > limit - current) return false;
+        after = current + entryUsage;
+    }
+    // mapNextTx grows with additional transparent inputs. Keep a conservative
+    // per-input allowance so a replacement never needs the trim fallback.
+    const size_t oldInputs = it->GetTx().vin.size();
+    const size_t newInputs = entry.GetTx().vin.size();
+    const size_t extraInputs = newInputs > oldInputs ? newInputs - oldInputs : 0;
+    if (extraInputs > limit / 128) return false;
+    return after <= limit - extraInputs * 128;
+}
+
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+bool CTxMemPool::CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& coins,
+                               int height, std::string& reason, CTransactionRef* replacement) const try
+{
+    LOCK(cs);
+    if (replacement) replacement->reset();
     if (!pqshielded::IsExperiment(tx)) return true;
-    if (pqShieldedPending && *pqShieldedPending != tx.GetHash()) { reason = "shielded-experiment-mempool-full"; return false; }
     if (!pqshielded::Active(Params(), height, ParentMedianTime(chainActive.Tip()))) { reason = "bad-shielded-experiment-not-active"; return false; }
     if (!HasNoInputsOf(tx)) { reason = "shielded-experiment-unconfirmed-funding"; return false; }
     std::vector<CTxOut> prevouts;
@@ -996,21 +1329,99 @@ bool CTxMemPool::CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& 
     pqshielded::Payload payload;
     pqshielded::RecordChanges changes;
     if (!pqshielded::DecodePayload(tx, payload)) { reason = "bad-shielded-experiment-carrier"; return false; }
-    return pqshielded::PreparePoolTransition(coins, payload.statement, changes, reason);
+    if (!pqshielded::PreparePoolTransition(coins, payload.statement, changes, reason)) return false;
+    pqshielded::PublicStatement candidate;
+    if (!pqshielded::DecodePublicStatement(payload.statement, candidate)) return false;
+    auto overlaps = [](const auto& a, const auto& b) {
+        return std::any_of(a.begin(), a.end(), [&](const auto& item) {
+            return std::find(b.begin(), b.end(), item) != b.end();
+        });
+    };
+    // Reserve a small bounded share of the operator's mempool for proofs.
+    // The default 300 MB budget admits eight. Never evict descendants, a
+    // transparent spend, or several transactions to fit a single proof.
+    const size_t slots = std::clamp<int64_t>(gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) / 36, 1, 32);
+    const bool full = pqShieldedPending.size() >= slots && !pqShieldedPending.count(tx.GetHash());
+    const auto size = tx.GetTotalSize();
+    const auto increment = std::max<CAmount>(1, RelayFloor(tx, size));
+    // Compare rates without multiplying a full monetary amount by a size.
+    const auto higherRate = [](CAmount a, int64_t n, CAmount b, int64_t m) {
+        return a / n != b / m ? a / n > b / m : (a % n) * m > (b % m) * n;
+    };
+    const size_t maxMempoolSize = std::max<int64_t>(0, gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000);
+    const CAmount dynamicMinFee = GetMinFee(maxMempoolSize).GetFee(size);
+    const auto beats = [&](const txiter& it) {
+        return candidate.fee - it->GetFee() >= increment &&
+               higherRate(candidate.fee, size, it->GetFee(), it->GetTxSize()) &&
+               candidate.fee >= dynamicMinFee;
+    };
+    auto conflictVictim = mapTx.end();
+    auto eligibleCheapest = mapTx.end();
+    for (const auto& id : pqShieldedPending) {
+        if (id == tx.GetHash()) continue;
+        const auto it = mapTx.find(id);
+        pqshielded::PublicStatement other;
+        if (it == mapTx.end() || !pqshielded::DecodePayload(it->GetTx(), payload) ||
+            !pqshielded::DecodePublicStatement(payload.statement, other)) {
+            reason = "shielded-experiment-mempool-conflict";
+            return false;
+        }
+        const bool sameFunding = std::any_of(tx.vin.begin(), tx.vin.end(), [&](const CTxIn& in) {
+            const auto spent = mapNextTx.find(in.prevout);
+            return spent != mapNextTx.end() && spent->second->GetHash() == id;
+        });
+        if (sameFunding || overlaps(candidate.nullifiers, other.nullifiers) ||
+            overlaps(candidate.commitments, other.commitments)) {
+            if (conflictVictim != mapTx.end() || it->GetCountWithDescendants() != 1) {
+                reason = "shielded-experiment-mempool-conflict";
+                return false;
+            }
+            conflictVictim = it;
+        }
+        if (it->GetCountWithDescendants() == 1 && beats(it) &&
+            (eligibleCheapest == mapTx.end() || it->GetFee() < eligibleCheapest->GetFee() ||
+             (it->GetFee() == eligibleCheapest->GetFee() && it->GetTxSize() > eligibleCheapest->GetTxSize()))) {
+            eligibleCheapest = it;
+        }
+    }
+    txiter victim;
+    if (conflictVictim != mapTx.end()) {
+        if (!beats(conflictVictim)) {
+            reason = "shielded-experiment-mempool-conflict";
+            return false;
+        }
+        victim = conflictVictim;
+    } else if (full) {
+        if (eligibleCheapest == mapTx.end()) {
+            reason = "shielded-experiment-mempool-full";
+            return false;
+        }
+        victim = eligibleCheapest;
+    } else {
+        return true;
+    }
+    if (replacement) *replacement = victim->GetSharedTx();
+    return true;
+} catch (const std::exception& e) {
+    LogPrintf("Cannot read shielded chainstate: %s\n", e.what());
+    reason = "shielded-chainstate-error";
+    return false;
 }
-CTransactionRef CTxMemPool::GetPQShieldedPending() const
+
+std::vector<CTransactionRef> CTxMemPool::GetPQShieldedPending() const
 {
     LOCK(cs);
-    return pqShieldedPending ? get(*pqShieldedPending) : nullptr;
+    std::vector<CTransactionRef> pending;
+    for (const auto& id : pqShieldedPending) pending.push_back(get(id));
+    return pending;
 }
 void CTxMemPool::removeInvalidPQShielded(const CCoinsViewCache& coins, int height)
 {
     LOCK(cs);
-    if (!pqShieldedPending) return;
-    const auto tx = get(*pqShieldedPending);
-    assert(tx);
-    std::string reason;
-    if (!CheckPQShielded(*tx, coins, height, reason)) removeRecursive(*tx, MemPoolRemovalReason::REORG);
+    for (const auto& tx : GetPQShieldedPending()) {
+        std::string reason;
+        if (!CheckPQShielded(*tx, coins, height, reason)) removeRecursive(*tx, MemPoolRemovalReason::REORG);
+    }
 }
 #endif
 
@@ -1023,8 +1434,11 @@ void CTxMemPool::_clear()
     mapProTxPubKeyIDs.clear();
     mapPQMN.clear();
     mapPQMNCollateral.clear();
+    mapPQGov.clear();
+    mapPQProposals.clear();
+    mapPQCasts.clear();
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    pqShieldedPending = nullopt;
+    pqShieldedPending.clear();
 #endif
     totalTxSize = 0;
     cachedInnerUsage = 0;
@@ -1295,6 +1709,7 @@ TxMempoolInfo CTxMemPool::info(const uint256& hash) const
 
 bool CTxMemPool::existsProviderTxConflict(const CTransaction &tx) const
 {
+#ifndef OLC_PQ_DAEMON
     if (!tx.IsSpecialTx()) return false;
 
     LOCK(cs);
@@ -1344,6 +1759,7 @@ bool CTxMemPool::existsProviderTxConflict(const CTransaction &tx) const
         }
 
     }
+#endif
     return false;
 }
 
@@ -1482,13 +1898,53 @@ size_t CTxMemPool::DynamicMemoryUsage() const
             memusage::DynamicUsage(mapDeltas) +
             memusage::DynamicUsage(mapLinks) +
             memusage::DynamicUsage(mapPQMN) + memusage::DynamicUsage(mapPQMNCollateral) +
+            memusage::DynamicUsage(mapPQGov) + memusage::DynamicUsage(mapPQProposals) +
+            memusage::DynamicUsage(mapPQCasts) +
             cachedInnerUsage +
             memusage::DynamicUsage(mapSaplingNullifiers);
+}
+
+void CTxMemPool::ExpandForGovernanceRemoval(const std::set<uint256>& extraRemoved, setEntries& stage)
+{
+    AssertLockHeld(cs);
+    if (mapPQGov.empty()) return;
+    // A pending governance vote cast references its lock transaction by hash
+    // in the payload, without necessarily spending it. Remove dependent casts
+    // and their descendants whenever a lock leaves the mempool for a non-block
+    // reason (conflict, expiry, size eviction or reorg), even when the lock was
+    // absent from the pool after a failed reorg resurrection. Block inclusion
+    // is checked separately because a mined lock becomes a persistent record.
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        std::set<uint256> removed = extraRemoved;
+        for (const auto& entry : stage) removed.insert(entry->GetTx().GetHash());
+        for (const auto& item : mapPQGov) {
+            if (item.second.mode != pq::GOVERNANCE_CAST || item.second.lockRefs.empty()) continue;
+            const auto castIt = mapTx.find(item.first);
+            if (castIt == mapTx.end() || stage.count(castIt)) continue;
+            bool linked = false;
+            for (const auto& ref : item.second.lockRefs) {
+                if (removed.count(ref.hash)) {
+                    linked = true;
+                    break;
+                }
+            }
+            if (!linked) continue;
+            setEntries descendants;
+            CalculateDescendants(castIt, descendants);
+            for (const auto& entry : descendants) {
+                if (stage.insert(entry).second) changed = true;
+            }
+        }
+    }
 }
 
 void CTxMemPool::RemoveStaged(setEntries &stage, bool updateDescendants, MemPoolRemovalReason reason)
 {
     AssertLockHeld(cs);
+    if (reason != MemPoolRemovalReason::BLOCK)
+        ExpandForGovernanceRemoval({}, stage);
     UpdateForRemoveFromMempool(stage, updateDescendants);
     for (const txiter& it : stage) {
         removeUnchecked(it, reason);
@@ -1611,6 +2067,7 @@ void CTxMemPool::TrimToSize(size_t sizelimit, std::vector<COutPoint>* pvNoSpends
 
         setEntries stage;
         CalculateDescendants(mapTx.project<0>(it), stage);
+        ExpandForGovernanceRemoval({}, stage);
         nTxnRemoved += stage.size();
 
         std::vector<CTransaction> txn;

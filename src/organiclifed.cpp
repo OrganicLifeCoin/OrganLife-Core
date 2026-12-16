@@ -159,8 +159,13 @@ bool AppInit(int argc, char* argv[])
     return fRet;
 }
 
+#include <wallet/pqprover.h>
+
 int main(int argc, char* argv[])
 {
+#if defined(ENABLE_WALLET) && defined(ENABLE_PQ_SHIELDED_EXPERIMENT)
+    if (argc == 2 && std::string(argv[1]) == "--pq-proof-worker") return pqshwallet::WorkerMain();
+#endif
 #ifdef WIN32
     util::WinCmdLineArgs winArgs;
     std::tie(argc, argv) = winArgs.get();

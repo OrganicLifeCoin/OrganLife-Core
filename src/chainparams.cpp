@@ -242,7 +242,7 @@ public:
         consensus.nMaxProposalPayments = GOVERNANCE_MAX_CYCLE_PAYMENTS;
 
         // spork keys
-        consensus.strSporkPubKey = "048a5bba528a0f0f3247292ee1982314ff73748d87eea60db16dab1da3e709b354d9101637cd5512703fa2025d40f510225657bef40c5922f7c4dd44dbf7c5bef2";
+        consensus.strSporkPubKey.clear();
         consensus.strSporkPubKeyOld = "";
         consensus.nTime_EnforceNewSporkKey = 0;
         consensus.nTime_RejectOldSporkKey = 0;
@@ -299,7 +299,7 @@ public:
         base58Prefixes[EXT_COIN_TYPE] = {0x80, 0x00, 0x14, 0x1E}; // 5150 (unassigned in SLIP-0044 at time of writing)
 
         // Bootstrap peers above use the mainnet default port.
-        vFixedSeeds = {};
+        vFixedSeeds.assign(std::begin(chainparams_seed_main), std::end(chainparams_seed_main));
 
         // Reject non-standard transactions by default
         fRequireStandard = true;
@@ -381,7 +381,7 @@ public:
         consensus.nMaxProposalPayments = GOVERNANCE_MAX_CYCLE_PAYMENTS;
 
         // spork keys
-        consensus.strSporkPubKey = "04b3eeab517656ae716e2508977cf5d7c92c43db6c3d496cd5104e351015d3e981fed67d7eaf4f3fd7fc68b388f5051da76f2ec30e3732a1c1c60bcf9578ab2dac";
+        consensus.strSporkPubKey.clear();
         consensus.strSporkPubKeyOld = "";
         consensus.nTime_EnforceNewSporkKey = 0;
         consensus.nTime_RejectOldSporkKey = 0;
@@ -437,7 +437,7 @@ public:
         base58Prefixes[EXT_COIN_TYPE] = {0x80, 0x00, 0x00, 0x01};
 
         // Fixed seeds are not needed while the bootstrap peers above are available.
-        vFixedSeeds = {};
+        vFixedSeeds.assign(std::begin(chainparams_seed_test), std::end(chainparams_seed_test));
 
         fRequireStandard = false;
 
@@ -517,7 +517,7 @@ public:
         private key hex: bd4960dcbd9e7f2223f24e7164ecb6f1fe96fc3a416f5d3a830ba5720c84b8ca
         Address: yCvUVd72w7xpimf981m114FSFbmAmne7j9
         */
-        consensus.strSporkPubKey = "043969b1b0e6f327de37f297a015d37e2235eaaeeb3933deecd8162c075cee0207b13537618bde640879606001a8136091c62ec272dd0133424a178704e6e75bb7";
+        consensus.strSporkPubKey.clear();
         consensus.strSporkPubKeyOld = "";
         consensus.nTime_EnforceNewSporkKey = 0;
         consensus.nTime_RejectOldSporkKey = 0;

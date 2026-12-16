@@ -5,7 +5,9 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "consensus/legacy_commitment.h"
 #include "txdb.h"
+#include "chainparams.h"
 
 #include "clientversion.h"
 #include "pow.h"
@@ -109,6 +111,11 @@ bool CCoinsViewDB::BatchWritePQ(CCoinsMap& mapCoins, const uint256& hashBlock, c
 {
     for (const auto& entry : records) if (!pqshielded::ValidRecord(entry.first, entry.second)) return false;
 #endif
+#ifdef OLC_PQ_DAEMON
+    // Reject unsupported state before consuming any of the caller's coin updates.
+    if (!hashSaplingAnchor.IsNull() && hashSaplingAnchor != EmptyLegacyCommitment()) return false;
+    if (!mapSaplingAnchors.empty() || !mapSaplingNullifiers.empty()) return false;
+#endif
     CDBBatch batch(db.GetSerializationVersion());
     size_t count = 0;
     size_t changed = 0;
@@ -145,7 +152,9 @@ bool CCoinsViewDB::BatchWritePQ(CCoinsMap& mapCoins, const uint256& hashBlock, c
         count++;
         CCoinsMap::iterator itOld = it++;
         mapCoins.erase(itOld);
-        if (batch.SizeEstimate() > batch_size) {
+        // The atomic coin batch is the commit decision for the staged EvoDB
+        // changes. A PQ flush includes UTXOs, shielded state and its tip.
+        if (!Params().SupportsPQ() && batch.SizeEstimate() > batch_size) {
             LogPrint(BCLog::COINDB, "Writing partial batch of %.2f MiB\n", batch.SizeEstimate() * (1.0 / 1048576.0));
             db.WriteBatch(batch);
             batch.Clear();
@@ -159,8 +168,12 @@ bool CCoinsViewDB::BatchWritePQ(CCoinsMap& mapCoins, const uint256& hashBlock, c
         }
     }
 
+#ifndef OLC_PQ_DAEMON
     // Write Sapling
     BatchWriteSapling(hashSaplingAnchor, mapSaplingAnchors, mapSaplingNullifiers, batch);
+#else
+    batch.Write('z', EmptyLegacyCommitment());
+#endif
 
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     // Pool records and the consistent best-block marker share the final LevelDB batch.
@@ -176,7 +189,15 @@ bool CCoinsViewDB::BatchWritePQ(CCoinsMap& mapCoins, const uint256& hashBlock, c
     batch.Write(DB_BEST_BLOCK, hashBlock);
 
     LogPrint(BCLog::COINDB, "Writing final batch of %.2f MiB\n", batch.SizeEstimate() * (1.0 / 1048576.0));
-    bool ret = db.WriteBatch(batch);
+    const bool atomic = Params().SupportsPQ();
+    bool ret = db.WriteBatch(batch, atomic);
+    if (ret && atomic && crash_simulate > 0 && !old_tip.IsNull() && old_tip != hashBlock) {
+        static FastRandomContext rng;
+        if (rng.randrange(crash_simulate) == 0) {
+            LogPrintf("Simulating a crash. Goodbye.\n");
+            _Exit(0);
+        }
+    }
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     if (ret) records.clear();
 #endif
@@ -473,7 +494,9 @@ bool CCoinsViewDB::Upgrade() {
                 }
             }
             batch.Erase(key);
-            if (batch.SizeEstimate() > batch_size) {
+            // The atomic coin batch is the commit decision for the staged EvoDB
+        // changes. A PQ flush includes UTXOs, shielded state and its tip.
+        if (!Params().SupportsPQ() && batch.SizeEstimate() > batch_size) {
                 db.WriteBatch(batch);
                 batch.Clear();
             }
@@ -485,3 +508,23 @@ bool CCoinsViewDB::Upgrade() {
     db.WriteBatch(batch);
     return true;
 }
+
+#ifdef OLC_PQ_DAEMON
+bool CCoinsViewDB::GetSaplingAnchorAt(const uint256& root, SaplingMerkleTree& tree) const
+{
+    if (root != EmptyLegacyCommitment()) return false;
+    tree = {};
+    return true;
+}
+
+bool CCoinsViewDB::GetNullifier(const uint256& nf) const
+{
+    return db.Exists(std::make_pair('S', nf));
+}
+
+uint256 CCoinsViewDB::GetBestAnchor() const
+{
+    uint256 root;
+    return db.Read('z', root) ? root : EmptyLegacyCommitment();
+}
+#endif

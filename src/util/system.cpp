@@ -579,8 +579,10 @@ fs::path GetDefaultDataDir()
 static fs::path g_blocks_path_cache_net_specific;
 static fs::path pathCached;
 static fs::path pathCachedNetSpecific;
-static fs::path zc_paramsPathCached;
 static RecursiveMutex csPathCached;
+
+#ifndef ENABLE_PQ_SHIELDED_EXPERIMENT
+static fs::path zc_paramsPathCached;
 
 static Optional<fs::path> GetExecutablePath()
 {
@@ -777,8 +779,8 @@ void initZKSNARKS()
         ""          // sprout_hash
     );
 
-    //std::cout << "### Sapling params initialized ###" << std::endl;
 }
+#endif
 
 const fs::path &GetBlocksDir()
 {

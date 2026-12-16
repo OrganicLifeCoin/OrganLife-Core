@@ -15,7 +15,7 @@ using Digest = std::array<uint64_t, 5>;
 using Bytes = std::vector<unsigned char>;
 using RecordChanges = std::map<Bytes, Optional<Bytes>>;
 constexpr size_t MAX_RECORD_KEY = 64;
-constexpr size_t MAX_RECORD_VALUE = 16384;
+constexpr size_t MAX_RECORD_VALUE = 64 * 1024;
 constexpr size_t MAX_UNDO_RECORDS = 256;
 
 bool Canonical(const Digest& digest);
@@ -135,6 +135,8 @@ struct MembershipWitness {
 // Trusted current pool only. Missing/corrupt tree records require reindex.
 Optional<MembershipWitness> GetWitness(const CCoinsView& view, const Digest& commitment, const Digest& nullifier);
 bool BeginBlock(CCoinsViewCache& view, const CChainParams& params, int height, RecordUndo& undo, int64_t parent_mtp = 0, int64_t grandparent_mtp = 0);
+bool EncodeUndoDelta(const RecordUndo& undo, Bytes& bytes);
+bool RestoreUndoDelta(CCoinsViewCache& view, const Bytes& bytes);
 bool SaveBlockUndo(CCoinsViewCache& view, const uint256& hash, const RecordUndo& undo);
 bool UndoBlock(CCoinsViewCache& view, const uint256& hash);
 // Pool checks ONLY. Apply the result only after funding and proof verification.

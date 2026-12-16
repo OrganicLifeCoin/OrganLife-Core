@@ -151,6 +151,7 @@ private:
 
     // Chain context for the block
     int nHeight{0};
+    const CBlockIndex* m_prev{nullptr};
     const CChainParams& chainparams;
 
     // Keep track of block space used for shield txes

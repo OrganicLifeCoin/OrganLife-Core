@@ -117,9 +117,9 @@ bool CheckAndStageCast(const CGovVoteCastTx& castPayload,
                         CValidationState& state)
 {
     CBudgetProposal proposal;
-    if (!g_budgetman.GetProposal(castPayload.proposalHash, proposal))
+    if (!evoDb.Read(std::make_pair(EVODB_GOV_PROPOSAL, castPayload.proposalHash), proposal))
         return state.DoS(100, false, REJECT_INVALID, "bad-govtx-proposal-unknown");
-    if (static_cast<int>(blockHeight) >= proposal.GetBlockStart())
+    if (static_cast<int>(blockHeight) >= proposal.GetBlockStart() - (Params().PQHardeningActive(blockHeight) ? 6 : 0))
         return state.DoS(100, false, REJECT_INVALID, "bad-govtx-voting-closed");
 
     pq::KeyID ownerKeyId;
@@ -169,19 +169,82 @@ CGovernanceVoteIndex::CGovernanceVoteIndex(CEvoDB& _evoDb) : evoDb(_evoDb)
 {
 }
 
+std::vector<uint256> CGovernanceVoteIndex::ProposalHashes() const
+{
+    // Include both unflushed layers, including erasures during disconnect.
+    LOCK(evoDb.cs);
+    auto it = evoDb.GetCurTransaction().NewIteratorUniquePtr();
+    CDataStream prefix(SER_DISK, 0);
+    prefix << EVODB_GOV_PROPOSAL;
+    std::vector<uint256> result;
+    for (it->Seek(std::make_pair(EVODB_GOV_PROPOSAL, uint256{})); it->Valid(); it->Next()) {
+        auto key = it->GetKey();
+        if (key.size() < prefix.size() || !std::equal(prefix.begin(), prefix.end(), key.begin())) break;
+        key.ignore(prefix.size());
+        uint256 hash;
+        key >> hash;
+        if (!key.empty()) throw std::runtime_error("Invalid governance key in EvoDB");
+        result.push_back(hash);
+    }
+    return result;
+}
+
 void CGovernanceVoteIndex::LoadProposals()
 {
     g_budgetman.Clear();
-    std::unique_ptr<CDBIterator> it(evoDb.GetRawDB().NewIterator());
-    it->Seek(std::make_pair(EVODB_GOV_PROPOSAL, uint256{}));
-    while (it->Valid()) {
-        std::pair<std::string, uint256> key;
-        if (!it->GetKey(key) || key.first != EVODB_GOV_PROPOSAL) break;
+    for (const auto& hash : ProposalHashes()) {
         CBudgetProposal proposal;
-        if (it->GetValue(proposal)) {
-            g_budgetman.AddPQProposal(proposal, -1, proposal.nTime);
+        if (!Params().IsTestChain() && !evoDb.Exists(std::make_pair(EVODB_GOV_HEIGHT, hash)))
+            throw std::runtime_error("Missing mainnet governance confirmation height. Restart with -reindex.");
+        if (!ReadProposal(hash, proposal) || !g_budgetman.AddPQProposal(proposal, -1, proposal.nTime))
+            throw std::runtime_error("Invalid governance proposal in EvoDB");
+    }
+}
+
+bool CGovernanceVoteIndex::HasProposal(const uint256& hash) const
+{
+    return evoDb.Exists(std::make_pair(EVODB_GOV_PROPOSAL, hash));
+}
+
+bool CGovernanceVoteIndex::Established(const uint256& hash, int start) const
+{
+    uint32_t height;
+    return evoDb.Read(std::make_pair(EVODB_GOV_HEIGHT, hash), height) &&
+           Params().PQHardeningActive(height) &&
+           int64_t(height) + Params().GetConsensus().nBudgetCycleBlocks / 2 <= start;
+}
+
+bool CGovernanceVoteIndex::ReadProposal(const uint256& hash, CBudgetProposal& proposal) const
+{
+    if (!evoDb.Read(std::make_pair(EVODB_GOV_PROPOSAL, hash), proposal)) return false;
+    int64_t yeas, nays;
+    GetProposalTally(hash, yeas, nays);
+    proposal.SetCoinVoteTotals(yeas, nays);
+    return proposal.GetHash() == hash;
+}
+
+// Only the tip commit path publishes changes. VerifyDB, template validation
+// and failed connects can freely roll their EvoDB transaction back.
+void CGovernanceVoteIndex::SyncCommittedBlock(const CBlock& block)
+{
+    std::set<uint256> changed;
+    for (const auto& tx : block.vtx) {
+        pq::Payload data;
+        if (!pq::DecodePayload(*tx, data)) continue;
+        CGovProposalTx p;
+        CGovVoteCastTx vote;
+        if (data.mode == pq::GOVERNANCE_PROPOSAL && DecodeGovernanceData(data, p)) {
+            changed.insert(CBudgetProposal(p.name, p.url, p.paymentCount, pq::GetScript(p.recipient),
+                                           p.amount, p.blockStart, tx->GetHash()).GetHash());
+        } else if (data.mode == pq::GOVERNANCE_CAST && DecodeGovernanceData(data, vote)) {
+            changed.insert(vote.proposalHash);
         }
-        it->Next();
+    }
+    for (const auto& hash : changed) {
+        CBudgetProposal proposal;
+        g_budgetman.RemovePQProposal(hash);
+        if (ReadProposal(hash, proposal) && !g_budgetman.AddPQProposal(proposal, -1, proposal.nTime))
+            throw std::runtime_error("Invalid committed governance proposal");
     }
 }
 
@@ -197,9 +260,16 @@ bool CGovernanceVoteIndex::ApplyProposalTx(const CTransaction& tx, uint32_t bloc
     CBudgetProposal proposal(payload.name, payload.url, payload.paymentCount,
                              pq::GetScript(payload.recipient), payload.amount,
                              payload.blockStart, tx.GetHash());
-    if (!g_budgetman.AddPQProposal(proposal, blockHeight, blockTime))
+    if (Params().PQHardeningActive(blockHeight) &&
+        (payload.paymentCount != 1 || int64_t(payload.blockStart) < int64_t(blockHeight) + Params().GetConsensus().nBudgetCycleBlocks / 2))
+        return state.DoS(100, false, REJECT_INVALID, "bad-govtx-establishment");
+    proposal.nTime = blockTime;
+    if (HasProposal(proposal.GetHash()) || proposal.GetBlockStart() <= int(blockHeight) ||
+        !proposal.IsWellFormed(g_budgetman.GetTotalBudget(proposal.GetBlockStart())) ||
+        !proposal.UpdateValid(blockHeight, 0, CBudgetProposal::HYBRID_SCORE_SCALE))
         return state.DoS(100, false, REJECT_DUPLICATE, "bad-govtx-proposal-duplicate");
     evoDb.Write(std::make_pair(EVODB_GOV_PROPOSAL, proposal.GetHash()), proposal);
+    evoDb.Write(std::make_pair(EVODB_GOV_HEIGHT, proposal.GetHash()), blockHeight);
     return true;
 }
 
@@ -288,8 +358,6 @@ bool CGovernanceVoteIndex::ApplyCastTx(const CTransaction& tx, uint32_t blockHei
     }
     evoDb.Write(std::make_pair(EVODB_GOV_TALLY, payload.proposalHash), tallyRecord);
 
-    const bool fYesVote = (payload.voteDirection == CGovVoteCastTx::VOTE_YES);
-    UpdateBudgetProposalCoinVotes(payload.proposalHash, castWeightCoins, fYesVote);
     return true;
 }
 
@@ -323,8 +391,8 @@ bool CGovernanceVoteIndex::UndoProposalTx(const CTransaction& tx)
     const CBudgetProposal proposal(payload.name, payload.url, payload.paymentCount,
                                    pq::GetScript(payload.recipient), payload.amount,
                                    payload.blockStart, tx.GetHash());
-    g_budgetman.RemovePQProposal(proposal.GetHash());
     evoDb.Erase(std::make_pair(EVODB_GOV_PROPOSAL, proposal.GetHash()));
+    evoDb.Erase(std::make_pair(EVODB_GOV_HEIGHT, proposal.GetHash()));
     return true;
 }
 
@@ -366,8 +434,6 @@ bool CGovernanceVoteIndex::UndoCastTx(const CTransaction& tx)
         }
     }
 
-    const bool fYesVote = (payload.voteDirection == CGovVoteCastTx::VOTE_YES);
-    DecrementBudgetProposalCoinVotes(payload.proposalHash, castWeightCoins, fYesVote);
 
     return true;
 }
@@ -409,9 +475,15 @@ bool CGovernanceVoteIndex::ProcessBlock(const CBlock& block, const CBlockIndex* 
                                      pq::GetScript(proposalPayload.recipient),
                                      proposalPayload.amount, proposalPayload.blockStart,
                                      tx->GetHash());
+            if (Params().PQHardeningActive(pindex->nHeight) &&
+                (proposalPayload.paymentCount != 1 ||
+                 int64_t(proposalPayload.blockStart) < int64_t(pindex->nHeight) + Params().GetConsensus().nBudgetCycleBlocks / 2))
+                return state.DoS(100, false, REJECT_INVALID, "bad-govtx-establishment");
+            proposal.nTime = pindex->GetBlockTime();
             if (!proposal.IsWellFormed(g_budgetman.GetTotalBudget(proposal.GetBlockStart())) ||
                 proposal.GetBlockStart() <= pindex->nHeight ||
-                g_budgetman.HaveProposal(proposal.GetHash()) ||
+                !proposal.UpdateValid(pindex->nHeight, 0, CBudgetProposal::HYBRID_SCORE_SCALE) ||
+                HasProposal(proposal.GetHash()) ||
                 !proposalAdds.emplace(proposal.GetHash()).second)
                 return state.DoS(100, false, REJECT_DUPLICATE, "bad-govtx-proposal-duplicate");
             continue;

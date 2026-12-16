@@ -498,8 +498,11 @@ static bool CheckGovProposalTx(const CTransaction& tx, const CBlockIndex* pindex
         return state.DoS(100, false, REJECT_INVALID, "bad-govtx-proposal");
     if (pindexPrev && pl.blockStart <= static_cast<uint32_t>(pindexPrev->nHeight + 1))
         return state.DoS(100, false, REJECT_INVALID, "bad-govtx-proposal-start");
+    if (pindexPrev && Params().PQHardeningActive(pindexPrev->nHeight + 1) &&
+        (pl.paymentCount != 1 || pl.blockStart < uint32_t(pindexPrev->nHeight + 1 + Params().GetConsensus().nBudgetCycleBlocks / 2)))
+        return state.DoS(100, false, REJECT_INVALID, "bad-govtx-establishment");
     // Context-free block checks may revisit an already-connected proposal.
-    if (pindexPrev && g_budgetman.HaveProposal(proposal.GetHash()))
+    if (pindexPrev && governanceVoteIndex && governanceVoteIndex->HasProposal(proposal.GetHash()))
         return state.DoS(100, false, REJECT_DUPLICATE, "bad-govtx-proposal-duplicate");
 
     pq::KeyID burnId;
@@ -531,14 +534,18 @@ static bool CheckGovVoteLockTx(const CTransaction& tx, const CBlockIndex* pindex
     }
 
     uint32_t lockOutputIndex = 0;
-    if (!FindGovLockOutputIndex(tx, pl, lockOutputIndex)) {
+    if (!FindGovLockOutputIndex(tx, pl, lockOutputIndex) ||
+        (pindexPrev && Params().PQHardeningActive(pindexPrev->nHeight + 1) &&
+         std::count_if(tx.vout.begin(), tx.vout.end(), [&](const CTxOut& out) {
+             return out.nValue == pl.lockAmount && out.scriptPubKey == tx.vout[lockOutputIndex].scriptPubKey;
+         }) != 1)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-govtx-lock-output");
     }
     if (pindexPrev) {
         CBudgetProposal proposal;
-        if (!g_budgetman.GetProposal(pl.proposalHash, proposal))
+        if (!governanceVoteIndex || !governanceVoteIndex->ReadProposal(pl.proposalHash, proposal))
             return state.DoS(100, false, REJECT_INVALID, "bad-govtx-proposal-unknown");
-        if (pindexPrev->nHeight + 1 >= proposal.GetBlockStart())
+        if (pindexPrev->nHeight + 1 >= proposal.GetBlockStart() - (Params().PQHardeningActive(pindexPrev->nHeight + 1) ? 6 : 0))
             return state.DoS(100, false, REJECT_INVALID, "bad-govtx-voting-closed");
         if (pl.unlockHeight <= static_cast<uint32_t>(proposal.GetBlockEnd()))
             return state.DoS(100, false, REJECT_INVALID, "bad-govtx-unlock-too-early");
@@ -550,10 +557,10 @@ static bool CheckGovVoteLockTx(const CTransaction& tx, const CBlockIndex* pindex
 static bool CheckGovProposalVotingWindow(const uint256& proposalHash, int nextBlockHeight, CValidationState& state)
 {
     CBudgetProposal proposal;
-    if (!g_budgetman.GetProposal(proposalHash, proposal)) {
+    if (!governanceVoteIndex || !governanceVoteIndex->ReadProposal(proposalHash, proposal)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-govtx-proposal-unknown");
     }
-    if (nextBlockHeight >= proposal.GetBlockStart()) {
+    if (nextBlockHeight >= proposal.GetBlockStart() - (Params().PQHardeningActive(nextBlockHeight) ? 6 : 0)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-govtx-voting-closed");
     }
     return true;
@@ -647,7 +654,9 @@ static bool CheckGovVoteCastTx(const CTransaction& tx,
         }
         
         if (lockTx) {
-            if (lockRef.n >= lockTx->vout.size()) {
+            uint32_t firstMatch;
+            if (!lockPayloadLoaded || !FindGovLockOutputIndex(*lockTx, lockPayload, firstMatch) ||
+                lockRef.n != firstMatch || lockRef.n >= lockTx->vout.size()) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-govtx-lock-ref");
             }
             const CTxOut& referencedOutput = lockTx->vout[lockRef.n];
@@ -732,6 +741,8 @@ static bool CheckSpecialTxBasic(const CTransaction& tx, CValidationState& state)
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
     if (pqshielded::IsExperiment(tx)) payloadLimit = pqshielded::MAX_CARRIER;
 #endif
+    if (tx.HasPQWitness()) payloadLimit = (*tx.extraPayload)[1] == pq::TRANSFER ?
+        pq::MAX_TRANSFER_V2_SIZE : pq::MAX_OPERATION_V2_SIZE;
     if (tx.extraPayload->size() > payloadLimit) {
         return state.DoS(100, error("%s: Special tx payload oversize (%d)", __func__, tx.extraPayload->size()),
                          REJECT_INVALID, "bad-txns-payload-oversize");
@@ -787,6 +798,7 @@ bool CheckSpecialTx(const CTransaction& tx, const CBlockIndex* pindexPrev, const
             // nothing to check
             return true;
         }
+#ifndef OLC_PQ_DAEMON
         case CTransaction::TxType::PROREG: {
             // provider-register
             return CheckProRegTx(tx, pindexPrev, view, state);
@@ -807,6 +819,14 @@ bool CheckSpecialTx(const CTransaction& tx, const CBlockIndex* pindexPrev, const
             // quorum commitment
             return CheckLLMQCommitmentTx(tx, pindexPrev, state);
         }
+#else
+        case CTransaction::TxType::PROREG:
+        case CTransaction::TxType::PROUPSERV:
+        case CTransaction::TxType::PROUPREG:
+        case CTransaction::TxType::PROUPREV:
+        case CTransaction::TxType::LLMQCOMM:
+            return state.DoS(100, false, REJECT_INVALID, "bad-legacy-type");
+#endif
         case CTransaction::TxType::GOVVOTELOCK:
         case CTransaction::TxType::GOVVOTECAST:
             return state.DoS(100, false, REJECT_INVALID, "bad-govtx-legacy-type");

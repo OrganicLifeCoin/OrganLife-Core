@@ -67,7 +67,35 @@ class CBlockUndo
 public:
     std::vector<CTxUndo> vtxundo; // for all but the coinbase
 
-    SERIALIZE_METHODS(CBlockUndo, obj) { READWRITE(obj.vtxundo); }
+    // An impossible legacy transaction count marks a shielded extension.
+    // Blocks without shielded changes keep byte-for-byte legacy undo.
+    static constexpr uint64_t EXTENDED = MAX_SIZE + 1;
+    std::vector<unsigned char> shielded;
+    template<typename Stream> void Serialize(Stream& s) const {
+        if (!shielded.empty()) {
+            if (shielded.size() > 65536) throw std::ios_base::failure("oversize shielded undo");
+            WriteCompactSize(s, EXTENDED);
+            s << shielded;
+        }
+        s << vtxundo;
+    }
+    template<typename Stream> void Unserialize(Stream& s) {
+        auto count = ReadCompactSize(s, false);
+        shielded.clear();
+        if (count == EXTENDED) {
+            const auto length = ReadCompactSize(s);
+            if (!length || length > 65536) throw std::ios_base::failure("invalid shielded undo length");
+            shielded.resize(length);
+            s.read(reinterpret_cast<char*>(shielded.data()), length);
+            count = ReadCompactSize(s);
+        }
+        if (count > MAX_BLOCK_SIZE_CURRENT) throw std::ios_base::failure("invalid undo count");
+        vtxundo.clear();
+        for (uint64_t i = 0; i < count; ++i) {
+            vtxundo.emplace_back();
+            s >> vtxundo.back();
+        }
+    }
 };
 
 #endif // PIVX_UNDO_H

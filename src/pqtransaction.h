@@ -3,11 +3,15 @@
 #ifndef ORGANICLIFE_PQTRANSACTION_H
 #define ORGANICLIFE_PQTRANSACTION_H
 
+#include <functional>
 #include <pqaddress.h>
 #include <pqquorum.h>
 #include <primitives/transaction.h>
 
 class CChainParams;
+namespace pqmn {
+enum class Action : uint8_t { REGISTER = 1, UPDATE = 2, SERVICE = 3, REVOKE = 4 };
+}
 namespace pq {
 constexpr uint8_t TRANSFER = 1;
 constexpr uint8_t STAKE = 2;
@@ -22,8 +26,17 @@ constexpr uint8_t FINALITY = 7;
 constexpr uint8_t SERVICE = 8;
 constexpr size_t MAX_MASTERNODE_DATA_SIZE = 12000;
 constexpr size_t MAX_MASTERNODE_TX_SIZE = 24000;
-constexpr size_t MAX_INPUTS = 2;
+constexpr size_t LEGACY_MAX_INPUTS = 2;
+constexpr size_t MAX_INPUTS = 16;
+constexpr size_t MAX_OUTPUTS = 16;
+constexpr size_t MAX_TRANSFER_V2_SIZE = 64000;
+constexpr size_t MAX_OPERATION_V2_SIZE = MAX_TRANSFER_V2_SIZE + MAX_MASTERNODE_DATA_SIZE;
 constexpr size_t MAX_TX_SIZE = 10000;
+constexpr bool WitnessMode(uint8_t mode)
+{
+    return mode == TRANSFER || mode == MASTERNODE || mode == GOVERNANCE_PROPOSAL ||
+           mode == GOVERNANCE_LOCK || mode == GOVERNANCE_CAST;
+}
 constexpr size_t MAX_GOVERNANCE_DATA_SIZE = 8192;
 constexpr unsigned int SIGOP_COST = 400;
 constexpr size_t AUTH_SIZE = mldsa44::PUBLIC_KEY_SIZE + mldsa44::SIGNATURE_SIZE;
@@ -35,11 +48,13 @@ struct Payload {
     uint8_t mode{TRANSFER};
     std::vector<Authorization> authorizations;
     std::vector<unsigned char> data;
+    uint8_t version{1};
 };
 
 bool IsGovernanceMode(uint8_t mode);
 // Finality coinbase envelope classification only (no certificate validation).
 bool IsFinality(const CTransaction& tx);
+bool DecodeFinalityBundle(const CTransaction& tx, std::vector<pqquorum::Certificate>& certificates);
 bool DecodeFinalityCertificate(const CTransaction& tx, pqquorum::Certificate& certificate);
 // Envelope classification only; does not replace structure/context/signature validation.
 bool IsMasternode(const CTransaction& tx);
@@ -61,8 +76,13 @@ std::vector<unsigned char> SignatureMessage(const CTransaction& tx, const std::v
 Optional<Span<const unsigned char>> SignatureContext(const std::string& network);
 Optional<Span<const unsigned char>> BlockSignatureContext(const std::string& network);
 Optional<Span<const unsigned char>> GovernanceSignatureContext(const std::string& network);
+// Successful preparation still requires running EVERY returned check.
+bool PrepareInputChecks(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
+                        const CChainParams& params, std::string& reason,
+                        std::vector<std::function<bool()>>& checks);
 bool VerifyInputs(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
                   const CChainParams& params, std::string& reason);
 unsigned int GetSigOpCost(const CTransaction& tx);
+unsigned int AdditionalSigOpCost(const CTransaction& tx);
 } // namespace pq
 #endif

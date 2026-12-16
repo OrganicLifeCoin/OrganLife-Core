@@ -162,6 +162,7 @@ static void SpecialTxToJSON(const CTransaction& tx, UniValue& entry)
 void TxToUniv(const CTransaction& tx, const uint256& hashBlock, UniValue& entry)
 {
     entry.pushKV("txid", tx.GetHash().GetHex());
+    if (tx.HasPQWitness()) entry.pushKV("wtxid", tx.GetWitnessHash().GetHex());
     entry.pushKV("version", tx.nVersion);
     entry.pushKV("type", tx.nType);
     entry.pushKV("size", (int)::GetSerializeSize(tx, PROTOCOL_VERSION));
@@ -203,7 +204,9 @@ void TxToUniv(const CTransaction& tx, const uint256& hashBlock, UniValue& entry)
     entry.pushKV("vout", vout);
 
     // Sapling
+#ifndef OLC_PQ_DAEMON
     TxSaplingToJSON(tx, entry);
+#endif
 
     // Special Txes
     SpecialTxToJSON(tx, entry);

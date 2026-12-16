@@ -8,6 +8,7 @@
 #include "config/pivx-config.h"
 #endif
 
+#include <sodium.h>
 #include "clientversion.h"
 #include "coins.h"
 #include "core_io.h"
@@ -746,6 +747,7 @@ static int CommandLineRawTx(int argc, char* argv[])
 
 int main(int argc, char* argv[])
 {
+    if (sodium_init() < 0) return EXIT_FAILURE;
     SetupEnvironment();
 
     try {

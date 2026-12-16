@@ -42,6 +42,8 @@ bool CheckContext(const Heartbeat& heartbeat, const pqmn::Record& record,
         uint32_t(parent->nHeight) - heartbeat.height >= uint32_t(std::max(1, params.GetConsensus().nPQServiceWindow / 2)) ||
         record.revoked || record.service == CService() || heartbeat.sequence != record.sequence ||
         heartbeat.height <= record.lastHeartbeatHeight ||
+        (params.PQHardeningActive(parent->nHeight + 1) && record.lastHeartbeatHeight &&
+         heartbeat.height - record.lastHeartbeatHeight < uint32_t(std::max(1, params.GetConsensus().nPQServiceWindow / 4))) ||
         !record.MatureAt(heartbeat.height, params.GetConsensus().MasternodeCollateralMinConf())) return false;
     // TestBlockValidity may provide an index without skip pointers.
     const auto* reference = parent;
@@ -76,12 +78,16 @@ template<typename T> bool Zero(const T& value) {
 bool WireService(const CService& service) {
     return service == CService() || ((service.IsIPv4() || service.IsIPv6()) && service.GetPort() != 0);
 }
-bool ValidService(const CService& service, const CChainParams& params) {
+} // namespace
+
+bool ValidService(const CService& service, const CChainParams& params, uint32_t height) {
     static const int mainPort = CreateChainParams(CBaseChainParams::MAIN)->GetDefaultPort();
     return WireService(service) && service.IsValid() && service.GetPort() != 0 &&
            (params.IsRegTestNet() || service.IsRoutable()) &&
-           service.GetPort() != mainPort;
+           (service.GetPort() != mainPort || (!params.IsTestChain() && params.PQHardeningActive(height)));
 }
+
+namespace {
 pq::KeyID KeyID(const mldsa44::PublicKey& key, const CChainParams& params) {
     const auto id = pq::GetID(key, params.NetworkIDString());
     if (!id || Zero(key)) throw std::runtime_error("Invalid PQ masternode key/network");
@@ -343,7 +349,7 @@ bool Index::Check(const CTransaction& tx, const CCoinsViewCache& view, uint32_t 
 }
 
 bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_t height,
-                    std::string& reason, Record* checked)
+                    std::string& reason, Record* checked, bool* wroteUndo, bool verifyInputs)
 {
     AssertLockHeld(cs_main);
     reason.clear();
@@ -371,15 +377,17 @@ bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_
             removed.emplace(id, record);
         }
     }
+    if (verifyInputs) {
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    if (experimental) {
-        CAmount balance;
-        if (!pqshielded::Active(params, height, ParentMedianTime(LookupBlockIndex(view.GetBestBlock()))) ||
-            !pqshielded::FundingCoins(view, tx, params, height, prevouts, reason) ||
-            !pqshielded::VerifyExperiment(tx, prevouts, params, balance, reason)) return false;
-    } else
+        if (experimental) {
+            CAmount balance;
+            if (!pqshielded::Active(params, height, ParentMedianTime(LookupBlockIndex(view.GetBestBlock()))) ||
+                !pqshielded::FundingCoins(view, tx, params, height, prevouts, reason) ||
+                !pqshielded::VerifyExperiment(tx, prevouts, params, balance, reason)) return false;
+        } else
 #endif
-    if (!pq::VerifyInputs(tx, prevouts, params, reason)) return false;
+        if (!pq::VerifyInputs(tx, prevouts, params, reason)) return false;
+    }
     Payload op;
     Record replacement, original;
     uint256 id;
@@ -408,7 +416,7 @@ bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_
                 !pq::ExtractID(coin.out.scriptPubKey, collateralKey) || !expected || *expected != collateralKey)
                 return Fail(reason, "bad-pqmn-collateral");
             if (op.operatorReward > 10000 || ((op.operatorReward == 0) != Zero(op.operatorPayout)) || Zero(op.payout) ||
-                (op.service != CService() && !ValidService(op.service, params))) return Fail(reason, "bad-pqmn-registration-fields");
+                (op.service != CService() && !ValidService(op.service, params, height))) return Fail(reason, "bad-pqmn-registration-fields");
             if (!verify(op.owner, Role::OWNER, op.ownerSignature) ||
                 !verify(op.operatorKey, Role::OPERATOR, op.operatorSignature) ||
                 !verify(op.collateralKey, Role::COLLATERAL, op.collateralSignature)) return Fail(reason, "bad-pqmn-registration-signature");
@@ -441,7 +449,7 @@ bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_
                 replacement.payout = op.payout;
                 break;
             case Action::SERVICE:
-                if (original.revoked || !ValidService(op.service, params) ||
+                if (original.revoked || !ValidService(op.service, params, height) ||
                     (original.operatorReward == 0 && !Zero(op.operatorPayout)) ||
                     (original.operatorReward != 0 && Zero(op.operatorPayout))) return Fail(reason, "bad-pqmn-service");
                 if (!verify(original.operatorKey, Role::OPERATOR, op.operatorSignature)) return Fail(reason, "bad-pqmn-operator-signature");
@@ -460,6 +468,9 @@ bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_
             return !ReadChecked(db, key, occupied) || occupied == id || removed.count(occupied);
         };
         const auto keys = Keys(replacement, params);
+        if (params.PQHardeningActive(height) && db.Exists(std::make_pair(Prefix('q'), keys[1])) &&
+            (!existed || original.operatorKey != replacement.operatorKey))
+            return Fail(reason, "bad-pqmn-revoked-operator");
         if (keys[0] == keys[1] || keys[0] == keys[2] || keys[1] == keys[2]) return Fail(reason, "bad-pqmn-key-reuse");
         for (const auto& key : keys)
             if (!freeProperty(std::make_pair(Prefix('k'), key))) return Fail(reason, "bad-pqmn-duplicate-key");
@@ -481,7 +492,10 @@ bool Index::Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_
         if (existed) Erase(id, original);
         Put(id, replacement);
     }
-    db.Write(std::make_pair(Prefix('u'), txid), undo);
+    // Standalone Apply/Undo retains its dense API. Block connects record
+    // exceptions once per block so missing nonempty undo still fails closed.
+    if (wroteUndo) *wroteUndo = !undo.changes.empty();
+    if (!wroteUndo || *wroteUndo) db.Write(std::make_pair(Prefix('u'), txid), undo);
     return true;
 }
 
@@ -502,8 +516,38 @@ bool Index::MatchesChainTip(const CBlockIndex* tip) const
         first == params.GetConsensus().vUpgrades[Consensus::UPGRADE_PQ_MASTERNODES].nActivationHeight;
 }
 
+bool Index::CheckEvidence(Span<const unsigned char> evidence, const CBlockIndex* parent,
+                          uint256& registration, std::string& reason) const
+{
+    AssertLockHeld(cs_main);
+    pqquorum::Certificate first;
+    if (!parent || !params.PQHardeningActive(parent->nHeight + 1) ||
+        evidence.size() != pqservice::EVIDENCE_SIZE || !evidence.data() ||
+        !pqquorum::Decode({evidence.data(), pqservice::VOTE_SIZE}, first))
+        return Fail(reason, "bad-pq-evidence");
+    const auto h = first.statement.height;
+    if (h == 0 || h > uint32_t(parent->nHeight) || !params.PQHardeningActive(h))
+        return Fail(reason, "bad-pq-evidence-height");
+    const auto* previous = parent->GetAncestor(h-1);
+    pqanchor::ChainState anchors(db, params);
+    std::vector<pqquorum::Member> committee;
+    if (!previous || !anchors.CommitteeAt(h-1, committee)) return Fail(reason, "bad-pq-evidence-committee");
+    pqquorum::Statement context;
+    context.genesis = Genesis();
+    context.height = h;
+    context.committee = pqquorum::Commitment(committee);
+    context.anchor = pqanchor::ID(h-1, previous->GetBlockHash(), context.committee);
+    pqquorum::Member signer;
+    if (!pqservice::VerifyConflict(evidence, context, committee, signer, reason)) return false;
+    Record current;
+    if (!Get(signer.registration, current) || current.revoked || current.operatorKey != signer.operator_key)
+        return Fail(reason, "bad-pq-evidence-stale");
+    registration = signer.registration;
+    return true;
+}
+
 bool Index::ConnectBlock(const CBlock& block, const CBlockIndex& index, CCoinsViewCache& view,
-                         int firstHeight, std::string& reason, CAmount reward)
+                         int firstHeight, std::string& reason, CAmount reward, bool verifyInputs)
 {
     AssertLockHeld(cs_main);
     reason.clear();
@@ -518,7 +562,7 @@ bool Index::ConnectBlock(const CBlock& block, const CBlockIndex& index, CCoinsVi
         if (exists || hasActivation) return Fail(reason, "bad-pqmn-registry-tip");
         LOCK(db.cs);
         auto it = db.GetCurTransaction().NewIteratorUniquePtr();
-        for (char kind : {'c', 'h', 'j', 'k', 'r', 's', 'u', 'v', 'w'}) {
+        for (char kind : {'c', 'h', 'j', 'k', 'q', 'r', 's', 'u', 'v', 'w', 'x'}) {
             CDataStream prefix(SER_DISK, 0); prefix << Prefix(kind);
             it->Seek(Prefix(kind));
             if (!it->Valid()) continue;
@@ -559,7 +603,24 @@ bool Index::ConnectBlock(const CBlock& block, const CBlockIndex& index, CCoinsVi
         if (pq::DecodePayload(*block.vtx[0], payload) && payload.mode == pq::SERVICE) {
             pqservice::Carrier carrier;
             if (!pqservice::Decode(payload.data, carrier)) return Fail(reason, "bad-pq-service-payload");
-            // Verify the complete batch before writing, against the parent registry.
+            uint256 offender;
+            if (!carrier.evidence.empty() && !CheckEvidence(carrier.evidence, index.pprev, offender, reason)) return false;
+            if (!offender.IsNull()) {
+                Record before;
+                if (!Get(offender, before) || std::any_of(carrier.heartbeats.begin(), carrier.heartbeats.end(),
+                        [&](const auto& hb) { return hb.registration == offender; }))
+                    return Fail(reason, "bad-pq-evidence-overlap");
+                Record after = before;
+                after.revoked = true;
+                after.lastHeartbeatHeight = 0;
+                after.service = {};
+                after.operatorPayout = {};
+                heartbeatUndo.push_back({offender, SerializeHash(after), true, before});
+                db.Write(std::make_pair(Prefix('q'), Keys(before, params)[1]), index.GetBlockHash());
+                Erase(offender, before);
+                Put(offender, after);
+            }
+            // Heartbeats cannot overlap the revoked registration.
             for (const auto& heartbeat : carrier.heartbeats)
                 if (!pqservice::Verify(heartbeat, *this, index.pprev, params, reason)) return false;
             for (const auto& heartbeat : carrier.heartbeats) {
@@ -580,11 +641,18 @@ bool Index::ConnectBlock(const CBlock& block, const CBlockIndex& index, CCoinsVi
     }
     // Never flush: later transactions see earlier spends/outputs without mutating the caller's view.
     CCoinsViewCache inputs(&view);
-    for (const auto& tx : block.vtx) {
+    std::set<uint256> seen;
+    std::vector<uint32_t> changed;
+    for (uint32_t i = 0; i < block.vtx.size(); ++i) {
+        const auto& tx = block.vtx[i];
         if (!tx) return Fail(reason, "bad-pqmn-block-transaction");
-        if (!tx->IsCoinBase() && !Apply(*tx, inputs, index.nHeight, reason)) return false;
+        if (!seen.insert(tx->GetHash()).second) return Fail(reason, "bad-pqmn-already-applied");
+        bool wroteUndo = false;
+        if (!tx->IsCoinBase() && !Process(*tx, inputs, index.nHeight, reason, nullptr, &wroteUndo, verifyInputs)) return false;
+        if (wroteUndo) changed.push_back(i);
         UpdateCoins(*tx, inputs, index.nHeight);
     }
+    if (block.vtx.size() > 1) db.Write(std::make_pair(Prefix('x'), index.GetBlockHash()), changed);
     db.Write(Prefix('b'), index.GetBlockHash());
     if (index.nHeight == firstHeight) db.Write(Prefix('a'), firstHeight);
     return true;
@@ -604,19 +672,41 @@ bool Index::DisconnectBlock(const CBlock& block, const CBlockIndex& index, const
     uint8_t schema{0};
     if (!ReadChecked(db, Prefix('v'), schema) || schema != PQMN_SCHEMA_VERSION)
         return Fail(reason, "bad-pqmn-schema");
-    for (auto it = block.vtx.rbegin(); it != block.vtx.rend(); ++it) {
-        if (!*it) return Fail(reason, "bad-pqmn-block-transaction");
-        if (!(*it)->IsCoinBase() && !Undo((*it)->GetHash(), reason)) return false;
+    const auto sparseKey = std::make_pair(Prefix('x'), index.GetBlockHash());
+    std::vector<uint32_t> changed;
+    const bool sparse = ReadChecked(db, sparseKey, changed);
+    // Pre-upgrade blocks require undo for every non-coinbase transaction.
+    for (size_t i = block.vtx.size(); i-- > 0;) {
+        const auto& tx = block.vtx[i];
+        if (!tx) return Fail(reason, "bad-pqmn-block-transaction");
+        if (tx->IsCoinBase()) continue;
+        if (sparse) {
+            if (changed.empty() || changed.back() != i) {
+                if (db.Exists(std::make_pair(Prefix('u'), tx->GetHash()))) return Fail(reason, "bad-pqmn-undo-index");
+                continue;
+            }
+            changed.pop_back();
+        }
+        if (!Undo(tx->GetHash(), reason)) return false;
     }
+    if (!changed.empty()) return Fail(reason, "bad-pqmn-undo-index");
+    if (sparse) db.Erase(sparseKey);
     if (pqservice::Active(params, index.nHeight)) {
         const auto key = std::make_pair(Prefix('h'), index.GetBlockHash());
         std::vector<Previous> heartbeatUndo;
-        if (!ReadChecked(db, key, heartbeatUndo) || heartbeatUndo.size() > pqservice::MAX_HEARTBEATS)
+        if (!ReadChecked(db, key, heartbeatUndo) || heartbeatUndo.size() > pqservice::MAX_HEARTBEATS + 1)
             return Fail(reason, "bad-pq-service-undo");
         for (const auto& change : heartbeatUndo) {
             Record current;
             if (!Get(change.id, current) || SerializeHash(current) != change.after)
                 return Fail(reason, "bad-pq-service-undo-order");
+            if (current.revoked && !change.record.revoked) {
+                const auto revoked = std::make_pair(Prefix('q'), Keys(current, params)[1]);
+                uint256 carrier;
+                if (!ReadChecked(db, revoked, carrier) || carrier != index.GetBlockHash())
+                    return Fail(reason, "bad-pq-evidence-undo");
+                db.Erase(revoked);
+            }
             Erase(change.id, current);
             Put(change.id, change.record);
         }

@@ -12,7 +12,8 @@ class CCoinsViewCache;
 class CBlock;
 class CBlockIndex;
 namespace pqmn {
-enum class Action : uint8_t { REGISTER = 1, UPDATE = 2, SERVICE = 3, REVOKE = 4 };
+bool ValidService(const CService& service, const CChainParams& params, uint32_t height);
+
 enum class Role { OWNER, OPERATOR, COLLATERAL };
 using Signature = std::array<unsigned char, mldsa44::SIGNATURE_SIZE>;
 struct Payload {
@@ -70,10 +71,13 @@ class Index {
     void Put(const uint256& id, const Record& record);
     Optional<std::pair<uint256, Record>> FindPayee(uint32_t height) const;
     bool Process(const CTransaction& tx, const CCoinsViewCache& view, uint32_t height,
-                 std::string& reason, Record* checked);
+                 std::string& reason, Record* checked, bool* wroteUndo = nullptr,
+                 bool verifyInputs = true);
 public:
     Index(CEvoDB& database, const CChainParams& chainParams) : db(database), params(chainParams) {}
     const uint256& Genesis() const;
+    bool CheckEvidence(Span<const unsigned char> evidence, const CBlockIndex* parent,
+                       uint256& registration, std::string& reason) const;
     bool Get(const uint256& id, Record& record) const;
     bool FindCollateral(const COutPoint& collateral, uint256& id) const;
     std::vector<std::pair<uint256, Record>> List() const;
@@ -96,7 +100,8 @@ public:
     // reward is the already-derived positive PQ masternode payment for this block; zero skips queue advance.
     // This is not an atomic disk commit across the two databases.
     bool ConnectBlock(const CBlock& block, const CBlockIndex& index, CCoinsViewCache& view,
-                      int firstHeight, std::string& reason, CAmount reward = 0);
+                      int firstHeight, std::string& reason, CAmount reward = 0,
+                      bool verifyInputs = true);
     bool DisconnectBlock(const CBlock& block, const CBlockIndex& index, const CCoinsViewCache& view,
                          int firstHeight, std::string& reason);
 };

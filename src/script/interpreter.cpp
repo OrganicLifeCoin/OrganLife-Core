@@ -160,6 +160,7 @@ bool static IsValidSignatureEncoding(const std::vector<unsigned char> &sig) {
 }
 
 bool static IsLowDERSignature(const valtype &vchSig, ScriptError* serror) {
+#ifndef OLC_PQ_DAEMON
     if (!IsValidSignatureEncoding(vchSig)) {
         return set_error(serror, SCRIPT_ERR_SIG_DER);
     }
@@ -174,6 +175,9 @@ bool static IsLowDERSignature(const valtype &vchSig, ScriptError* serror) {
         return set_error(serror, SCRIPT_ERR_SIG_HIGH_S);
 
     return true;
+#else
+    return set_error(serror, SCRIPT_ERR_SIG_DER);
+#endif
 }
 
 bool static IsDefinedHashtypeSignature(const valtype &vchSig) {
@@ -1293,7 +1297,11 @@ uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsig
 
 bool TransactionSignatureChecker::VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& pubkey, const uint256& sighash) const
 {
+#ifndef OLC_PQ_DAEMON
     return pubkey.Verify(sighash, vchSig);
+#else
+    return false;
+#endif
 }
 
 bool TransactionSignatureChecker::CheckSig(const std::vector<unsigned char>& vchSigIn, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const

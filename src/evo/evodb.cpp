@@ -53,12 +53,64 @@ void CEvoDB::RollbackCurTransaction()
     curDBTransaction.Clear();
 }
 
+namespace {
+const std::string PENDING_FLUSH = "pq_flush_v1";
+
+// A root transaction has at most one final operation per key. Preserve its
+// already serialized bytes, including network-specific address formats.
+struct FlushRecord final : leveldb::WriteBatch::Handler {
+    uint256 oldTip, newTip;
+    std::vector<std::string> erased;
+    std::vector<std::pair<std::string, std::string>> written;
+    void Delete(const leveldb::Slice& key) override { erased.push_back(key.ToString()); }
+    void Put(const leveldb::Slice& key, const leveldb::Slice& value) override {
+        written.emplace_back(key.ToString(), value.ToString());
+    }
+    SERIALIZE_METHODS(FlushRecord, obj) {
+        READWRITE(obj.oldTip, obj.newTip, obj.erased, obj.written);
+    }
+};
+}
+
+bool CEvoDB::PrepareFlush(const uint256& oldTip, const uint256& newTip)
+{
+    LOCK(cs);
+    if (!curDBTransaction.IsClean() || db.Exists(PENDING_FLUSH) || newTip.IsNull()) return false;
+    if (rootDBTransaction.IsClean()) return true;
+    FlushRecord pending;
+    pending.oldTip = oldTip;
+    pending.newTip = newTip;
+    rootDBTransaction.Commit();
+    if (!rootBatch.batch.Iterate(&pending).ok()) return false;
+    return db.Write(PENDING_FLUSH, pending, true);
+}
+
+bool CEvoDB::RecoverFlush(const uint256& coinsTip)
+{
+    LOCK(cs);
+    if (!db.Exists(PENDING_FLUSH)) return true;
+    if (!curDBTransaction.IsClean() || !rootDBTransaction.IsClean() || rootBatch.SizeEstimate()) return false;
+    FlushRecord pending;
+    if (!db.Read(PENDING_FLUSH, pending) || pending.newTip.IsNull()) return false;
+    CDBBatch recovery(db.GetSerializationVersion());
+    if (coinsTip == pending.newTip) {
+        for (const auto& key : pending.erased) recovery.batch.Delete(key);
+        for (const auto& entry : pending.written) recovery.batch.Put(entry.first, entry.second);
+    } else if (coinsTip != pending.oldTip) {
+        return false;
+    }
+    // Atomic removal with publication makes recovery itself restartable.
+    recovery.Erase(PENDING_FLUSH);
+    return db.WriteBatch(recovery, true);
+}
+
 bool CEvoDB::CommitRootTransaction()
 {
     LOCK(cs);
     assert(curDBTransaction.IsClean());
     rootDBTransaction.Commit();
-    bool ret = db.WriteBatch(rootBatch);
+    rootBatch.Erase(PENDING_FLUSH);
+    bool ret = db.WriteBatch(rootBatch, true);
     rootBatch.Clear();
     return ret;
 }

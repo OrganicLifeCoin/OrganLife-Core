@@ -14,6 +14,7 @@
 static const std::string EVODB_BEST_BLOCK = "b_b";
 static const std::string EVODB_GOV_LOCK = "g_l";
 static const std::string EVODB_GOV_TALLY = "g_t";
+static const std::string EVODB_GOV_HEIGHT = "g_h";
 static const std::string EVODB_GOV_PROPOSAL = "g_p";
 
 class CEvoDB;
@@ -100,6 +101,8 @@ public:
         return rootDBTransaction.GetMemoryUsage();
     }
 
+    bool PrepareFlush(const uint256& oldTip, const uint256& newTip);
+    bool RecoverFlush(const uint256& coinsTip);
     bool CommitRootTransaction();
 
     bool VerifyBestBlock(const uint256& hash);

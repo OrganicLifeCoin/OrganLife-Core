@@ -34,6 +34,7 @@ isminetype IsMine(const CKeyStore& keystore, const CTxDestination& dest)
 
 isminetype IsMine(const CKeyStore& keystore, const libzcash::SaplingPaymentAddress& pa)
 {
+#ifndef OLC_PQ_DAEMON
     libzcash::SaplingIncomingViewingKey ivk;
     libzcash::SaplingExtendedFullViewingKey exfvk;
     if (keystore.GetSaplingIncomingViewingKey(pa, ivk) &&
@@ -45,6 +46,9 @@ isminetype IsMine(const CKeyStore& keystore, const libzcash::SaplingPaymentAddre
     } else {
         return ISMINE_NO;
     }
+#else
+    return ISMINE_NO;
+#endif
 }
 
 namespace

@@ -18,6 +18,7 @@ class COutPoint;
 
 // Consensus constants shared by contextual and non-contextual GOV vote checks.
 inline constexpr CAmount GOV_VOTE_LOCK_MIN_AMOUNT = 1 * COIN;
+// Per lock output only. Multiple locks may vote on the same proposal.
 inline constexpr CAmount GOV_VOTE_LOCK_MAX_AMOUNT = 100000 * COIN;
 inline constexpr uint32_t GOV_VOTE_LOCK_MIN_UNLOCK_HEIGHT = 1;
 inline constexpr size_t GOV_VOTE_CAST_MAX_LOCK_REFS = 64;
@@ -70,6 +71,11 @@ struct CGovVoteCastTx
         READWRITE(obj.proposalHash, obj.voteDirection, obj.lockRefs, obj.ownerPublicKey, obj.sig);
     }
 
+    // The governance signature binds the proposal, direction, lock refs and
+    // owner key; it does not repeat vin/vout. For v2 transactions the stripped
+    // txid commits to vin/vout, each input authorization signs payload.data
+    // (including this signature), and the index/mempool rules reject reuse of
+    // the same lock for the proposal.
     std::vector<unsigned char> GetSignatureMessage(const uint256& genesis) const;
     bool IsTriviallyValid(CValidationState& state) const;
 };

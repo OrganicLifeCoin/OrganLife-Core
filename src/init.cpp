@@ -13,6 +13,7 @@
 #include "config/pivx-config.h"
 #endif
 
+#include <sodium.h>
 #include "init.h"
 
 #include "addrman.h"
@@ -481,13 +482,13 @@ std::string HelpMessage(HelpMessageMode mode)
     }
     strUsage += HelpMessageOpt("-datadir=<dir>", "Specify data directory");
     if (showDebug) {
-        strUsage += HelpMessageOpt("-dbbatchsize", strprintf("Maximum database write batch size in bytes (default: %u)", nDefaultDbBatchSize));
+        strUsage += HelpMessageOpt("-dbbatchsize", strprintf("Legacy database write batch size in bytes, outside atomic PQ flushes (default: %u)", nDefaultDbBatchSize));
     }
     strUsage += HelpMessageOpt("-debuglogfile=<file>", strprintf("Specify location of debug log file: this can be an absolute path or a path relative to the data directory (default: %s)", DEFAULT_DEBUGLOGFILE));
     strUsage += HelpMessageOpt("-disablesystemnotifications", strprintf("Disable OS notifications for incoming transactions (default: %u)", 0));
     strUsage += HelpMessageOpt("-dbcache=<n>", strprintf("Set database cache size in megabytes (%d to %d, default: %d)", nMinDbCache, nMaxDbCache, nDefaultDbCache));
     strUsage += HelpMessageOpt("-loadblock=<file>", "Imports blocks from external blk000??.dat file on startup");
-    strUsage += HelpMessageOpt("-maxreorg=<n>", strprintf("Set the Maximum reorg depth (default: %u)", DEFAULT_MAX_REORG_DEPTH));
+    strUsage += HelpMessageOpt("-maxreorg=<n>", strprintf("Set the Maximum reorg depth (default: %u mainnet, %u testnet, %u regtest)", DEFAULT_MAX_REORG_DEPTH_MAINNET, DEFAULT_MAX_REORG_DEPTH_TESTNET, DEFAULT_MAX_REORG_DEPTH));
     strUsage += HelpMessageOpt("-maxorphantx=<n>", strprintf("Keep at most <n> unconnectable transactions in memory (default: %u)", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
     strUsage += HelpMessageOpt("-maxmempool=<n>", strprintf("Keep the transaction memory pool below <n> megabytes (default: %u)", DEFAULT_MAX_MEMPOOL_SIZE));
     strUsage += HelpMessageOpt("-mempoolexpiry=<n>", strprintf("Do not keep transactions in the mempool longer than <n> hours (default: %u)", DEFAULT_MEMPOOL_EXPIRY));
@@ -559,6 +560,7 @@ std::string HelpMessage(HelpMessageMode mode)
 
     strUsage += HelpMessageGroup("Debugging/Testing options:");
     strUsage += HelpMessageOpt("-uacomment=<cmt>", "Append comment to the user agent string");
+    strUsage += HelpMessageOpt("-pqtransport", "Require experimental ML-KEM-768 encrypted transport on every connection (default off, no plaintext fallback). Use -connect with upgraded peers.");
     strUsage += HelpMessageOpt("-pqoperatorcredentials=<dir>", "Load operator credentials from a private absolute directory (scheduled PQ masternodes only; requires -disablewallet and -pqoperatorid). Credentials alone do not establish registry eligibility or finality.");
     strUsage += HelpMessageOpt("-pqoperatorconfig=<hex>", "Load bounded inline PQ operator credentials from the config file only (requires -disablewallet and -pqoperatorid). Never pass this secret on the command line.");
     strUsage += HelpMessageOpt("-pqoperatorid=<txid>", "Registration identity for pending PQ operator credentials (64 hexadecimal characters, nonzero)");
@@ -805,6 +807,11 @@ void ThreadImport(const std::vector<fs::path>& vImportFiles)
         if (pqAnchorStore) {
             std::string reason;
             pqanchor::ChainState anchors(*evoDb, Params());
+            if (!anchors.RecoverCarrier(*pqAnchorStore, chainActive.Tip(), reason)) {
+                UIError("PQ certificate recovery failed: " + reason);
+                StartShutdown();
+                return;
+            }
             const auto* recovery = pqanchor::GetRecovery();
             if (recovery) {
                 if (!pqanchor::ValidateRecovery(anchors, *pqAnchorStore, chainActive.Tip(), reason)) {
@@ -922,6 +929,7 @@ namespace { // Variables internal to initialization process only
 
 bool AppInitBasicSetup()
 {
+    if (sodium_init() < 0) return UIError("Failed to initialize libsodium");
 // ********************************************************* Step 1: setup
 #ifdef _MSC_VER
     // Turn off Microsoft heap dump noise
@@ -1231,6 +1239,9 @@ bool AppInitParameterInteraction()
     if (!WalletParameterInteraction())
         return false;
 #endif // ENABLE_WALLET
+
+    if (gArgs.GetBoolArg("-pqtransport", false))
+        LogPrintf("Experimental encrypted transport required on all connections. Plaintext peers will be unreachable. Ordinary peer identity is unauthenticated.\n");
 
     fIsBareMultisigStd = gArgs.GetBoolArg("-permitbaremultisig", DEFAULT_PERMIT_BAREMULTISIG);
     nMaxDatacarrierBytes = gArgs.GetArg("-datacarriersize", nMaxDatacarrierBytes);
@@ -1610,7 +1621,6 @@ bool AppInitMain()
                 evoDb.reset();
                 evoDb.reset(new CEvoDB(64 << 20, false, fReset || fReindexChainState));
                 governanceVoteIndex.reset(new CGovernanceVoteIndex(*evoDb));
-                governanceVoteIndex->LoadProposals();
 
                 if (fReset) {
                     pblocktree->WriteReindexing(true);
@@ -1677,6 +1687,7 @@ bool AppInitMain()
                     break;
                 }
 
+                governanceVoteIndex->LoadProposals();
                 // The on-disk coinsdb is now in a good state, create the cache
                 pcoinsTip.reset(new CCoinsViewCache(pcoinscatcher.get()));
 
@@ -1739,10 +1750,6 @@ bool AppInitMain()
                         strLoadError = _("Corrupted block database detected");
                         break;
                     }
-                    // VerifyDB rolls EvoDB back after its disconnect checks, but the
-                    // in-memory proposal manager is not transactional. Restore the
-                    // proposal view that corresponds to the persisted chain tip.
-                    governanceVoteIndex->LoadProposals();
                 }
             } catch (const std::exception& e) {
                 LogPrintf("%s\n", e.what());

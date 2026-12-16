@@ -108,6 +108,7 @@ void CSporkManager::LoadSporksFromDB()
 
 bool CSporkManager::ProcessSpork(CNode* pfrom, std::string& strCommand, CDataStream& vRecv, int& dosScore)
 {
+    if (Params().SupportsPQ()) return false;
     if (strCommand == NetMsgType::SPORK) {
         dosScore = ProcessSporkMsg(vRecv);
         return dosScore == 0;
@@ -127,6 +128,7 @@ int CSporkManager::ProcessSporkMsg(CDataStream& vRecv)
 
 int CSporkManager::ProcessSporkMsg(CSporkMessage& spork)
 {
+    if (Params().SupportsPQ()) return 0;
     // Ignore spork messages about unknown/deleted sporks
     std::string strSpork = sporkManager.GetSporkNameByID(spork.nSporkID);
     if (strSpork == "Unknown") return 0;
@@ -212,6 +214,7 @@ void CSporkManager::ProcessGetSporks(CNode* pfrom, std::string& strCommand, CDat
 
 bool CSporkManager::UpdateSpork(SporkId nSporkID, int64_t nValue)
 {
+    if (Params().SupportsPQ()) return false;
     CSporkMessage spork(nSporkID, nValue, GetTime());
     std::string masterPrivKey;
     {
@@ -308,6 +311,7 @@ std::string CSporkManager::GetSporkNameByID(SporkId nSporkID)
 
 bool CSporkManager::SetPrivKey(std::string strPrivKey)
 {
+    if (Params().SupportsPQ()) return false;
     CSporkMessage spork;
 
     spork.Sign(strPrivKey);

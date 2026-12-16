@@ -297,6 +297,10 @@ public:
         return vin.empty() && vout.empty();
     }
 
+    // Transfer payload v2 keeps authorizations on the wire, outside txid.
+    // Merkle leaves always authenticate the complete wire transaction.
+    bool HasPQWitness() const;
+    uint256 GetWitnessHash() const;
     const uint256& GetHash() const {
         return hash;
     }

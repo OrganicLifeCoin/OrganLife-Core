@@ -1,12 +1,13 @@
 // Copyright (c) 2026 The OrganicLife Coin developers
 // Distributed under the MIT software license, see the accompanying file COPYING.
 #include <pqshielded.h>
+#include <crypto/pqverifycache.h>
 #include <chainparams.h>
 #include <streams.h>
 #include <algorithm>
 #include <set>
 
-extern "C" int32_t librustzcash_pqsh_verify_experiment(const uint8_t*, size_t, const uint8_t*, size_t);
+extern "C" int32_t olc_pqsh_verify_experiment(const uint8_t*, size_t, const uint8_t*, size_t);
 
 namespace pqshielded {
 namespace {
@@ -136,10 +137,7 @@ bool IsExperiment(const CTransaction& tx)
 bool Active(const CChainParams& params, int height, int64_t parent_mtp)
 {
     if (height <= 0 || !pq::PaymentsActive(params, height)) return false;
-    const auto& network = params.NetworkIDString();
-    if (network == "regtest") return height >= ACTIVATION_HEIGHT;
-    if (network == "test") return parent_mtp >= TESTNET_MTP;
-    return network == "main" && parent_mtp >= MAINNET_MTP;
+    return params.IsRegTestNet() && height >= ACTIVATION_HEIGHT;
 }
 bool CheckStructure(const CTransaction& tx, const CChainParams& params, std::string& reason)
 {
@@ -278,7 +276,11 @@ bool VerifyExperiment(const CTransaction& tx, const std::vector<CTxOut>& prevout
     Payload payload;
     CAmount balance;
     if (!CheckFunding(tx, prevouts, params, payload, balance, reason)) return false;
-    if (librustzcash_pqsh_verify_experiment(payload.statement.data(), payload.statement.size(), payload.proof.data(), payload.proof.size()) != 1)
+    static PQVerifyCache<1024> proofs;
+    if (!proofs.Check({payload.statement, payload.proof}, [&] {
+        return olc_pqsh_verify_experiment(payload.statement.data(), payload.statement.size(),
+                                                   payload.proof.data(), payload.proof.size()) == 1;
+    }))
         return Fail(reason, "bad-shielded-experiment-proof");
     value_balance = balance;
     return true;

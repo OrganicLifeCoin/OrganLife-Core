@@ -291,7 +291,8 @@ UniValue getgovvotestatus(const JSONRPCRequest& request)
     response.pushKV("coin_yes", proposal.GetCoinYeas());
     response.pushKV("coin_no", proposal.GetCoinNays());
     response.pushKV("net_coin_votes", proposal.GetNetCoinVotes());
-    response.pushKV("voting_closes", proposal.GetBlockStart() - 1);
+    const bool hardened = Params().PQHardeningActive(proposal.GetBlockStart() - 6);
+    response.pushKV("voting_closes", proposal.GetBlockStart() - (hardened ? 7 : 1));
     return response;
 }
 

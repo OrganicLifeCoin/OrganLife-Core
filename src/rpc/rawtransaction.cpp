@@ -45,6 +45,7 @@ static void PayloadToJSON(const CTransaction& tx, Payload& pl, UniValue& entry)
 
 static void PayloadToJSON(const CTransaction& tx, UniValue& entry)
 {
+#ifndef OLC_PQ_DAEMON
     switch(tx.nType) {
         case CTransaction::TxType::PROREG: {
             ProRegPL pl;
@@ -67,6 +68,7 @@ static void PayloadToJSON(const CTransaction& tx, UniValue& entry)
             break;
         }
     }
+#endif
 }
 
 extern int ComputeNextBlockAndDepth(const CBlockIndex* tip, const CBlockIndex* blockindex, const CBlockIndex*& next);
@@ -87,6 +89,7 @@ void TxToJSON(CWallet* const pwallet, const CTransaction& tx, const CBlockIndex*
     // data into the returned UniValue.
     TxToUniv(tx, uint256(), entry);
 
+#ifndef OLC_PQ_DAEMON
 #ifdef ENABLE_WALLET
     // Sapling
     if (pwallet && tx.IsShieldedTx()) {
@@ -103,6 +106,7 @@ void TxToJSON(CWallet* const pwallet, const CTransaction& tx, const CBlockIndex*
     }
 
 #endif
+#endif
 
     // Special txes
     if (tx.IsSpecialTx()) {
@@ -117,7 +121,9 @@ void TxToJSON(CWallet* const pwallet, const CTransaction& tx, const CBlockIndex*
             entry.pushKV("confirmations", confirmations);
             entry.pushKV("time", blockindex->GetBlockTime());
             entry.pushKV("blocktime", blockindex->GetBlockTime());
-            chainLock = llmq::chainLocksHandler->HasChainLock(blockindex->nHeight, blockindex->GetBlockHash());
+#ifndef OLC_PQ_DAEMON
+            chainLock = llmq::chainLocksHandler && llmq::chainLocksHandler->HasChainLock(blockindex->nHeight, blockindex->GetBlockHash());
+#endif
         } else {
             entry.pushKV("confirmations", 0);
         }
@@ -699,9 +705,7 @@ static UniValue verifyshieldedexperiment(const JSONRPCRequest& request)
 static const CRPCCommand commands[] =
 { //  category              name                      actor (function)         okSafe argNames
   //  --------------------- ------------------------  -----------------------  ------ --------
-    { "rawtransactions",    "createrawtransaction",   &createrawtransaction,   true,  {"inputs","outputs","locktime"} },
     { "rawtransactions",    "decoderawtransaction",   &decoderawtransaction,   true,  {"hexstring"}  },
-    { "rawtransactions",    "decodescript",           &decodescript,           true,  {"hexstring"} },
     { "rawtransactions",    "getrawtransaction",      &getrawtransaction,      true,  {"txid","verbose","blockhash"} },
     { "rawtransactions",    "sendrawtransaction",     &sendrawtransaction,     false, {"hexstring","allowhighfees"} },
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT

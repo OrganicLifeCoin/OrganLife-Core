@@ -11,7 +11,11 @@ namespace Standard {
     std::string EncodeDestination(const CWDestination &address, const CChainParams::Base58Type addrType) {
         const CTxDestination *dest = boost::get<CTxDestination>(&address);
         if (!dest) {
+#ifndef OLC_PQ_DAEMON
             return KeyIO::EncodePaymentAddress(*boost::get<libzcash::SaplingPaymentAddress>(&address));
+#else
+            return {};
+#endif
         }
         return EncodeDestination(*dest, addrType);
     };
@@ -34,6 +38,7 @@ namespace Standard {
     {
         CWDestination dest;
         CTxDestination regDest = ::DecodeDestination(strAddress, isStaking, isExchange);
+#ifndef OLC_PQ_DAEMON
         if (!IsValidDestination(regDest)) {
             const auto sapDest = KeyIO::DecodeSaplingPaymentAddress(strAddress);
             if (sapDest) {
@@ -41,6 +46,9 @@ namespace Standard {
                 return *sapDest;
             }
         }
+#else
+        isShielded = false;
+#endif
         return regDest;
 
     }

@@ -6,7 +6,7 @@
 #include <pqtransaction.h>
 #include <pqshieldedstate.h>
 
-// Public activation uses the median time of the candidate block’s parent.
+// Shielded consensus remains confined to regtest.
 namespace pqshielded {
 constexpr uint8_t MODE = 9;
 constexpr size_t MAX_STATEMENT = 4375;
@@ -14,8 +14,6 @@ constexpr size_t MAX_PROOF = 1024 * 1024;
 constexpr size_t MAX_CARRIER = MAX_STATEMENT + MAX_PROOF + 2 * pq::AUTH_SIZE + 21;
 constexpr size_t MAX_TX_SIZE = MAX_CARRIER + 1024;
 constexpr int ACTIVATION_HEIGHT = 200; // regtest
-constexpr int64_t TESTNET_MTP = 1797638400; // 2026-12-19 00:00 UTC
-constexpr int64_t MAINNET_MTP = 1799452800; // 2027-01-09 00:00 UTC
 constexpr size_t ENVELOPE_SIZE = 1204;
 constexpr CAmount MAX_AMOUNT = 77777777700000000;
 struct Payload {

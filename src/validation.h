@@ -36,6 +36,7 @@
 #include <stdint.h>
 #include <string>
 #include <utility>
+#include <functional>
 #include <vector>
 
 class CBlockIndex;
@@ -111,7 +112,7 @@ static constexpr std::chrono::seconds AVG_ADDRESS_BROADCAST_INTERVAL{30};
 /** Default multiplier used in the computation for shielded txes min fee */
 static const unsigned int DEFAULT_SHIELDEDTXFEE_K = 100;
 /** Enable bloom filter */
- static const bool DEFAULT_PEERBLOOMFILTERS = true;
+ static const bool DEFAULT_PEERBLOOMFILTERS = false;
 /** If the tip is older than this (in seconds), the node is considered to be in initial block download. */
 static const int64_t DEFAULT_MAX_TIP_AGE = 24 * 60 * 60;
 /** Maximum age of our tip in seconds for us to be considered current for fee estimation */
@@ -194,6 +195,7 @@ bool LoadChainTip(const CChainParams& chainparams) EXCLUSIVE_LOCKS_REQUIRED(cs_m
 void UnloadBlockIndex();
 /** See whether the protocol update is enforced for connected nodes */
 int ActiveProtocol();
+int GetMaxReorgDepth(const CChainParams& params);
 /** Run an instance of the script checking thread */
 void ThreadScriptCheck();
 
@@ -225,6 +227,11 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CValidationState& state, const CTransa
                         bool fRejectInsaneFee = false, bool ignoreFees = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /** (try to) add transaction to memory pool with a specified acceptance time **/
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+/** Restore a replaced shielded victim if it has not expired in the meantime. */
+CTransactionRef RestoreReplacedTransaction(CTxMemPool& pool, const CTransactionRef& previous,
+                                           const CTxMemPoolEntry& previousEntry, int64_t minAcceptTime);
+#endif
 bool AcceptToMemoryPoolWithTime(CTxMemPool& pool, CValidationState &state, const CTransactionRef &tx, bool fLimitFree,
                                 bool* pfMissingInputs, int64_t nAcceptTime, bool fOverrideMempoolLimit = false,
                                 bool fRejectInsaneFee = false, bool ignoreFees = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
@@ -276,6 +283,7 @@ bool CheckFinalTx(const CTransactionRef& tx, int flags = -1);
 class CScriptCheck
 {
 private:
+    std::function<bool()> pqCheck;
     CTxOut m_tx_out;
     const CTransaction* ptxTo;
     unsigned int nIn;
@@ -286,6 +294,7 @@ private:
 
 public:
     CScriptCheck() : ptxTo(0), nIn(0), nFlags(0), cacheStore(false), error(SCRIPT_ERR_UNKNOWN_ERROR), precomTxData(nullptr) {}
+    explicit CScriptCheck(std::function<bool()> check) : CScriptCheck() { pqCheck = std::move(check); }
     CScriptCheck(const CTxOut& outIn, const CTransaction& txToIn, unsigned int nInIn, unsigned int nFlagsIn, bool cacheIn, PrecomputedTransactionData* cachedHashesIn) :
         m_tx_out(outIn),
         ptxTo(&txToIn),
@@ -299,6 +308,7 @@ public:
 
     void swap(CScriptCheck& check)
     {
+        pqCheck.swap(check.pqCheck);
         std::swap(ptxTo, check.ptxTo);
         std::swap(m_tx_out, check.m_tx_out);
         std::swap(nIn, check.nIn);

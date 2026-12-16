@@ -17,6 +17,7 @@ extern CMasternodePayments masternodePayments;
 
 bool IsBlockPayeeValid(const CBlock& block, const CBlockIndex* pindexPrev);
 std::string GetRequiredPaymentsString(int nBlockHeight);
+CAmount GetGovernanceCapacity(int nHeight, CAmount nChainMinted, CAmount nBaseIssuance);
 bool IsBlockValueValid(int nHeight, CAmount& nExpectedValue, CAmount nMinted, CAmount& nBudgetAmt,
                        CAmount nChainMinted = 0, CAmount nRecycledFees = 0);
 void FillBlockPayee(CMutableTransaction& txCoinbase, CMutableTransaction& txCoinstake, const CBlockIndex* pindexPrev, bool fProofOfStake);

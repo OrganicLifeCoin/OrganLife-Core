@@ -5,8 +5,9 @@
 #include <coins.h>
 #include <chainparams.h>
 #include <streams.h>
+#include <hash.h>
 
-extern "C" int32_t librustzcash_pqsh_tree_hash(uint8_t, const uint64_t*, const uint64_t*, uint64_t*);
+extern "C" int32_t olc_pqsh_tree_hash(uint8_t, const uint64_t*, const uint64_t*, uint64_t*);
 
 namespace pqshielded {
 bool Canonical(const Digest& digest) {
@@ -19,7 +20,7 @@ namespace {
 Digest Hash(uint8_t kind, const Digest& left = {}, const Digest& right = {})
 {
     Digest result;
-    if (librustzcash_pqsh_tree_hash(kind, left.data(), right.data(), result.data()) != 1)
+    if (olc_pqsh_tree_hash(kind, left.data(), right.data(), result.data()) != 1)
         throw std::runtime_error("experimental shielded tree hash failed");
     return result;
 }
@@ -216,27 +217,101 @@ Bytes UndoKey(const uint256& hash)
     return {s.begin(), s.end()};
 }
 } // namespace
+bool EncodeUndoDelta(const RecordUndo& undo, Bytes& bytes)
+{
+    bytes.clear();
+    if (!undo.Valid()) return false;
+    if (undo.entries.empty()) return true;
+    try {
+        RecordUndo delta = undo;
+        for (auto& entry : delta.entries) {
+            if (entry.key == POOL_KEY && entry.before) {
+                if (!entry.after) return false;
+                PoolState before, after;
+                CDataStream old(*entry.before, SER_DISK, 0), current(*entry.after, SER_DISK, 0);
+                old >> before;
+                current >> after;
+                if (!old.empty() || !current.empty()) return false;
+                // At most one new root per block. The rest of the anchor
+                // window is already in chainstate. Keep only the evicted root.
+                const bool appended = after.frontier.Count() != before.frontier.Count();
+                const bool evicted = appended && before.anchors.size() == MAX_ANCHORS;
+                if (after.anchors.size() != before.anchors.size() + appended - evicted) return false;
+                for (size_t i = evicted; i < before.anchors.size(); ++i) {
+                    const auto& a = before.anchors[i];
+                    const auto& b = after.anchors[i - evicted];
+                    if (a.occupied != b.occupied || a.root != b.root) return false;
+                }
+                CDataStream prior(SER_DISK, 0);
+                prior << before.balance << before.frontier << uint8_t(evicted);
+                if (evicted) prior << before.anchors.front();
+                entry.before = Bytes(prior.begin(), prior.end());
+            }
+            entry.after = nullopt;
+        }
+        CDataStream s(SER_DISK, 0);
+        s << uint8_t{3} << SerializeHash(undo) << delta;
+        if (s.size() > MAX_RECORD_VALUE) return false;
+        bytes.assign(s.begin(), s.end());
+        return true;
+    } catch (const std::ios_base::failure&) { return false; }
+}
+
+bool RestoreUndoDelta(CCoinsViewCache& view, const Bytes& bytes)
+{
+    if (bytes.empty() || bytes.size() > MAX_RECORD_VALUE) return false;
+    try {
+        CDataStream s(bytes, SER_DISK, 0);
+        RecordUndo undo;
+        if (bytes.front() == 2 || bytes.front() == 3) {
+            uint8_t version;
+            uint256 expected;
+            s >> version >> expected >> undo;
+            for (auto& entry : undo.entries) {
+                if (entry.after) return false;
+                entry.after = Read(view, entry.key);
+                if (version == 3 && entry.key == POOL_KEY && entry.before) {
+                    auto pool = RequirePool(view);
+                    const auto count = pool.frontier.Count();
+                    CDataStream prior(*entry.before, SER_DISK, 0);
+                    uint8_t evicted;
+                    prior >> pool.balance >> pool.frontier >> evicted;
+                    if (pool.frontier.Count() > count || evicted > 1) return false;
+                    if (pool.frontier.Count() != count) pool.anchors.pop_back();
+                    if (evicted) {
+                        PoolState::Anchor front;
+                        prior >> front;
+                        pool.anchors.insert(pool.anchors.begin(), front);
+                    }
+                    if (!prior.empty()) return false;
+                    CDataStream old(SER_DISK, 0);
+                    old << pool;
+                    entry.before = Bytes(old.begin(), old.end());
+                }
+            }
+            if (!undo.Valid() || expected != SerializeHash(undo)) return false;
+        } else {
+            s >> undo; // legacy v1 full undo
+        }
+        return s.empty() && RestoreChanges(view, undo);
+    } catch (const std::ios_base::failure&) { return false; }
+}
+
+// Reconnecting an old block can reuse a legacy rev file without an extension.
 bool SaveBlockUndo(CCoinsViewCache& view, const uint256& hash, const RecordUndo& undo)
 {
-    if (!undo.Valid() || Read(view, UndoKey(hash))) return false;
-    CDataStream s(SER_DISK, 0); s << undo;
-    if (s.size() > MAX_RECORD_VALUE) return false;
-    view.SetPQShieldedRecord(UndoKey(hash), Bytes(s.begin(), s.end()));
+    Bytes bytes;
+    if (Read(view, UndoKey(hash)) || !EncodeUndoDelta(undo, bytes)) return false;
+    if (!bytes.empty()) view.SetPQShieldedRecord(UndoKey(hash), bytes);
     return true;
 }
+
 bool UndoBlock(CCoinsViewCache& view, const uint256& hash)
 {
     const auto record = Read(view, UndoKey(hash));
-    if (!record) return false;
-    CDataStream s(*record, SER_DISK, 0);
-    RecordUndo undo; s >> undo;
-    if (!s.empty()) return false;
-    CCoinsViewCache child(&view);
-    child.SetBestBlock(view.GetBestBlock());
-    child.GetBestAnchor();
-    if (!RestoreChanges(child, undo)) return false;
-    child.SetPQShieldedRecord(UndoKey(hash), nullopt);
-    return child.Flush();
+    if (!record || !RestoreUndoDelta(view, *record)) return false;
+    view.SetPQShieldedRecord(UndoKey(hash), nullopt);
+    return true;
 }
 bool PreparePoolTransition(const CCoinsView& view, const Bytes& statement,
                            RecordChanges& changes, std::string& reason)

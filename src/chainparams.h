@@ -80,7 +80,20 @@ public:
     int LLMQConnectionRetryTimeout() const { return nLLMQConnectionRetryTimeout; }
     /** If this chain is exclusively used for testing */
     bool IsTestChain() const { return IsTestnet() || IsRegTestNet(); }
+    int PQHardeningHeight() const {
+        return IsRegTestNet() ? 2 * consensus.nBudgetCycleBlocks : IsTestnet() ? 240000 : 0;
+    }
+    bool PQHardeningActive(int height) const {
+        return SupportsPQ() && height >= PQHardeningHeight();
+    }
+    int64_t GovernanceMinQuorumCoins() const {
+        return IsRegTestNet() ? 10 : IsTestnet() ? 1000 : 1000000;
+    }
+#ifndef OLC_PQ_DAEMON
     bool SupportsPQ() const { return strNetworkID == "main" || IsTestChain(); }
+#else
+    bool SupportsPQ() const { return true; }
+#endif
     /** Make miner wait to have peers to avoid wasting work */
     bool MiningRequiresPeers() const { return !IsRegTestNet(); }
     /** Headers first syncing is disabled */

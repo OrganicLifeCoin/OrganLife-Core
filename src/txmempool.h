@@ -198,7 +198,7 @@ public:
         double f2 = aSize * bModFee;
 
         if (f1 == f2) {
-            return a.GetTime() >= b.GetTime();
+            return a.GetTime() > b.GetTime();
         }
         return f1 < f2;
     }
@@ -507,12 +507,23 @@ private:
     };
     std::map<uint256, PQMNClaims> mapPQMN;
     std::map<COutPoint, uint256> mapPQMNCollateral;
+    struct PQGovClaims {
+        uint8_t mode{0};
+        uint256 proposalHash;
+        std::vector<COutPoint> lockRefs;
+    };
+    std::map<uint256, PQGovClaims> mapPQGov;
+    std::map<uint256, uint256> mapPQProposals;
+    std::map<std::pair<uint256, COutPoint>, uint256> mapPQCasts;
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    Optional<uint256> pqShieldedPending;
-    void removeInvalidPQShielded(const CCoinsViewCache& coins, int height);
+    // A block still accepts only one proof. Queue independent transactions
+    // and let the existing ancestor-feerate index select the next one.
+    std::set<uint256> pqShieldedPending;
 #endif
     bool GetPQMNClaims(const CTransaction& tx, const CCoinsViewCache& coins, int height,
                        PQMNClaims& claims, std::string& reason) const;
+    bool GetPQGovClaims(const CTransaction& tx, PQGovClaims& claims, std::string& reason) const;
+    bool ValidatePQGovernanceTx(const CTransaction& tx, const PQGovClaims& claims, int height, std::string& reason) const;
 
     void UpdateParent(txiter entry, txiter parent, bool add);
     void UpdateChild(txiter entry, txiter child, bool add);
@@ -570,9 +581,14 @@ public:
      */
     bool HasNoInputsOf(const CTransaction& tx) const;
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
-    bool CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& coins, int height, std::string& reason) const;
-    CTransactionRef GetPQShieldedPending() const;
+    // A replacement is only a proposal until full validation succeeds under cs.
+    bool CheckPQShielded(const CTransaction& tx, const CCoinsViewCache& coins, int height,
+                         std::string& reason, CTransactionRef* replacement = nullptr) const;
+    std::vector<CTransactionRef> GetPQShieldedPending() const;
+    void removeInvalidPQShielded(const CCoinsViewCache& coins, int height);
 #endif
+    std::unique_ptr<CTxMemPoolEntry> GetEntry(const uint256& hash) const;
+    bool ReplacementFits(const CTransactionRef& victim, const CTxMemPoolEntry& entry, size_t limit) const;
 
     /** Affect CreateNewBlock prioritisation of transactions */
     void PrioritiseTransaction(const uint256& hash, const CAmount& nFeeDelta);
@@ -674,9 +690,11 @@ public:
 
     bool existsProviderTxConflict(const CTransaction &tx) const;
     bool CheckPQMN(const CTransaction& tx, const CCoinsViewCache& coins, int height, std::string& reason) const;
+    bool CheckPQGovernance(const CTransaction& tx, int height, std::string& reason) const;
     bool IsPQMNCollateral(const COutPoint& outpoint) const;
     // Caller holds cs_main and mempool.cs; also run before resurrecting disconnected transactions.
     void removeInvalidPQMN(const CCoinsViewCache& coins, int height);
+    void removeInvalidPQGovernance(const CCoinsViewCache& coins, int height);
     void removeProTxReferences(const uint256& proTxHash, MemPoolRemovalReason reason);
 
     /** Estimate fee rate needed to get into the next nBlocks
@@ -731,6 +749,8 @@ private:
      *  removal.
      */
     void removeUnchecked(txiter entry, MemPoolRemovalReason reason = MemPoolRemovalReason::UNKNOWN);
+    /** Add pending governance casts that reference a removed or absent lock hash. */
+    void ExpandForGovernanceRemoval(const std::set<uint256>& extraRemoved, setEntries& stage);
 
     /** Special txes **/
     void addUncheckedSpecialTx(const CTransaction& tx);

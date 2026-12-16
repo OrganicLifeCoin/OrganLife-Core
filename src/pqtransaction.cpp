@@ -23,9 +23,11 @@ size_t DataLimit(uint8_t mode)
     return mode == SERVICE ? pqservice::MAX_CARRIER_SIZE : mode == MASTERNODE ? MAX_MASTERNODE_DATA_SIZE :
            mode == FINALITY ? pqquorum::MAX_CERTIFICATE_SIZE : MAX_GOVERNANCE_DATA_SIZE;
 }
-bool ValidCount(uint8_t mode, size_t count)
+bool ValidCount(uint8_t version, uint8_t mode, size_t count)
 {
-    return ((mode == TRANSFER || HasData(mode)) && count >= 1 && count <= MAX_INPUTS) ||
+    if (version == 2) return WitnessMode(mode) && count >= 1 && count <= MAX_INPUTS;
+    if (version != 1) return false;
+    return ((mode == TRANSFER || HasData(mode)) && count >= 1 && count <= LEGACY_MAX_INPUTS) ||
            (mode == STAKE && count == 1) || ((mode == FINALITY || mode == SERVICE) && count == 0);
 }
 } // namespace
@@ -49,12 +51,21 @@ bool IsFinality(const CTransaction& tx)
 bool DecodeFinalityCertificate(const CTransaction& tx, pqquorum::Certificate& certificate)
 {
     certificate = {};
+    std::vector<pqquorum::Certificate> certificates;
+    if (!DecodeFinalityBundle(tx, certificates)) return false;
+    certificate = std::move(certificates.front());
+    return true;
+}
+
+bool DecodeFinalityBundle(const CTransaction& tx, std::vector<pqquorum::Certificate>& certificates)
+{
+    certificates.clear();
     Payload payload;
     if (!tx.IsCoinBase() || !DecodePayload(tx, payload)) return false;
-    if (payload.mode == FINALITY) return pqquorum::Decode(payload.data, certificate);
+    if (payload.mode == FINALITY) return pqquorum::DecodeBundle(payload.data, certificates);
     pqservice::Carrier carrier;
     return payload.mode == SERVICE && pqservice::Decode(payload.data, carrier) &&
-        !carrier.certificate.empty() && pqquorum::Decode(carrier.certificate, certificate);
+        !carrier.certificate.empty() && pqquorum::DecodeBundle(carrier.certificate, certificates);
 }
 
 bool HasMarker(const CScript& script) { return !script.empty() && script[0] == OP_INVALIDOPCODE; }
@@ -74,11 +85,11 @@ bool ExtractID(const CScript& script, KeyID& id)
 
 std::vector<unsigned char> EncodePayload(const Payload& payload)
 {
-    if (!ValidCount(payload.mode, payload.authorizations.size()) ||
+    if (!ValidCount(payload.version, payload.mode, payload.authorizations.size()) ||
         (HasData(payload.mode) != !payload.data.empty()) ||
         payload.data.size() > DataLimit(payload.mode)) return {};
     CDataStream bytes(SER_NETWORK, 0);
-    bytes << uint8_t{1} << payload.mode << uint8_t(payload.authorizations.size());
+    bytes << payload.version << payload.mode << uint8_t(payload.authorizations.size());
     for (const auto& auth : payload.authorizations) bytes << auth.public_key << auth.signature;
     if (HasData(payload.mode)) bytes << payload.data;
     return {bytes.begin(), bytes.end()};
@@ -89,12 +100,13 @@ bool DecodePayload(const CTransaction& tx, Payload& payload)
     payload = {};
     if (tx.nType != CTransaction::PQ || tx.nVersion != 3 || !tx.extraPayload) return false;
     const auto& bytes = *tx.extraPayload;
-    if (bytes.size() < 3 || bytes[0] != 1 || !ValidCount(bytes[1], bytes[2])) return false;
+    if (bytes.size() < 3 || !ValidCount(bytes[0], bytes[1], bytes[2])) return false;
     const size_t authorization_size = 3 + AUTH_SIZE * bytes[2];
     if ((!HasData(bytes[1]) && bytes.size() != authorization_size) ||
         (HasData(bytes[1]) && (bytes.size() <= authorization_size ||
          bytes.size() > authorization_size + DataLimit(bytes[1]) + (bytes[1] == SERVICE ? 9 : 3)))) return false;
     Payload decoded;
+    decoded.version = bytes[0];
     decoded.mode = bytes[1];
     decoded.authorizations.resize(bytes[2]);
     auto it = bytes.begin() + 3;
@@ -141,10 +153,12 @@ bool CheckStructure(const CTransaction& tx, const CChainParams& params, std::str
     if (payload.mode == SERVICE) return Fail(reason, "bad-pq-service-not-coinbase");
     const bool stake = tx.IsCoinStake();
     if ((payload.mode == STAKE) != stake) return Fail(reason, "bad-pq-mode");
-    const size_t sizeLimit = payload.mode == MASTERNODE ? MAX_MASTERNODE_TX_SIZE : MAX_TX_SIZE;
+    const size_t sizeLimit = payload.version == 2 ?
+        (payload.mode == TRANSFER ? MAX_TRANSFER_V2_SIZE : MAX_OPERATION_V2_SIZE) :
+        (payload.mode == MASTERNODE ? MAX_MASTERNODE_TX_SIZE : MAX_TX_SIZE);
     if (tx.vin.empty() || tx.vout.empty() || tx.GetTotalSize() > sizeLimit) return Fail(reason, "bad-pq-size");
     if ((stake && (tx.vin.size() != 1 || tx.vout.size() < 2 || tx.vout.size() > 3 || !tx.vout[0].IsEmpty())) ||
-        (!stake && tx.vout.size() > 2)) return Fail(reason, "bad-pq-size");
+        (!stake && tx.vout.size() > (payload.version == 2 && payload.mode == TRANSFER ? MAX_OUTPUTS : 2))) return Fail(reason, "bad-pq-size");
     if (tx.vin.size() > MAX_INPUTS || payload.authorizations.size() != tx.vin.size())
         return Fail(reason, "bad-pq-input-count");
     for (const auto& input : tx.vin)
@@ -180,6 +194,18 @@ bool CheckContext(const CTransaction& tx, const CChainParams& params, int height
     if (tx.nType == CTransaction::PQ && tx.extraPayload && tx.extraPayload->size() >= 2 &&
         (*tx.extraPayload)[1] == SERVICE && !pqservice::Active(params, height))
         return Fail(reason, "bad-pq-service-not-active");
+    if (tx.HasPQWitness() && !params.PQHardeningActive(height))
+        return Fail(reason, "bad-pq-witness-inactive");
+    if (tx.IsCoinBase() && !params.PQHardeningActive(height)) {
+        Payload envelope;
+        pqservice::Carrier carrier;
+        if (DecodePayload(tx, envelope) && envelope.mode == SERVICE &&
+            pqservice::Decode(envelope.data, carrier) && !carrier.evidence.empty())
+            return Fail(reason, "bad-pq-evidence-inactive");
+        std::vector<pqquorum::Certificate> certificates;
+        if (DecodeFinalityBundle(tx, certificates) && certificates.size() > 1)
+            return Fail(reason, "bad-pq-bundle-inactive");
+    }
     if (IsMasternode(tx) && !MasternodesActive(params, height))
         return Fail(reason, "bad-pq-masternode-not-active");
     // The pre-launch genesis coinbase is fixed by the network identity and is
@@ -245,17 +271,17 @@ std::vector<unsigned char> SignatureMessage(const CTransaction& tx, const std::v
 {
     if (tx.nType != CTransaction::PQ || tx.nVersion != 3 || tx.sapData ||
         (payload.mode != TRANSFER && payload.mode != STAKE && !HasData(payload.mode)) ||
-        tx.vin.empty() || tx.vin.size() > MAX_INPUTS || tx.vout.empty() || tx.vout.size() > 3 ||
+        tx.vin.empty() || !ValidCount(payload.version, payload.mode, tx.vin.size()) || tx.vout.empty() ||
         prevouts.size() != tx.vin.size() || payload.authorizations.size() != tx.vin.size() || input >= tx.vin.size()) return {};
     const bool stake = payload.mode == STAKE;
-    if ((!stake && tx.vout.size() > 2) || stake != tx.IsCoinStake() ||
+    if ((!stake && tx.vout.size() > (payload.version == 2 && payload.mode == TRANSFER ? MAX_OUTPUTS : 2)) || stake != tx.IsCoinStake() ||
         (stake && (tx.vin.size() != 1 || tx.vout.size() < 2 || tx.vout.size() > 3 || !tx.vout[0].IsEmpty()))) return {};
     KeyID id;
     for (const auto& out : prevouts) if (!ExtractID(out.scriptPubKey, id)) return {};
     for (size_t i = stake ? 1 : 0; i < tx.vout.size(); ++i)
         if (!ExtractID(tx.vout[i].scriptPubKey, id)) return {};
     CDataStream bytes(SER_NETWORK, 0);
-    bytes << genesis << tx.nVersion << tx.nType << uint8_t{1} << payload.mode;
+    bytes << genesis << tx.nVersion << tx.nType << payload.version << payload.mode;
     WriteCompactSize(bytes, tx.vin.size());
     for (size_t i = 0; i < tx.vin.size(); ++i) {
         if (!tx.vin[i].scriptSig.empty()) return {};
@@ -270,8 +296,9 @@ std::vector<unsigned char> SignatureMessage(const CTransaction& tx, const std::v
     return {bytes.begin(), bytes.end()};
 }
 
-bool VerifyInputs(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
-                  const CChainParams& params, std::string& reason)
+static bool CheckAuthorizations(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
+                                const CChainParams& params, std::string& reason,
+                                std::vector<std::function<bool()>>* checks)
 {
     if (!CheckStructure(tx, params, reason)) return false;
     if (prevouts.size() != tx.vin.size()) return Fail(reason, "bad-pq-prevout-count");
@@ -293,12 +320,53 @@ bool VerifyInputs(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
             return Fail(reason, "bad-pq-key");
     }
     for (size_t i = 0; i < payload.authorizations.size(); ++i) {
-        const auto message = SignatureMessage(tx, prevouts, payload, params.GetConsensus().hashGenesisBlock, i);
+        auto message = SignatureMessage(tx, prevouts, payload, params.GetConsensus().hashGenesisBlock, i);
         const auto& auth = payload.authorizations[i];
-        if (message.empty() || !mldsa44::Verify(auth.public_key, message, *context, auth.signature))
+        if (message.empty()) return Fail(reason, "bad-pq-signature");
+        if (checks) {
+            // Own every per-input byte. SignatureContext references static tags.
+            checks->emplace_back([auth, message = std::move(message), tag = *context] {
+                return mldsa44::Verify(auth.public_key, message, tag, auth.signature);
+            });
+        } else if (!mldsa44::Verify(auth.public_key, message, *context, auth.signature)) {
             return Fail(reason, "bad-pq-signature");
+        }
     }
     return true;
+}
+
+bool VerifyInputs(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
+                  const CChainParams& params, std::string& reason)
+{
+    return CheckAuthorizations(tx, prevouts, params, reason, nullptr);
+}
+
+bool PrepareInputChecks(const CTransaction& tx, const std::vector<CTxOut>& prevouts,
+                        const CChainParams& params, std::string& reason,
+                        std::vector<std::function<bool()>>& checks)
+{
+    checks.clear();
+    if (CheckAuthorizations(tx, prevouts, params, reason, &checks)) return true;
+    checks.clear();
+    return false;
+}
+
+// Kept separate for height-aware block checks. Context-free validation must
+// continue to admit historical blocks with the original accounting.
+unsigned int AdditionalSigOpCost(const CTransaction& tx)
+{
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+    if (pqshielded::IsExperiment(tx)) return 10 * SIGOP_COST;
+#endif
+    if (tx.IsCoinBase()) {
+        std::vector<pqquorum::Certificate> certificates;
+        unsigned int cost = 0;
+        if (DecodeFinalityBundle(tx, certificates))
+            for (const auto& cert : certificates) cost += SIGOP_COST * cert.signatures.size();
+        return cost;
+    }
+    Payload payload;
+    return DecodePayload(tx, payload) && payload.mode == GOVERNANCE_CAST ? SIGOP_COST : 0;
 }
 
 unsigned int GetSigOpCost(const CTransaction& tx)
@@ -309,7 +377,8 @@ unsigned int GetSigOpCost(const CTransaction& tx)
     Payload payload;
     if (DecodePayload(tx, payload) && payload.mode == SERVICE) {
         pqservice::Carrier carrier;
-        return pqservice::Decode(payload.data, carrier) ? SIGOP_COST * carrier.heartbeats.size() : 0;
+        return pqservice::Decode(payload.data, carrier) ?
+            SIGOP_COST * (carrier.heartbeats.size() + (carrier.evidence.empty() ? 0 : 2)) : 0;
     }
     return DecodePayload(tx, payload) ? SIGOP_COST * (payload.authorizations.size() + (payload.mode == MASTERNODE ? 3 : 0)) : 0;
 }

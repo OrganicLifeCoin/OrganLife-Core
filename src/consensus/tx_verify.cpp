@@ -56,6 +56,10 @@ unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& in
 
 bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool fColdStakingActive)
 {
+    // A normal coinbase carries the block height and PQ reward scripts.
+    if (!tx.IsCoinBase() && tx.nType != CTransaction::PQ &&
+        pq::PaymentsActive(Params(), 1))
+        return state.DoS(100, false, REJECT_INVALID, "bad-pq-only-transaction");
     std::string pq_reason;
     if (!pq::CheckStructure(tx, Params(), pq_reason))
         return state.DoS(100, false, REJECT_INVALID, pq_reason);
@@ -88,9 +92,13 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool fCol
 
     // Dispatch to Sapling validator
     CAmount nValueOut = 0;
+#ifndef OLC_PQ_DAEMON
     if (!SaplingValidation::CheckTransaction(tx, state, nValueOut)) {
         return false;
     }
+#else
+    if (tx.hasSaplingData()) return state.DoS(100, false, REJECT_INVALID, "bad-legacy-shielded");
+#endif
 
     // Check for negative or overflow output values
     const Consensus::Params& consensus = Params().GetConsensus();
@@ -142,10 +150,14 @@ bool ContextualCheckTransaction(const CTransactionRef& tx, CValidationState& sta
     std::string pq_reason;
     if (!pq::CheckContext(*tx, chainparams, nHeight, pq_reason, parent_mtp))
         return state.DoS(100, false, REJECT_INVALID, pq_reason);
+#ifndef OLC_PQ_DAEMON
     // Dispatch to Sapling validator
     if (!SaplingValidation::ContextualCheckTransaction(*tx, state, chainparams, nHeight, isMined, fIBD)) {
         return false; // Failure reason has been set in validation state object
     }
+#else
+    if (tx->hasSaplingData()) return state.DoS(100, false, REJECT_INVALID, "bad-legacy-shielded");
+#endif
 
     return true;
 }

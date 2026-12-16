@@ -20,8 +20,18 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
 {
     const Consensus::Params& consensus = Params().GetConsensus();
 
+    if (!pindexLast) return UintToArith256(consensus.powLimit).GetCompact();
     if (consensus.fPowNoRetargeting)
         return pindexLast->nBits;
+
+    // Reset only at the actual PoW -> PoS boundary of a hardened chain.
+    // In particular, testnet transitioned long before hardening and must
+    // reproduce its historical target, including at the later fork height.
+    const int nextHeight = pindexLast->nHeight + 1;
+    if (Params().PQHardeningActive(nextHeight) &&
+        consensus.NetworkUpgradeActive(nextHeight, Consensus::UPGRADE_POS) &&
+        !consensus.NetworkUpgradeActive(pindexLast->nHeight, Consensus::UPGRADE_POS))
+        return UintToArith256(consensus.posLimitV2).GetCompact();
 
     /* current difficulty formula, pivx - DarkGravity v3, written by Evan Duffield - evan@dashpay.io */
     const CBlockIndex* BlockLastSolved = pindexLast;
@@ -35,7 +45,7 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
     arith_uint256 PastDifficultyAveragePrev;
     const arith_uint256& powLimit = UintToArith256(consensus.powLimit);
 
-    if (BlockLastSolved == nullptr || BlockLastSolved->nHeight == 0 || BlockLastSolved->nHeight < PastBlocksMin) {
+    if (BlockLastSolved->nHeight < PastBlocksMin) {
         return powLimit.GetCompact();
     }
 

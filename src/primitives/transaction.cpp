@@ -7,6 +7,7 @@
 #include "primitives/transaction.h"
 
 #include "hash.h"
+#include <pqtransaction.h>
 #include "tinyformat.h"
 #include "utilstrencodings.h"
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
@@ -78,15 +79,61 @@ std::string CTxOut::ToString() const
 CMutableTransaction::CMutableTransaction() : nVersion(CTransaction::CURRENT_VERSION), nType(CTransaction::TxType::NORMAL), nLockTime(0) {}
 CMutableTransaction::CMutableTransaction(const CTransaction& tx) : vin(tx.vin), vout(tx.vout), nVersion(tx.nVersion), nType(tx.nType), nLockTime(tx.nLockTime), sapData(tx.sapData), extraPayload(tx.extraPayload) {}
 
-uint256 CMutableTransaction::GetHash() const
+namespace {
+template <typename Tx>
+bool WitnessTransaction(const Tx& tx)
 {
-    return SerializeHash(*this);
+    return tx.nVersion == 3 && tx.nType == CTransaction::PQ && tx.extraPayload &&
+           tx.extraPayload->size() >= 3 && (*tx.extraPayload)[0] == 2 && pq::WitnessMode((*tx.extraPayload)[1]);
 }
 
-uint256 CTransaction::ComputeHash() const
+// Do not hash a second serialized transaction with a truncated payload.
+// A dedicated tag separates the stripped ID from ordinary wire hashes.
+template <typename Tx>
+uint256 TransactionID(const Tx& tx)
 {
-    return SerializeHash(*this);
+    if (!WitnessTransaction(tx)) return SerializeHash(tx);
+    CHashWriter writer(SER_GETHASH, 0);
+    const auto& bytes = *tx.extraPayload;
+    const auto mode = bytes[1];
+    writer << std::string(mode == pq::TRANSFER ? "OLC/PQ/transfer/txid/v2" : "OLC/PQ/operation/txid/v2")
+           << tx.nVersion << tx.nType
+           << tx.vin << tx.vout << tx.nLockTime << tx.sapData
+           << bytes[0] << mode << bytes[2];
+    if (mode != pq::TRANSFER) {
+        // The operation follows the fixed-width fee witnesses. Its canonical
+        // CompactSize length is part of the ID. Only role signatures at the
+        // end of the data are excluded. Check bounds even for malformed txs
+        // since the constructor hashes before consensus validation.
+        const size_t start = 3 + pq::AUTH_SIZE * bytes[2];
+        if (!bytes[2] || bytes[2] > pq::MAX_INPUTS || start >= bytes.size()) return SerializeHash(tx);
+        const size_t prefix = bytes[start] < 253 ? 1 : 3;
+        if (bytes[start] > 253 || bytes.size() <= start + prefix) return SerializeHash(tx);
+        const size_t size = prefix == 1 ? bytes[start] : (bytes[start + 1] | (bytes[start + 2] << 8));
+        if (size != bytes.size() - start - prefix || (prefix == 3 && size < 253)) return SerializeHash(tx);
+        size_t signatures = mode == pq::GOVERNANCE_CAST ? 1 : 0;
+        if (mode == pq::MASTERNODE) {
+            if (size < 2 || bytes[start + prefix] != 1) return SerializeHash(tx);
+            switch (static_cast<pqmn::Action>(bytes[start + prefix + 1])) {
+            case pqmn::Action::REGISTER: signatures = 3; break;
+            case pqmn::Action::UPDATE: signatures = 2; break;
+            case pqmn::Action::SERVICE:
+            case pqmn::Action::REVOKE: signatures = 1; break;
+            default: return SerializeHash(tx);
+            }
+        }
+        const size_t omitted = signatures * mldsa44::SIGNATURE_SIZE;
+        if (size <= omitted) return SerializeHash(tx);
+        writer.write(reinterpret_cast<const char*>(bytes.data() + start), prefix + size - omitted);
+    }
+    return writer.GetHash();
 }
+}
+
+uint256 CMutableTransaction::GetHash() const { return TransactionID(*this); }
+uint256 CTransaction::ComputeHash() const { return TransactionID(*this); }
+bool CTransaction::HasPQWitness() const { return WitnessTransaction(*this); }
+uint256 CTransaction::GetWitnessHash() const { return HasPQWitness() ? SerializeHash(*this) : GetHash(); }
 
 size_t CTransaction::DynamicMemoryUsage() const
 {

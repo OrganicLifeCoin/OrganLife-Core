@@ -37,7 +37,7 @@ CPivStake* CPivStake::NewPivStake(const CTxIn& txin, const CBlockIndex* pindexPr
     // Use the same fork bound as AcceptBlock; input-spend checks still run there.
     int readBlocks = 0;
     for (const CBlockIndex* origin = pindexPrev; origin && !chainActive.Contains(origin); origin = origin->pprev) {
-        if (++readBlocks >= gArgs.GetArg("-maxreorg", DEFAULT_MAX_REORG_DEPTH)) return nullptr;
+        if (++readBlocks >= GetMaxReorgDepth(Params())) return nullptr;
         CBlock block;
         if (!ReadBlockFromDisk(block, origin)) return nullptr;
         for (const auto& tx : block.vtx) {
@@ -55,7 +55,7 @@ CPivStake* CPivStake::NewPivStake(const CTxIn& txin, const CBlockIndex* pindexPr
         // Without a tx index, recover a common-ancestor coin from the undo
         // record of its competing active-chain spend. Never rewind live state.
         const CBlockIndex* split = chainActive.FindFork(pindexPrev);
-        if (!split || chainActive.Height() - split->nHeight > gArgs.GetArg("-maxreorg", DEFAULT_MAX_REORG_DEPTH))
+        if (!split || chainActive.Height() - split->nHeight > GetMaxReorgDepth(Params()))
             return nullptr;
         for (const CBlockIndex* spent = chainActive.Tip(); spent != split; spent = spent->pprev) {
             CBlock block;

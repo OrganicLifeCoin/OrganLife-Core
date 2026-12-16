@@ -46,6 +46,7 @@ void HandleError(const leveldb::Status& status);
 class CDBBatch
 {
     friend class CDBWrapper;
+    friend class CEvoDB;
 
 private:
     leveldb::WriteBatch batch;

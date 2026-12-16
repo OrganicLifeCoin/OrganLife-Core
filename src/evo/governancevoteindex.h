@@ -55,7 +55,12 @@ class CGovernanceVoteIndex
 public:
     explicit CGovernanceVoteIndex(CEvoDB& _evoDb);
 
+    std::vector<uint256> ProposalHashes() const;
     void LoadProposals();
+    void SyncCommittedBlock(const CBlock& block);
+    bool HasProposal(const uint256& hash) const;
+    bool Established(const uint256& hash, int start) const;
+    bool ReadProposal(const uint256& hash, CBudgetProposal& proposal) const;
 
     bool ProcessBlock(const CBlock& block, const CBlockIndex* pindex, CValidationState& state, bool fJustCheck);
     bool UndoBlock(const CBlock& block, const CBlockIndex* pindex);
