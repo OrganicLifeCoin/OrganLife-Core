@@ -48,7 +48,7 @@ A successful test suite is not cryptographic certification.
 
 ## Mainnet parameters
 
-| Parameter | v1.12.0 mainnet configuration |
+| Parameter | v1.13.0 mainnet configuration |
 | --- | --- |
 | Ticker | `OLC` |
 | Genesis launch time | `2026-09-16 14:00:00 UTC` |

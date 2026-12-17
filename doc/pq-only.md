@@ -73,7 +73,7 @@ viewing keys can persist in memory until `clearview` or exit.
 
 ### Mainnet
 
-- Release profile: v1.12.0, retaining the fresh-mainnet configuration.
+- Release profile: v1.13.0, retaining the fresh-mainnet configuration.
 - Genesis launch: 2026-09-16 14:00 UTC (16:00 Europe/Prague).
 - Genesis hash: `0000091cf3aeeed50f65d6e640a35029d7b541b4e42950232385b13e88a12fdb`.
 - PQ address HRP: `olcpq`.
