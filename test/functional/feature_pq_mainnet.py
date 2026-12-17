@@ -25,7 +25,7 @@ class PQMainnetTest(PivxTestFramework):
         assert 0 <= node.getblockchaininfo()["verificationprogress"] <= 1
         assert_equal(node.getblockcount(), 0)
         assert_equal(node.getbestblockhash(), genesis)
-        assert_equal(node.getnetworkinfo()["version"], 1120000)
+        assert_equal(node.getnetworkinfo()["version"], 1130000)
         assert_raises_rpc_error(-32601, "Method not found", node.walletshieldedexperiment, "newreceiver")
         node.encryptwallet("isolated-mainnet-test")
         node.walletpassphrase("isolated-mainnet-test", 600)

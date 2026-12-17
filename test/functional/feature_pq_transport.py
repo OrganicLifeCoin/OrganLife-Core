@@ -23,7 +23,10 @@ class PQTransportTest(PivxTestFramework):
         for node in self.nodes:
             assert_equal(node.getblockchaininfo()["chain"], self.chain)
             assert_equal(node.getblockcount(), 0)
-            assert_raises_rpc_error(-32601, "Method not found", node.walletshieldedexperiment, "newreceiver")
+            if self.chain == "main":
+                assert_raises_rpc_error(-32601, "Method not found", node.walletshieldedexperiment, "newreceiver")
+            else:
+                assert node.walletshieldedexperiment("newreceiver").startswith("olcshtest1")
             node.ping()
             wait_until(lambda: any(p.get("pingtime", 0) > 0 for p in node.getpeerinfo()))
             peers = node.getpeerinfo()
