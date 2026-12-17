@@ -9,6 +9,8 @@
 #include "clientversion.h"
 #include <chainparams.h>
 #include "qtutils.h"
+#include "lockunlock.h"
+#include <QPainter>
 
 #include <QScrollBar>
 #include <QFrame>
@@ -17,6 +19,19 @@
 #include <QIcon>
 #include <QToolButton>
 #include <algorithm>
+
+namespace {
+QIcon utilityIcon(const QString& path, const QColor& color)
+{
+    QPixmap glyph(path);
+    if (glyph.isNull()) return {};
+    QPainter painter(&glyph);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    painter.fillRect(glyph.rect(), color);
+    painter.end();
+    return QIcon(glyph);
+}
+} // namespace
 
 NavMenuWidget::NavMenuWidget(OrganicLifeGUI *mainWindow, QWidget *parent) :
     PWidget(mainWindow, parent),
@@ -64,11 +79,11 @@ NavMenuWidget::NavMenuWidget(OrganicLifeGUI *mainWindow, QWidget *parent) :
     setupUtilityButton(walletSelectorButton, tr("Wallet"),
                        QIcon(isLightTheme() ? ":/ic-check-wallet" : ":/ic-check-wallet-dark"));
     themeButton = new QToolButton(utilityPanel);
-    themeButton->setCheckable(true);
+    themeButton->setObjectName("navTheme");
     setupUtilityButton(themeButton, tr("Dark mode"), QIcon(":/ic-check-theme-dark"));
     lockButton = new QToolButton(utilityPanel);
-    setupUtilityButton(lockButton, tr("Lock wallet"),
-                       QIcon(isLightTheme() ? ":/ic-check-locked-off" : ":/ic-check-locked"));
+    lockButton->setObjectName("navWalletAccess");
+    setupUtilityButton(lockButton, tr("Wallet access"), {});
     utilityLayout->addWidget(walletSelectorButton);
     utilityLayout->addWidget(themeButton);
     utilityLayout->addWidget(lockButton);
@@ -143,7 +158,63 @@ NavMenuWidget::NavMenuWidget(OrganicLifeGUI *mainWindow, QWidget *parent) :
     connectActions();
 }
 
-void NavMenuWidget::loadWalletModel() {
+void NavMenuWidget::loadWalletModel()
+{
+    connect(walletModel, &WalletModel::encryptionStatusChanged, this, [this] {
+        refreshWalletAccess(isLightTheme());
+    });
+    refreshWalletAccess(isLightTheme());
+}
+
+void NavMenuWidget::clearWalletModel()
+{
+    PWidget::clearWalletModel();
+    refreshWalletAccess(isLightTheme());
+}
+
+void NavMenuWidget::refreshWalletAccess(bool light)
+{
+    const bool available = walletModel && walletModel->hasWallet();
+    lockButton->setEnabled(available);
+    if (!available) {
+        lockButton->setText(tr("Wallet access"));
+        lockButton->setToolTip(tr("Select a wallet to manage access."));
+        lockButton->setIcon({});
+        lockButton->setProperty("access", QVariant());
+    } else {
+        const auto status = walletModel->getEncryptionStatus();
+        lockButton->setText(LockUnlock::statusText(status));
+        QString icon;
+        QColor color;
+        switch (status) {
+        case WalletModel::Locked:
+            icon = "locked";
+            color = QColor(light ? "#215F39" : "#B5ED90");
+            lockButton->setToolTip(tr("Unlock for spending or staking."));
+            break;
+        case WalletModel::Unlocked:
+            icon = "unlocked";
+            color = QColor(light ? "#8A520F" : "#FFD28C");
+            lockButton->setToolTip(tr("Lock the wallet or restrict it to staking."));
+            break;
+        case WalletModel::UnlockedForStaking:
+            icon = "staking";
+            color = QColor(light ? "#215F39" : "#B5ED90");
+            lockButton->setToolTip(tr("Unlock for spending or lock the wallet."));
+            break;
+        case WalletModel::Unencrypted:
+            icon = "unlocked";
+            color = QColor(light ? "#8A520F" : "#FFD28C");
+            lockButton->setToolTip(tr("Encrypt this wallet with a passphrase."));
+            break;
+        }
+        lockButton->setProperty("access", icon);
+        lockButton->setIcon(utilityIcon(":/ic-wallet-status-" + icon, color));
+    }
+#if QT_CONFIG(accessibility)
+    lockButton->setAccessibleDescription(lockButton->toolTip());
+#endif
+    forceUpdateStyle(lockButton, true);
 }
 
 /**
@@ -185,9 +256,10 @@ void NavMenuWidget::setThemeState(bool isLight)
                        QIcon::Normal, QIcon::On);
         button->setIcon(icon);
     }
-    themeButton->setChecked(!isLight);
-    themeButton->setIcon(QIcon(isLight ? ":/ic-check-theme-light-dark" : ":/ic-check-theme-dark"));
-    if (lockButton) lockButton->setIcon(QIcon(isLight ? ":/ic-check-locked-off" : ":/ic-check-locked"));
+    themeButton->setText(isLight ? tr("Dark mode") : tr("Light mode"));
+    themeButton->setIcon(utilityIcon(isLight ? ":/ic-check-theme-dark" : ":/ic-check-theme-light",
+                                     QColor(isLight ? "#52695F" : "#B1C4B9")));
+    refreshWalletAccess(isLight);
     if (walletSelectorButton) {
         walletSelectorButton->setIcon(QIcon(isLight ? ":/ic-check-wallet" : ":/ic-check-wallet-dark"));
     }

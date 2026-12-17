@@ -148,6 +148,15 @@ QString resolveQtSourceFile(const QString& fileName)
 
 void GovernanceDialogTests::startupFontRendersBasicTextAndPreservesReadableChoice()
 {
+    QVERIFY(QFile::exists(":/fonts/NotoSans-Regular.ttf"));
+    QVERIFY(QFile::exists(":/fonts/LICENSE-Noto.txt"));
+#ifdef Q_OS_LINUX
+    QFont mathFont = QApplication::font();
+    mathFont.setFamily("DejaVu Math TeX Gyre");
+    QApplication::setFont(mathFont);
+    GUIUtil::EnsureReadableQtFonts();
+    QCOMPARE(QApplication::font().family(), QString("Noto Sans"));
+#endif
     GUIUtil::EnsureReadableQtFonts();
     const QFontMetrics metrics(QApplication::font());
     QVERIFY(metrics.inFont(QChar('A')));

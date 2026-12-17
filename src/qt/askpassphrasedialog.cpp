@@ -38,29 +38,32 @@ AskPassphraseDialog::AskPassphraseDialog(Mode mode, QWidget* parent, WalletModel
     if (model) connect(model, &QObject::destroyed, this, &QDialog::reject);
     applyParentOrAppStyleSheet(parent);
 
-    ui->labelTitle->setText("Change passphrase");
     setCssProperty(ui->labelTitle, "text-title-dialog", true);
 
     ui->warningLabel->setProperty("cssClass", "text-subtitle");
 
     initDialogCloseButton(ui->btnEsc);
-    initDraggableHeaderChrome(ui->left, ui->labelTitle, ui->btnEsc, 16);
+    if (initDraggableHeaderChrome(ui->left, ui->labelTitle, ui->btnEsc, 16))
+        ui->widget->hide(); // The title and close button now live in the header.
 
-    ui->pushButtonOk->setText("OK");
+    ui->pushButtonOk->setText(tr("OK"));
     ui->pushButtonOk->setProperty("cssClass", "btn-primary");
 
     initCssEditLine(ui->passEdit1);
     initCssEditLine(ui->passEdit2);
     initCssEditLine(ui->passEdit3);
 
-    ui->passLabel1->setText("Current passphrase");
+    ui->passLabel1->setText(tr("Current passphrase"));
     ui->passLabel1->setProperty("cssClass", "text-title");
 
-    ui->passLabel2->setText("New passphrase");
+    ui->passLabel2->setText(tr("New passphrase"));
     ui->passLabel2->setProperty("cssClass", "text-title");
 
-    ui->passLabel3->setText("Repeat passphrase");
+    ui->passLabel3->setText(tr("Repeat passphrase"));
     ui->passLabel3->setProperty("cssClass", "text-title");
+    ui->passLabel1->setBuddy(ui->passEdit1);
+    ui->passLabel2->setBuddy(ui->passEdit2);
+    ui->passLabel3->setBuddy(ui->passEdit3);
     for (QLabel* label : {ui->passLabel1, ui->passLabel2, ui->passLabel3, ui->warningLabel})
         label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 
@@ -93,10 +96,12 @@ AskPassphraseDialog::AskPassphraseDialog(Mode mode, QWidget* parent, WalletModel
         ui->passEdit1->hide();
         ui->layoutEdit->hide();
         title = tr("Encrypt wallet");
+        ui->pushButtonOk->setText(title);
         initWatch(ui->layoutEdit2);
         break;
     case Mode::UnlockAnonymize:
-        ui->warningLabel->setText(tr("This operation needs your wallet passphrase to unlock the wallet."));
+        ui->warningLabel->setText(tr("Allow staking while keeping payments locked."));
+        ui->pushButtonOk->setText(tr("Unlock for staking"));
         ui->passLabel2->hide();
         ui->passEdit2->hide();
         ui->layoutEdit2->hide();
@@ -106,7 +111,10 @@ AskPassphraseDialog::AskPassphraseDialog(Mode mode, QWidget* parent, WalletModel
         initWatch(ui->layoutEdit);
         break;
     case Mode::Unlock: // Ask passphrase
-        ui->warningLabel->setText(tr("This operation needs your wallet passphrase to unlock the wallet."));
+        ui->warningLabel->setText(context == Context::ToggleLock
+            ? tr("Allow payments and staking until you lock the wallet again.")
+            : tr("Enter your wallet passphrase to continue."));
+        ui->pushButtonOk->setText(tr("Unlock wallet"));
         ui->passLabel2->hide();
         ui->passEdit2->hide();
         ui->layoutEdit2->hide();
@@ -142,6 +150,11 @@ AskPassphraseDialog::AskPassphraseDialog(Mode mode, QWidget* parent, WalletModel
     const bool compactContent = visiblePassphraseFields <= 1;
 
     // Let compact unlock/decrypt prompts consume less space than multi-field flows.
+    if (compactContent) {
+        ui->left_3->setSpacing(14);
+        ui->warningLabel->setTextFormat(Qt::PlainText);
+        ui->warningLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    }
     ui->warningLabel->setMinimumWidth(compactContent ? 340 : 400);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     setMinimumWidth(compactContent ? 460 : 520);
@@ -395,6 +408,9 @@ void AskPassphraseDialog::initWatch(QWidget *parent)
 
     btnWatch = new QCheckBox(parent);
     btnWatch->setObjectName("btnWatchPassword");
+#if QT_CONFIG(accessibility)
+    btnWatch->setAccessibleName(tr("Show passphrase"));
+#endif
     setCssProperty(btnWatch, "btn-watch-password", true);
     btnWatch->setChecked(false);
     const QSize watchButtonSize(28, 28);

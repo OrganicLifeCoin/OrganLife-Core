@@ -280,7 +280,7 @@ void OrganicLifeGUI::connectActions()
     });
     connect(topBar, &TopBar::showHide, this, &OrganicLifeGUI::showHide);
     connect(topBar, &TopBar::themeChanged, this, &OrganicLifeGUI::changeTheme);
-    connect(topBar, &TopBar::themeChanged, navMenu, &NavMenuWidget::setThemeState);
+    connect(this, &OrganicLifeGUI::themeChanged, navMenu, &NavMenuWidget::setThemeState);
     connect(navMenu, &NavMenuWidget::themeToggleRequested, topBar, &TopBar::toggleTheme);
     connect(navMenu, &NavMenuWidget::walletLockRequested, topBar, &TopBar::toggleWalletLock);
     connect(sendWidget, &SendWidget::showHide, this, &OrganicLifeGUI::showHide);

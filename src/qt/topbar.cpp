@@ -762,57 +762,25 @@ void TopBar::lockDropdownClicked(const StateClicked& state)
     if (walletModel && !isExecuting) {
         isExecuting = true;
 
-        switch (lockUnlockWidget->lock) {
-            case 0: {
-                if (walletModel->getEncryptionStatus() == WalletModel::Locked)
-                    break;
-                walletModel->setWalletLocked(true);
-                ui->pushButtonLock->setButtonText(tr("Wallet Locked"));
-                ui->pushButtonLock->setButtonClassStyle("cssClass", "btn-check-status-lock", true);
-                // Directly update the staking status icon when the wallet is manually locked here
-                // so the feedback is instant (no need to wait for the polling timeout)
+        const auto status = walletModel->getEncryptionStatus();
+        switch (state) {
+        case StateClicked::LOCK:
+            if (status != WalletModel::Locked && walletModel->setWalletLocked(true))
                 setStakingStatusActive(false);
-                break;
-            }
-            case 1: {
-                if (walletModel->getEncryptionStatus() == WalletModel::Unlocked)
-                    break;
-                showHideOp(true);
-                AskPassphraseDialog *dlg = new AskPassphraseDialog(AskPassphraseDialog::Mode::Unlock, window, walletModel,
-                                        AskPassphraseDialog::Context::ToggleLock);
-                dlg->adjustSize();
-                openDialogWithOpaqueBackgroundY(dlg, window);
-                if (walletModel->getEncryptionStatus() == WalletModel::Unlocked) {
-                    ui->pushButtonLock->setButtonText(tr("Wallet Unlocked"));
-                    ui->pushButtonLock->setButtonClassStyle("cssClass", "btn-check-status-unlock", true);
-                }
-                dlg->deleteLater();
-                break;
-            }
-            case 2: {
-                WalletModel::EncryptionStatus status = walletModel->getEncryptionStatus();
-                if (status == WalletModel::UnlockedForStaking)
-                    break;
-
-                if (status == WalletModel::Unlocked) {
-                    walletModel->lockForStakingOnly();
-                } else {
-                    showHideOp(true);
-                    AskPassphraseDialog *dlg = new AskPassphraseDialog(AskPassphraseDialog::Mode::UnlockAnonymize,
-                                                                       window, walletModel,
-                                                                       AskPassphraseDialog::Context::ToggleLock);
-                    dlg->adjustSize();
-                    openDialogWithOpaqueBackgroundY(dlg, window);
-                    dlg->deleteLater();
-                }
-                if (walletModel->getEncryptionStatus() == WalletModel::UnlockedForStaking) {
-                    ui->pushButtonLock->setButtonText(tr("Wallet Unlocked for staking"));
-                    ui->pushButtonLock->setButtonClassStyle("cssClass", "btn-check-status-staking", true);
-                }
-                break;
-            }
+            break;
+        case StateClicked::UNLOCK:
+            if (status != WalletModel::Unlocked)
+                openPassPhraseDialog(AskPassphraseDialog::Mode::Unlock, AskPassphraseDialog::Context::ToggleLock);
+            break;
+        case StateClicked::UNLOCK_FOR_STAKING:
+            if (status == WalletModel::Unlocked)
+                walletModel->lockForStakingOnly();
+            else if (status == WalletModel::Locked)
+                openPassPhraseDialog(AskPassphraseDialog::Mode::UnlockAnonymize, AskPassphraseDialog::Context::ToggleLock);
+            break;
         }
-
+        // A cancelled or failed passphrase dialog must never change the displayed access.
+        if (walletModel) walletModel->updateStatus();
         ui->pushButtonLock->setKeepExpanded(false);
         ui->pushButtonLock->setSmall();
         ui->pushButtonLock->update();
@@ -1301,6 +1269,7 @@ void TopBar::refreshStatus()
 
     WalletModel::EncryptionStatus encStatus = walletModel->getEncryptionStatus();
 
+    if (lockUnlockWidget && lockUnlockWidget->isVisible()) lockUnlockWidget->updateStatus(encStatus);
     switch (encStatus) {
         case WalletModel::EncryptionStatus::Unencrypted:
             ui->pushButtonLock->setButtonText(tr("Wallet Unencrypted"));

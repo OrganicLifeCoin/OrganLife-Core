@@ -48,7 +48,7 @@ public:
  */
 namespace GUIUtil
 {
-// Load an installed fallback only when the default font cannot render basic text.
+// Give Linux builds a consistent sans-serif face, including static Qt without Fontconfig.
 void EnsureReadableQtFonts();
 // Create human-readable string from date
 QString dateTimeStr(const QDateTime& datetime);

@@ -24,6 +24,7 @@ public:
     ~NavMenuWidget();
 
     void loadWalletModel() override;
+    void clearWalletModel() override;
     virtual void showEvent(QShowEvent *event) override;
 
 public Q_SLOTS:
@@ -45,6 +46,7 @@ private:
     QToolButton* transactionsButton{nullptr};
 
     void connectActions();
+    void refreshWalletAccess(bool light);
 
     bool init = false;
 };

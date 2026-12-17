@@ -664,10 +664,9 @@ QPushButton[cssClass="btn-check-peers-inactive"] {
 
 /* Wallet access popup anchored to the navigation rail. */
 QWidget[cssClass="wallet-lock-menu"] { background: #14231C; border: 1px solid #344A3C; border-radius: 14px; }
-QWidget[cssClass="wallet-lock-menu"] QGroupBox { background: transparent; border: none; }
-QLabel[cssClass="wallet-lock-title"] { background: transparent; color: #A0B1A5; font-size: 13px; font-weight: 600; padding: 4px 12px 8px; }
-QPushButton[cssClass="wallet-lock-action"] { background: transparent; color: #EFF4EA; border: 1px solid transparent; border-radius: 8px; text-align: left; padding: 0px 14px; font-size: 14px; }
-QPushButton[cssClass="wallet-lock-action"]:checked { background: #2C462F; color: #DCEED0; font-weight: 600; }
+QLabel[cssClass="wallet-lock-title"] { background: transparent; color: #EFF4EA; font-size: 16px; font-weight: 600; padding: 4px 10px 0; }
+QLabel[cssClass="wallet-lock-description"] { background: transparent; color: #B1C4B9; font-size: 12px; padding: 0 10px 6px; }
+QPushButton[cssClass="wallet-lock-action"] { background: transparent; color: #EFF4EA; border: 1px solid transparent; border-radius: 8px; text-align: left; padding: 0px 10px; font-size: 14px; }
 QPushButton[cssClass="wallet-lock-action"]:hover { background: #21382A; }
 QPushButton[cssClass="wallet-lock-action"]:focus { border-color: #91B676; }
 
@@ -5553,11 +5552,19 @@ QToolButton[cssClass="nav-utility-button"] {
     border-radius: 6px;
     padding: 0 8px;
     text-align: left;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
 }
 QToolButton[cssClass="nav-utility-button"]:hover { color: #F3F1E8; background-color: rgba(110,164,73,0.10); }
 QToolButton[cssClass="nav-utility-button"]:checked { color: #F3F1E8; }
+QToolButton#navWalletAccess[access="locked"], QToolButton#navWalletAccess[access="staking"] {
+    background-color: #21382A; color: #B5ED90; font-size: 12px; font-weight: 600;
+}
+QToolButton#navWalletAccess[access="unlocked"] {
+    background-color: #423323; color: #FFD28C; font-size: 12px; font-weight: 600;
+}
+QToolButton#navWalletAccess:hover, QToolButton#navWalletAccess:focus { border: 1px solid #B1C4B9; }
+
 
 /* Final professional-fintech consistency layer. */
 *[cssClass="topbar-utility-strip"] {

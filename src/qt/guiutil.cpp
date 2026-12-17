@@ -73,6 +73,18 @@ namespace GUIUtil
 void EnsureReadableQtFonts()
 {
 #if defined(Q_OS_LINUX)
+    // A font directory can default to a math or serif face that passes an ASCII check.
+    static const int bundled = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/NotoSans-Regular.ttf"));
+    if (bundled >= 0) {
+        const auto families = QFontDatabase::applicationFontFamilies(bundled);
+        if (!families.isEmpty()) {
+            QFont font = QApplication::font();
+            font.setFamily(families.first());
+            font.setStyleHint(QFont::SansSerif);
+            if (font != QApplication::font()) QApplication::setFont(font);
+            return;
+        }
+    }
     const QFontMetrics metrics(QApplication::font());
     if (metrics.inFont(QChar('A')) && metrics.inFont(QChar('a')) && metrics.inFont(QChar('0'))) return;
     const QStringList candidates = {

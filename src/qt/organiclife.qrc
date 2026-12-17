@@ -1,4 +1,8 @@
 <RCC>
+    <qresource prefix="/fonts">
+        <file alias="NotoSans-Regular.ttf">res/fonts/NotoSans-Regular.ttf</file>
+        <file alias="LICENSE-Noto.txt">res/fonts/LICENSE-Noto.txt</file>
+    </qresource>
     <qresource prefix="/icons">
         <file alias="wallet-dash">res/icons/wallet-dash.svg</file>
         <file alias="wallet-send">res/icons/wallet-send.svg</file>

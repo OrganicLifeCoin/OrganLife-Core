@@ -27,7 +27,7 @@ public:
     ~LockUnlock();
     void updateStatus(WalletModel::EncryptionStatus status);
     void showBeside(QWidget* anchor);
-    int lock = 0;
+    static QString statusText(WalletModel::EncryptionStatus status);
 Q_SIGNALS:
     void lockClicked(const StateClicked& state);
 

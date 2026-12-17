@@ -95,7 +95,7 @@
         </item>
        </layout>
       </item>
-      <item alignment="Qt::AlignHCenter|Qt::AlignVCenter">
+      <item>
        <widget class="QLabel" name="warningLabel">
         <property name="sizePolicy">
          <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
@@ -133,7 +133,7 @@
           <property name="spacing">
            <number>5</number>
           </property>
-          <item alignment="Qt::AlignHCenter">
+          <item>
            <widget class="QLabel" name="passLabel1">
             <property name="minimumSize">
              <size>
@@ -201,7 +201,7 @@
         <property name="spacing">
          <number>5</number>
         </property>
-        <item alignment="Qt::AlignHCenter">
+        <item>
          <widget class="QLabel" name="passLabel2">
           <property name="text">
            <string notr="true">N/A</string>
@@ -258,7 +258,7 @@
         <property name="spacing">
          <number>5</number>
         </property>
-        <item alignment="Qt::AlignHCenter">
+        <item>
          <widget class="QLabel" name="passLabel3">
           <property name="text">
            <string notr="true">N/A</string>

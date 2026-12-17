@@ -11,6 +11,7 @@
 #include "askpassphrasedialog.h"
 #include "defaultdialog.h"
 #include "dashboardwidget.h"
+#include "navmenuwidget.h"
 #include "coincontroldialog.h"
 #include "requestdialog.h"
 #include "sendconfirmdialog.h"
@@ -1492,11 +1493,14 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         auto* topBar = window.findChild<TopBar*>();
         QVERIFY(topBar);
         topBar->setWalletModel(&model);
-        QToolButton* lockButton = nullptr;
-        for (auto* button : window.findChildren<QToolButton*>()) {
-            if (button->text() == tr("Lock wallet")) lockButton = button;
-        }
-        QVERIFY(lockButton);
+        auto* navigation = window.findChild<NavMenuWidget*>();
+        auto* lockButton = window.findChild<QToolButton*>("navWalletAccess");
+        QVERIFY(navigation && lockButton);
+        QVERIFY(!lockButton->isEnabled());
+        navigation->setWalletModel(&model);
+        QVERIFY(lockButton->isEnabled());
+        QCOMPARE(lockButton->text(), tr("Wallet unlocked"));
+        QVERIFY(!lockButton->icon().isNull());
         window.resize(1280, 800);
         window.show();
         QCoreApplication::processEvents();
@@ -1508,7 +1512,68 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         QVERIFY(lockMenu->mapToGlobal(QPoint()).x() >= anchor.x());
         QVERIFY(lockMenu->mapToGlobal(QPoint()).y() > window.mapToGlobal(QPoint()).y() + 200);
         QVERIFY(lockMenu->mapToGlobal(QPoint(0, lockMenu->height())).y() <= anchor.y());
-        QVERIFY(lockMenu->findChild<QPushButton*>("pushButtonUnlocked")->isChecked());
+        auto* unlockAction = lockMenu->findChild<QPushButton*>("pushButtonUnlocked");
+        auto* lockAction = lockMenu->findChild<QPushButton*>("pushButtonLocked");
+        auto* stakeAction = lockMenu->findChild<QPushButton*>("pushButtonStaking");
+        auto* title = lockMenu->findChild<QLabel*>("accessTitle");
+        QVERIFY(unlockAction && lockAction && stakeAction && title);
+        QCOMPARE(title->text(), lockButton->text());
+        QVERIFY(unlockAction->isHidden() && lockAction->isVisible() && stakeAction->isVisible());
+        QTest::mouseClick(stakeAction, Qt::LeftButton);
+        QCOMPARE(model.getEncryptionStatus(), WalletModel::UnlockedForStaking);
+        QTRY_COMPARE(lockButton->text(), tr("Staking only"));
+        auto* theme = window.findChild<QToolButton*>("navTheme");
+        QVERIFY(theme);
+        navigation->setThemeState(false);
+        QCOMPARE(theme->text(), tr("Light mode"));
+        QCOMPARE(lockButton->text(), tr("Staking only"));
+        navigation->setThemeState(true);
+        QCOMPARE(theme->text(), tr("Dark mode"));
+        QTest::mouseClick(lockButton, Qt::LeftButton);
+        QVERIFY(stakeAction->isHidden() && unlockAction->isVisible() && lockAction->isVisible());
+        QTest::mouseClick(lockAction, Qt::LeftButton);
+        QCOMPARE(model.getEncryptionStatus(), WalletModel::Locked);
+        QTRY_COMPARE(lockButton->text(), tr("Wallet locked"));
+        QTest::mouseClick(lockButton, Qt::LeftButton);
+        QVERIFY(lockAction->isHidden() && unlockAction->isVisible() && stakeAction->isVisible());
+        bool unlockCancelled = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            unlockCancelled = qobject_cast<AskPassphraseDialog*>(dialog) != nullptr;
+            dialog->reject();
+        });
+        QTest::mouseClick(unlockAction, Qt::LeftButton);
+        QVERIFY(unlockCancelled);
+        QVERIFY(wallet.IsLocked());
+        QCOMPARE(lockButton->text(), tr("Wallet locked"));
+        QTest::mouseClick(lockButton, Qt::LeftButton);
+        const auto enterPassphrase = [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* edit = dialog->findChild<QLineEdit*>("passEdit1");
+            auto* confirm = dialog->findChild<QPushButton*>("pushButtonOk");
+            if (!edit || !confirm) {
+                dialog->reject();
+                return;
+            }
+            edit->setText("pq-standard-send-passphrase");
+            confirm->click();
+        };
+        QTimer::singleShot(0, &window, enterPassphrase);
+        QTest::mouseClick(stakeAction, Qt::LeftButton);
+        QTRY_COMPARE(lockButton->text(), tr("Staking only"));
+        QTest::mouseClick(lockButton, Qt::LeftButton);
+        QTimer::singleShot(0, &window, enterPassphrase);
+        QTest::mouseClick(unlockAction, Qt::LeftButton);
+        QTRY_COMPARE(lockButton->text(), tr("Wallet unlocked"));
+        QVERIFY(wallet.Lock());
+        QTRY_COMPARE(lockButton->text(), tr("Wallet locked"));
+        QTest::mouseClick(lockButton, Qt::LeftButton);
+        QVERIFY(wallet.Unlock(SecureString("pq-standard-send-passphrase")));
+        QTRY_COMPARE(lockButton->text(), tr("Wallet unlocked"));
+        QCOMPARE(title->text(), lockButton->text());
+        QVERIFY(unlockAction->isHidden() && lockAction->isVisible());
         QTest::keyClick(lockMenu, Qt::Key_Escape);
         QVERIFY(!lockMenu->isVisible());
         QTest::mouseClick(lockButton, Qt::LeftButton);
@@ -1517,6 +1582,21 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         topBar->setWalletModel(nullptr);
         QVERIFY(!lockMenu->isVisible());
         QVERIFY(!wallet.IsLocked());
+        navigation->setWalletModel(nullptr);
+        QVERIFY(!lockButton->isEnabled());
+        QCOMPARE(lockButton->text(), tr("Wallet access"));
+        {
+            DiskWallet other("unencrypted", WalletDatabase::Create(fs::path(directory.path().toStdString()) / "other"));
+            QCOMPARE(other.LoadWallet(firstRun), DB_LOAD_OK);
+            WalletModel otherModel(&other, &options);
+            otherModel.init();
+            navigation->setWalletModel(&otherModel);
+            QCOMPARE(lockButton->text(), tr("Not encrypted"));
+            model.encryptionStatusChanged(WalletModel::Locked);
+            QCOMPARE(lockButton->text(), tr("Not encrypted"));
+            navigation->setWalletModel(&model);
+            QCOMPARE(lockButton->text(), tr("Wallet unlocked"));
+        }
         window.hide();
         struct RestoreTheme {
             QVariant theme{QSettings().value("theme")};
