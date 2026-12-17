@@ -515,44 +515,49 @@ check-local: check-standard check-journal-io
 	} > "$@.new" && mv -f "$@.new" "$@"
 	@echo "Generated $@"
 
+# Journal parsing pulls in common code that needs the server, and masternode
+# parsing pulls in server code that needs the wallet. Scan both archives
+# before the unit suite's wallet/server/common order on one-pass linkers.
+PQ_FUZZ_LDADD = $(LIBBITCOIN_COMMON) $(LIBBITCOIN_SERVER) $(test_test_organiclife_LDADD)
+
 EXTRA_PROGRAMS += test/fuzz/pq_payload
 test_fuzz_pq_payload_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
 test_fuzz_pq_payload_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_PAYLOAD
 test_fuzz_pq_payload_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 test_fuzz_pq_payload_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
-test_fuzz_pq_payload_LDADD = $(test_test_organiclife_LDADD)
+test_fuzz_pq_payload_LDADD = $(PQ_FUZZ_LDADD)
 
 EXTRA_PROGRAMS += test/fuzz/pq_certificate
 test_fuzz_pq_certificate_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
 test_fuzz_pq_certificate_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_CERTIFICATE
 test_fuzz_pq_certificate_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 test_fuzz_pq_certificate_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
-test_fuzz_pq_certificate_LDADD = $(test_test_organiclife_LDADD)
+test_fuzz_pq_certificate_LDADD = $(PQ_FUZZ_LDADD)
 
 EXTRA_PROGRAMS += test/fuzz/pq_masternode
 test_fuzz_pq_masternode_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
 test_fuzz_pq_masternode_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_MASTERNODE
 test_fuzz_pq_masternode_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 test_fuzz_pq_masternode_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
-test_fuzz_pq_masternode_LDADD = $(test_test_organiclife_LDADD)
+test_fuzz_pq_masternode_LDADD = $(PQ_FUZZ_LDADD)
 
 EXTRA_PROGRAMS += test/fuzz/pq_shielded
 test_fuzz_pq_shielded_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
 test_fuzz_pq_shielded_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_SHIELDED
 test_fuzz_pq_shielded_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 test_fuzz_pq_shielded_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
-test_fuzz_pq_shielded_LDADD = $(test_test_organiclife_LDADD)
+test_fuzz_pq_shielded_LDADD = $(PQ_FUZZ_LDADD)
 
 EXTRA_PROGRAMS += test/fuzz/pq_service
 test_fuzz_pq_service_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
 test_fuzz_pq_service_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_SERVICE
 test_fuzz_pq_service_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 test_fuzz_pq_service_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
-test_fuzz_pq_service_LDADD = $(test_test_organiclife_LDADD)
+test_fuzz_pq_service_LDADD = $(PQ_FUZZ_LDADD)
 
 EXTRA_PROGRAMS += test/fuzz/pq_journal
 test_fuzz_pq_journal_SOURCES = $(FUZZ_SUITE) test/fuzz/pq.cpp
 test_fuzz_pq_journal_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DFUZZ_PQ_JOURNAL
 test_fuzz_pq_journal_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 test_fuzz_pq_journal_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)
-test_fuzz_pq_journal_LDADD = $(test_test_organiclife_LDADD)
+test_fuzz_pq_journal_LDADD = $(PQ_FUZZ_LDADD)
