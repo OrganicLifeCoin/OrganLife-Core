@@ -1577,8 +1577,15 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         subtractFee->setChecked(false);
         QVERIFY(entry->validate());
         QVERIFY(send.findChild<QWidget*>("pushButtonAddRecipient")->isHidden());
-        QVERIFY(send.findChild<QWidget*>("pushLeft")->isHidden());
-        QVERIFY(send.findChild<QWidget*>("pushRight")->isHidden());
+        // Testnet offers both sources before activation, with transparent
+        // funding selected until the user explicitly chooses shielded funds.
+        auto* transparentSource = send.findChild<QPushButton*>("pushLeft");
+        auto* shieldedSource = send.findChild<QPushButton*>("pushRight");
+        QVERIFY(transparentSource && shieldedSource);
+        QVERIFY(!transparentSource->isHidden());
+        QVERIFY(!shieldedSource->isHidden());
+        QVERIFY(transparentSource->isChecked());
+        QVERIFY(!shieldedSource->isChecked());
 
         SendCoinsRecipient recipient;
         recipient.address = externalAddress;
