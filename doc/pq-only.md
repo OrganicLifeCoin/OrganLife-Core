@@ -46,8 +46,10 @@ Explicit `-minrelaytxfee` and `-blockmaxsize` settings can prevent inclusion.
 Transparent payments retain their existing fee policy. Fees, timing, input
 and output counts, deposits and withdrawals remain observable.
 
-Wallet proving runs in a child process on macOS and Linux with glibc 2.34
-or newer. The worker disables Triton trace caching to reduce peak memory
+Wallet proving runs in a child process on macOS and on Linux with glibc 2.34
+or newer at runtime. Linux checks for `posix_spawn_file_actions_addclosefrom_np`
+before launching the worker. Windows and older glibc systems can verify proofs
+but cannot create them. The worker disables Triton trace caching to reduce peak memory
 at the cost of extra computation. Unsupported hosts fail the job. The worker receives private inputs
 through a socket and has a ten-minute deadline. It shares the user's OS
 permissions. A separate process limits the effects of a prover crash but

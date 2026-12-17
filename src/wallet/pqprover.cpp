@@ -23,6 +23,7 @@
 #include <sys/ptrace.h>
 #endif
 #ifdef __linux__
+#include <dlfcn.h>
 #include <sys/prctl.h>
 #endif
 
@@ -150,11 +151,12 @@ pqshielded::Payload RunWorker(const Secret& request, const std::atomic<bool>& ca
 #ifdef __APPLE__
     ok &= posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT) == 0;
 #elif defined(__GLIBC__)
-#if __GLIBC_PREREQ(2, 34)
-    ok &= posix_spawn_file_actions_addclosefrom_np(&actions, 3) == 0;
-#else
-    ok = false;
-#endif
+    // Release binaries built with older headers can run on newer glibc.
+    // Never spawn a worker unless we can close all inherited descriptors.
+    using AddCloseFrom = int (*)(posix_spawn_file_actions_t*, int);
+    auto add_close_from = reinterpret_cast<AddCloseFrom>(
+        dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addclosefrom_np"));
+    ok = ok && add_close_from && add_close_from(&actions, 3) == 0;
 #else
     ok = false;
 #endif
