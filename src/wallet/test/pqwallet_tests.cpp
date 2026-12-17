@@ -1790,6 +1790,9 @@ BOOST_AUTO_TEST_CASE(shielded_rpc_rejects_malformed_input_and_signing_requires_f
     BOOST_CHECK_EXCEPTION(CallRPC("bindshieldedexperiment 00"), std::runtime_error,
         [](const std::runtime_error& e) { return std::string(e.what()).find("TX decode failed") != std::string::npos; });
     BOOST_CHECK_EXCEPTION(CallRPC("signshieldedexperiment 00"), std::runtime_error,
+        [](const std::runtime_error& e) { return std::string(e.what()).find("TX decode failed") != std::string::npos; });
+    SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK_EXCEPTION(CallRPC("signshieldedexperiment 00"), std::runtime_error,
         [](const std::runtime_error& e) { return std::string(e.what()).find("Unsupported shielded network") != std::string::npos; });
     SelectParams(network);
 
