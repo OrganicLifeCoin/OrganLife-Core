@@ -5,12 +5,16 @@ staking, operator signatures, and governance. This is a clean incompatible
 chain. Legacy wallets, addresses, transactions, staking, multisig, Sapling
 payments, delegation, WIF, and BIP32 seeds are not accepted.
 
-## PQ shielded payments on regtest
+## PQ shielded payments on testnet and regtest
 
-Mainnet and testnet reject shielded payments at every height in this tree.
-Do not use the former v1.12.0 dates to plan an upgrade. Existing v1.12.0
-nodes still use those dates. A coordinated release is required before any
-public activation. On regtest the pool initializes at height 200.
+Mainnet rejects shielded payments at every height. On testnet the first block
+whose parent has median time past at least 1797638400 (2026-12-19 00:00 UTC)
+initializes the pool. The activation uses the median of the previous 11 block
+timestamps and is independent of the height 240,000 upgrade. The wall clock
+alone cannot activate a stalled chain. Receivers with the `olcshtest1` prefix
+can be created or recovered before activation. Wallet spending requires an
+active tip and initialized pool. Use test coins only and upgrade every validator
+to the same proof profile before testing. Regtest initializes at height 200.
 The new experimental proof parameters reject old regtest proofs. Use fresh
 disposable regtest data. The 128-bit PQ soundness target remains unverified. Each backup
 must include all receiver keys. Fully unlock and rescan after restoring.
@@ -29,7 +33,7 @@ The [wallet RPC](../contrib/pq-shielded-prototype/README.md#private-wallet-payme
 requires explicit outputs including change.
 Addresses bind the public receiver to its network with Base58Check.
 
-The regtest queue admits one shielded transaction per 36 MB of
+The mempool queue admits one shielded transaction per 36 MB of
 `-maxmempool`, clamped to 1–32 entries (eight by default). A replacement
 may displace one conflicting shielded transaction or, when full, the
 lowest-fee eligible entry. Its fee rate must increase and the absolute fee
@@ -49,7 +53,7 @@ through a socket and has a ten-minute deadline. It shares the user's OS
 permissions. A separate process limits the effects of a prover crash but
 cannot guarantee that a machine under memory pressure will stay responsive.
 
-On regtest, fully unlock an encrypted wallet and use
+On testnet or regtest, fully unlock an encrypted wallet and use
 `walletshieldedexperiment loadview` to retain incoming viewing keys for
 the current receivers in memory. This explicitly permits incoming detection
 and amount lookup while locked or staking. Use

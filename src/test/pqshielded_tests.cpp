@@ -282,7 +282,7 @@ BOOST_AUTO_TEST_CASE(owned_note_public_state_tracks_undo_and_rejects_corruption)
     view.SetPQShieldedRecord(nk, pqshielded::Bytes{1});
     BOOST_CHECK_THROW(pqshielded::LookupNote(view, commitment, nullifier), std::ios_base::failure);
 }
-BOOST_AUTO_TEST_CASE(public_activation_disabled_even_after_old_deadlines)
+BOOST_AUTO_TEST_CASE(testnet_parent_mtp_activation_and_mainnet_disabled)
 {
     constexpr int height = 100000;
     for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
@@ -299,8 +299,9 @@ BOOST_AUTO_TEST_CASE(public_activation_disabled_even_after_old_deadlines)
         BOOST_REQUIRE_EQUAL(before, start - 1);
         BOOST_REQUIRE_EQUAL(at, start);
         BOOST_CHECK(!pqshielded::Active(*params, height, before));
-        BOOST_CHECK(!pqshielded::Active(*params, height, at));
-        BOOST_CHECK(!pqshielded::Active(*params, height, INT64_MAX));
+        const bool testnet = params->IsTestnet();
+        BOOST_CHECK_EQUAL(pqshielded::Active(*params, height, at), testnet);
+        BOOST_CHECK_EQUAL(pqshielded::Active(*params, height, INT64_MAX), testnet);
         auto tx = Transaction(1, pq::KeyID{});
         pqshielded::Payload payload;
         payload.statement = Statement(1, 0, 0, 1, 1, 1);
@@ -309,7 +310,7 @@ BOOST_AUTO_TEST_CASE(public_activation_disabled_even_after_old_deadlines)
         std::string reason;
         BOOST_CHECK(!pq::CheckContext(CTransaction(tx), *params, height, reason, before));
         BOOST_CHECK_EQUAL(reason, "bad-shielded-experiment-not-active");
-        BOOST_REQUIRE(!pq::CheckContext(CTransaction(tx), *params, height, reason, at));
+        BOOST_REQUIRE_EQUAL(pq::CheckContext(CTransaction(tx), *params, height, reason, at), testnet);
         CCoinsViewDB database(1 << 20, true);
         CCoinsViewCache view(&database);
         pqshielded::RecordUndo init, next;
@@ -317,6 +318,14 @@ BOOST_AUTO_TEST_CASE(public_activation_disabled_even_after_old_deadlines)
         BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
         BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height, init, at, before));
         BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height + 1, next, at + 1, at));
+        if (testnet) {
+            BOOST_CHECK_EQUAL(pqshielded::RequirePool(view).frontier.Count(), 0U);
+            BOOST_REQUIRE(pqshielded::RestoreChanges(view, init));
+            BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
+            BOOST_REQUIRE(pqshielded::BeginBlock(view, *params, height, next, at, before));
+            BOOST_CHECK_EQUAL(pqshielded::RequirePool(view).frontier.Count(), 0U);
+            continue;
+        }
         BOOST_CHECK_THROW(pqshielded::RequirePool(view), std::ios_base::failure);
     }
 }
@@ -353,7 +362,8 @@ BOOST_AUTO_TEST_CASE(local_activation_structure_and_fee_accounting)
         for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
             auto params = CreateChainParams(network);
             BOOST_CHECK(pq::CheckStructure(transaction, *params, reason));
-            BOOST_CHECK(!pq::CheckContext(transaction, *params, 100000, reason, INT64_MAX));
+            BOOST_CHECK(!pq::CheckContext(transaction, *params, 100000, reason, pqshielded::TESTNET_MTP - 1));
+            BOOST_CHECK_EQUAL(pq::CheckContext(transaction, *params, 100000, reason, pqshielded::TESTNET_MTP), params->IsTestnet());
             BOOST_CHECK(!pq::CheckContext(transaction, *params, 200, reason));
         }
         auto large = tx;

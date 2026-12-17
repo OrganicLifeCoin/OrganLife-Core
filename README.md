@@ -6,10 +6,11 @@ Its code comes from PIVX and Bitcoin.
 
 ## Network status
 
-This development tree disables shielded payments on mainnet and testnet.
-The activation dates in v1.12.0 no longer apply to this code. Nodes running
-v1.12.0 still enforce their old schedule and can disagree with this build.
-Coordinate any public rollout before using these consensus changes.
+Mainnet shielded payments remain disabled. Testnet activates experimental
+shielded payments when the previous block's median time past first reaches
+2026-12-19 00:00 UTC (1797638400). The wallet can create testnet receivers
+before activation. Upgrade testnet nodes together because older releases
+may reject the new proof profile. Use disposable test funds only.
 
 The consensus changes for governance, staking, committee size, service ports,
 verification cost, v2 transfers, and finality apply from mainnet height 0, testnet height 240,000

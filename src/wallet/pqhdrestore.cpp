@@ -67,8 +67,9 @@ bool Discover(CWallet& wallet, const pqhd::Bytes& root, const CBlockIndex* tip, 
         std::map<pq::KeyID, std::pair<Branch,uint32_t>> ids;
         std::map<uint32_t, Bytes> receivers;
         for (auto branch : {RECEIVE, CHANGE, OPERATOR, SHIELDED}) {
-            if (branch == SHIELDED && !Params().IsRegTestNet()) continue;
-#ifndef ENABLE_PQ_SHIELDED_EXPERIMENT
+#ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
+            if (branch == SHIELDED && !pqshwallet::Available()) continue;
+#else
             if (branch == SHIELDED) continue;
 #endif
             if (state.next[branch] > UINT32_MAX - gap) return false;

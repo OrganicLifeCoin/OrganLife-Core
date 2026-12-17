@@ -161,7 +161,7 @@ relaying. `signshieldedexperiment` verifies the proof and signs funding inputs
 with matching wallet keys; encrypted wallets require full unlock. Keys do not
 leave the wallet. Neither hook creates private notes or recovery keys.
 
-The regtest node queues eight independent shielded payments by default
+The default node queues eight independent shielded payments by default
 (1–32 depending on the mempool budget) and mines one
 per block, with confirmed transparent funding only. Mode-specific transaction
 and payload limits allow a proof up to 1 MiB; other limits remain unchanged. The
@@ -180,7 +180,7 @@ private wallet notes. The command `export-lifecycle-statement` takes an action
 (`deposit`, `transfer` or `withdraw`) and a new output filename. These fixtures
 leave 9 base units in the pool, not 9 OLC. The separate wallet test below
 uses privately generated notes and a restored receiver. Resource qualification and independent cryptographic review remain open.
-Public activation is disabled on both mainnet and testnet.
+Mainnet remains disabled. Testnet uses the [experimental activation schedule](../../doc/pq-only.md#pq-shielded-payments-on-testnet-and-regtest).
 
 ## Native state foundation
 
@@ -437,7 +437,7 @@ gives 129 bits for that term. This is a **model for one term only**.
 No proven end-to-end post-quantum bit count is available. The arithmetic
 does not bound the AIR, extension-field challenges, Tip5, the Fiat–Shamir
 transform in the quantum random oracle model or multi-target attacks.
-Public activation stays disabled pending independent analysis of all terms.
+Mainnet activation remains disabled pending independent analysis of all terms.
 The current cubic extension over a roughly 64-bit base field has fewer
 than 192 bits of challenge space per element. More queries and grinding
 alone cannot certify a 128-bit PQ bound for this protocol. A replacement

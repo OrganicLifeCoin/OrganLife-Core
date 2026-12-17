@@ -223,10 +223,12 @@ void CheckPQHDSigning(const fs::path& root, const SecureString& passphrase)
 
 int main()
 {
-    for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
-        SelectParams(network);
-        assert(!pqshielded::Active(Params(), std::numeric_limits<int>::max(), std::numeric_limits<int64_t>::max()));
-    }
+    SelectParams(CBaseChainParams::MAIN);
+    assert(!pqshielded::Active(Params(), std::numeric_limits<int>::max(), std::numeric_limits<int64_t>::max()));
+    SelectParams(CBaseChainParams::TESTNET);
+    assert(!pqshielded::Active(Params(), 230156, pqshielded::TESTNET_MTP - 1));
+    assert(pqshielded::Active(Params(), 230156, pqshielded::TESTNET_MTP));
+    assert(!pqshielded::Active(Params(), 0, pqshielded::TESTNET_MTP));
     SelectParams(CBaseChainParams::REGTEST);
     assert(pqshielded::Active(Params(), pqshielded::ACTIVATION_HEIGHT));
     CMutableTransaction coinbase;

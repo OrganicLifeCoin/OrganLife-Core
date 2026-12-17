@@ -137,6 +137,7 @@ bool IsExperiment(const CTransaction& tx)
 bool Active(const CChainParams& params, int height, int64_t parent_mtp)
 {
     if (height <= 0 || !pq::PaymentsActive(params, height)) return false;
+    if (params.IsTestnet()) return parent_mtp >= TESTNET_MTP;
     return params.IsRegTestNet() && height >= ACTIVATION_HEIGHT;
 }
 bool CheckStructure(const CTransaction& tx, const CChainParams& params, std::string& reason)

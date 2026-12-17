@@ -29,7 +29,9 @@ static std::string AddressPrefix()
     return {};
 }
 
-bool Available() { return Params().IsRegTestNet(); }
+// Test wallets can create and recover receivers before the pool opens.
+// Proof creation and spending also require consensus activation at the tip.
+bool Available() { return Params().IsTestChain(); }
 
 // The checksum covers the network and format version as well as the receiver.
 std::string EncodeAddress(const Recipient& receiver)
