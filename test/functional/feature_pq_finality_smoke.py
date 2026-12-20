@@ -242,7 +242,8 @@ class PQFinalitySmokeTest(PivxTestFramework):
             return
 
         if self.options.reindex:
-            for flag in ["-reindex-chainstate", "-reindex"]:
+            # Resync must keep the block files needed to prove finalized ancestry.
+            for flag in ["-reindex-chainstate", "-reindex", "-resync"]:
                 self.mine() # Publish another certificate before replaying history.
                 saved = controller.getpqfinalityinfo()["anchor_height"]
                 tip = controller.getbestblockhash()

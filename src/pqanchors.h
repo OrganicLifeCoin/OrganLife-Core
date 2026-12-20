@@ -183,6 +183,7 @@ public:
     bool Read(uint32_t height, Record& out) const;
     bool ReadRecoveryMarker(uint32_t height, Record& out) const;
     bool ReadCertificate(uint32_t height, pqquorum::Certificate& out) const;
+    bool IsEmpty() const { return db->IsEmpty(); }
     bool Tip(Record& out) const;
     uint32_t TipHeight() const;
 

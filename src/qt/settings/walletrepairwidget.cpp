@@ -85,22 +85,7 @@ void SettingsWalletRepairWidget::walletReindex()
 /** Restart wallet with "-resync" */
 void SettingsWalletRepairWidget::walletResync()
 {
-    QString resyncWarning = tr("This will delete your local blockchain folders and the wallet will synchronize the complete Blockchain from scratch.<br /><br />");
-    resyncWarning +=   tr("This needs quite some time and downloads a lot of data.<br /><br />");
-    resyncWarning +=   tr("Your transactions and funds will be visible again after the download has completed.<br /><br />");
-    resyncWarning +=   tr("Do you want to continue?.<br />");
-    QMessageBox::StandardButton retval = QMessageBox::question(this, tr("Confirm resync Blockchain"),
-                                                               resyncWarning,
-                                                               QMessageBox::Yes | QMessageBox::Cancel,
-                                                               QMessageBox::Cancel);
-
-    if (retval != QMessageBox::Yes) {
-        // Resync canceled
-        return;
-    }
-
-    // Restart and resync
-    buildParameterlist(RESYNC);
+    if (confirmBlockchainResync(this)) buildParameterlist(RESYNC);
 }
 
 /** Build command-line parameter list for restart */

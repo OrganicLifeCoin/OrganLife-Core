@@ -30,6 +30,7 @@ const QString ZAPTXES2("-zapwallettxes=2");
 const QString UPGRADEWALLET("-upgradewallet");
 const QString REINDEX("-reindex");
 const QString RESYNC("-resync");
+bool confirmBlockchainResync(QWidget* parent);
 
 extern Qt::Modifier SHORT_KEY;
 

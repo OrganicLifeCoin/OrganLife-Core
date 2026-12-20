@@ -572,7 +572,7 @@
                </size>
               </property>
               <property name="text">
-               <string>Deletes all local blockchain folders so the wallet synchronizes from scratch</string>
+               <string>Rebuilds the blockchain databases and downloads blocks again if there is no finalized checkpoint.</string>
               </property>
               <property name="alignment">
                <set>Qt::AlignLeading|Qt::AlignLeft|Qt::AlignTop</set>

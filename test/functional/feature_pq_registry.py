@@ -46,6 +46,16 @@ class PQRegistryTest(PivxTestFramework):
         node.reconsiderblock(blocks[2])
         assert_equal(node.getbestblockhash(), blocks[-1])
 
+        # A fresh download must not replay the old registry against empty coins.
+        genesis = node.getblockhash(0)
+        self.restart_node(0, self.extra_args[0] + ["-resync"])
+        assert_equal(node.getbestblockhash(), genesis)
+        node.walletpassphrase("pq-registry-passphrase", 600)
+        new_tip = node.generatetoaddress(5, address)[-1]
+        self.restart_node(0, self.extra_args[0])
+        assert_equal(node.getbestblockhash(), new_tip)
+        assert node.verifychain(0)
+
 
 if __name__ == "__main__":
     PQRegistryTest().main()

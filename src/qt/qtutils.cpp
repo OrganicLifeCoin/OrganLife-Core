@@ -21,6 +21,7 @@
 #include <QGuiApplication>
 #include <QGraphicsDropShadowEffect>
 #include <QListView>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QParallelAnimationGroup>
 #include <QPainter>
@@ -28,6 +29,17 @@
 #include <QScreen>
 #include <algorithm>
 #include <memory>
+
+bool confirmBlockchainResync(QWidget* parent)
+{
+    const auto message = QObject::tr(
+        "The wallet will restart and rebuild its blockchain databases. "
+        "If a finalized checkpoint exists, the wallet will replay local blocks to verify it. "
+        "Otherwise it will delete local blocks and download them again.\n\n"
+        "Balances and transactions may be incomplete while syncing. Continue?");
+    return QMessageBox::question(parent, QObject::tr("Resync blockchain"), message,
+                                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes;
+}
 
 Qt::Modifier SHORT_KEY
 #ifdef Q_OS_MAC

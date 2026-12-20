@@ -499,7 +499,7 @@ std::string HelpMessage(HelpMessageMode mode)
 #endif
     strUsage += HelpMessageOpt("-reindex-chainstate", "Rebuild chain state from the currently indexed blocks");
     strUsage += HelpMessageOpt("-reindex", "Rebuild block chain index from current blk000??.dat files on startup");
-    strUsage += HelpMessageOpt("-resync", "Delete blockchain folders and resync from scratch on startup");
+    strUsage += HelpMessageOpt("-resync", "Rebuild chain databases on startup. Replay local blocks if a finalized anchor exists, otherwise delete local blocks and download again.");
 #if !defined(WIN32)
     strUsage += HelpMessageOpt("-sysperms", "Create new files with system default permissions, instead of umask 077 (only effective with disabled wallet functionality)");
 #endif
@@ -1409,22 +1409,24 @@ bool AppInitMain()
             return UIError(_("Unable to start HTTP server. See debug log for details."));
     }
 
-    if (gArgs.GetBoolArg("-resync", false)) {
+    const bool resync = gArgs.GetBoolArg("-resync", false);
+    if (resync) {
         uiInterface.InitMessage(_("Preparing for resync..."));
-        // Delete the local blockchain folders to force a resync from scratch to get a consistent blockchain-state
-        fs::path blocksDir = GetBlocksDir();
-        fs::path chainstateDir = GetDataDir() / "chainstate";
-        LogPrintf("Deleting blockchain folders blocks and chainstate\n");
-        std::vector<fs::path> removeDirs{blocksDir, chainstateDir};
-        try {
-            for (const auto& dir : removeDirs) {
-                if (fs::exists(dir)) {
-                    fs::remove_all(dir);
-                    LogPrintf("-resync: folder deleted: %s\n", dir.string().c_str());
-                }
+        // Startup must prove finalized ancestry before accepting network blocks.
+        // Never discard its source history or treat an unreadable tip as empty.
+        if (!pqAnchorStore->IsEmpty()) {
+            pqanchor::Record anchor;
+            if (!pqAnchorStore->Tip(anchor)) {
+                return UIError(_("Cannot read the finalized anchor. Resync stopped before deleting any blocks."));
             }
-        } catch (const fs::filesystem_error& error) {
-            LogPrintf("Failed to delete blockchain folders %s\n", error.what());
+            LogPrintf("-resync: retaining block files to replay finalized anchor at height %d\n", anchor.height);
+        } else {
+            try {
+                fs::remove_all(GetBlocksDir());
+                fs::create_directories(GetBlocksDir());
+            } catch (const fs::filesystem_error& error) {
+                return UIError(strprintf(_("Failed to reset block files for resync: %s"), error.what()));
+            }
         }
     }
 
@@ -1575,7 +1577,8 @@ bool AppInitMain()
 
     // ********************************************************* Step 7: load block chain
 
-    fReindex = gArgs.GetBoolArg("-reindex", false);
+    // Reset the block index, chainstate and EvoDB together, also with -blocksdir.
+    fReindex = resync || gArgs.GetBoolArg("-reindex", false);
     bool fReindexChainState = gArgs.GetBoolArg("-reindex-chainstate", false);
 
     // cache size calculations

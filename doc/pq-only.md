@@ -373,6 +373,14 @@ metadata. It does not silently rebuild or delete wallet data. After a wallet
 backup, use explicit `-reindex` or `-reindex-chainstate` to rebuild from existing
 block files. Reindex does not reset the chain or remove the wallet.
 
+The wallet's **Resync** action (`-resync`) rebuilds the block index, chainstate
+and EvoDB together. Without a saved finalized anchor it deletes the block files
+and downloads the chain again. With a saved anchor it replays the local blocks
+to verify finalized ancestry before syncing from peers. Keep the original block
+files and `pqanchors` together. If finalized history is missing, restore the
+matching block files from backup before reindexing. Never delete the anchor
+store or operator journal to bypass a startup error.
+
 Signing requires the existing journal and lock files. Missing or partial files
 refuse signing. Journal growth limits stop new signing, not PoS. Preserve the
 files outside chainstate and rotate the operator key when exclusive history is
