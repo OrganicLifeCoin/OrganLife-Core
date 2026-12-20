@@ -20,6 +20,7 @@ class BalanceBubble;
 class OrganicLifeGUI;
 class WalletModel;
 class ClientModel;
+enum class ChainSyncState;
 class ExpandableButton;
 class QLabel;
 class QGraphicsOpacityEffect;
@@ -69,7 +70,7 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void themeChanged(bool isLight);
-    void walletSynced(bool isSync);
+    void chainSyncChanged(ChainSyncState state);
     void tierTwoSynced(bool isSync);
     void onShowHideColdStakingChanged(bool show);
     void connectionCountChanged(int count);

@@ -40,6 +40,8 @@ enum BlockSource {
     BLOCK_SOURCE_NETWORK
 };
 
+enum class ChainSyncState { Syncing, Stale, Synced };
+
 enum NumConnections {
     CONNECTIONS_NONE = 0,
     CONNECTIONS_IN = (1U << 0),
@@ -80,6 +82,7 @@ public:
 
     //! Return true if core is doing initial block download
     bool inInitialBlockDownload() const;
+    ChainSyncState chainSyncState() const;
     //! Return true if core is importing blocks
     enum BlockSource getBlockSource() const;
     //! Return true if network activity in core is enabled
@@ -136,7 +139,8 @@ private:
     QString cachedMasternodeCountString;
     bool cachedReindexing;
     bool cachedImporting;
-    std::atomic<bool> cachedInitialSync{false};
+    std::atomic<bool> cachedInitialSync{true};
+    ChainSyncState lastSyncState{ChainSyncState::Syncing};
     std::atomic<int> m_last_notified_blocks{-1};
     std::atomic<bool> m_last_notified_initial_sync{false};
 

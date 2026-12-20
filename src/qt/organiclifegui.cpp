@@ -293,6 +293,7 @@ void OrganicLifeGUI::connectActions()
     connect(governanceWidget, &GovernanceWidget::execDialog, this, &OrganicLifeGUI::execDialog);
     connect(masternodesWidget, &MasterNodesWidget::message, this, &OrganicLifeGUI::message);
     connect(navMenu, &NavMenuWidget::walletSelectorRequested, topBar, &TopBar::showWalletSelector);
+    connect(topBar, &TopBar::chainSyncChanged, dashboard, &DashboardWidget::setChainSyncState);
     connect(topBar, &TopBar::connectionCountChanged, dashboard, &DashboardWidget::setNumConnections);
     connect(dashboard, &DashboardWidget::networkToolsRequested, this, &OrganicLifeGUI::openNetworkMonitor);
     connect(topBar, &TopBar::stakingStatusChanged, dashboard, &DashboardWidget::setStakingStatusActive);
@@ -368,7 +369,6 @@ void OrganicLifeGUI::setClientModel(ClientModel* _clientModel)
         connect(clientModel, &ClientModel::alertsChanged, [this](const QString& _alertStr) {
             message(tr("Alert!"), _alertStr, CClientUIInterface::MSG_WARNING);
         });
-        connect(topBar, &TopBar::walletSynced, dashboard, &DashboardWidget::walletSynced);
 
         // Get restart command-line parameters and handle restart
         connect(settingsWidget, &SettingsWidget::handleRestart, [this](QStringList arg){handleRestart(arg);});

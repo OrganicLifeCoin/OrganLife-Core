@@ -158,6 +158,7 @@ private Q_SLOTS:
     void dashboardChartUsesVisibleCompactTimelineLabels();
     void voteDialogSubtitleKeepsStablePaddingAcrossModes();
     void clientModelConnectionRefreshRules();
+    void chainSyncDistinguishesStaleTipFromDownload();
     void topBarConnectionStyleTracksCurrentCount();
     void lightThemeUtilitiesHaveVisibleChrome();
     void transactionRowsUseColorCodedIconBadges();

@@ -999,7 +999,7 @@ void TopBar::setSyncProgress(const QString& title, int nProgress)
     ui->pushButtonSync->setProgress(progressOverrideValue);
     syncDisplayedProgress = static_cast<double>(progressOverrideValue);
     syncMaxKnownHeader = 0;
-    Q_EMIT walletSynced(false);
+    Q_EMIT chainSyncChanged(ChainSyncState::Syncing);
     Q_EMIT tierTwoSynced(false);
     updateStakingStatus();
 }
@@ -1027,14 +1027,9 @@ void TopBar::setNumBlocks(int count)
             !Params().GetConsensus().NetworkUpgradeActive(
                     WITH_LOCK(cs_main, return chainActive.Height();),
                     Consensus::UPGRADE_POS);
-    // On low-hashrate / low-activity networks (e.g. testnet), the "time behind" heuristic can
-    // incorrectly mark a fully-synced node as "behind" simply because no new blocks were mined
-    // recently. Prefer the core-provided initial-sync flag to decide whether we're actually
-    // still syncing the chain.
-    const bool chainSynced = g_tiertwo_sync_state.IsBlockchainSynced() || !clientModel->inInitialBlockDownload();
-    if (chainSynced) {
-        // chain synced
-        Q_EMIT walletSynced(true);
+    const auto state = clientModel->chainSyncState();
+    Q_EMIT chainSyncChanged(state);
+    if (state == ChainSyncState::Synced) {
         // During the PoW-only phase, tier-two features are not yet active, so
         // masternode/budget sync cannot meaningfully complete. Avoid confusing the user with
         // endless "Synchronizing masternodes..." warnings until PoS activates.
@@ -1064,10 +1059,18 @@ void TopBar::setNumBlocks(int count)
             }
         }
     } else {
-        Q_EMIT walletSynced(false);
+        Q_EMIT tierTwoSynced(false);
+        if (state == ChainSyncState::Stale) {
+            text = tr("Last known block %1 on %2").arg(count).arg(
+                clientModel->getLastBlockDate().toString(Qt::ISODate)).toStdString();
+            ui->pushButtonSync->setProgress(-1);
+            syncDisplayedProgress = -1.0;
+            syncMaxKnownHeader = 0;
+            needState = false;
+        }
     }
 
-    if (needState && clientModel->isTipCached() && clientModel->inInitialBlockDownload()) {
+    if (needState && clientModel->isTipCached() && state == ChainSyncState::Syncing) {
         // Represent time from last generated block in human readable text
         QDateTime lastBlockDate = clientModel->getLastBlockDate();
         QDateTime currentDate = QDateTime::currentDateTime();
@@ -1122,14 +1125,7 @@ void TopBar::setNumBlocks(int count)
         }
 
         int fillProgress = static_cast<int>(std::lround(syncDisplayedProgress));
-        // Never show fully complete while still in IBD.
-        if (clientModel->inInitialBlockDownload()) {
-            fillProgress = std::clamp(fillProgress, 0, 99);
-        } else {
-            fillProgress = std::clamp(fillProgress, 0, 100);
-            syncDisplayedProgress = static_cast<double>(fillProgress);
-        }
-        ui->pushButtonSync->setProgress(fillProgress);
+        ui->pushButtonSync->setProgress(std::clamp(fillProgress, 0, 99));
     }
 
     if (text.empty()) {

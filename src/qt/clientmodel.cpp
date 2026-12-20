@@ -54,6 +54,12 @@ ClientModel::ClientModel(OptionsModel* optionsModel, QObject* parent) : QObject(
     startMasternodesTimer();
 
     subscribeToCoreSignals();
+
+    // A wallet reopening at the last known block may never get another tip
+    // notification. Seed its state from the node instead of assuming success.
+    LOCK(cs_main);
+    cacheTip = chainActive.Tip();
+    cachedInitialSync = !cacheTip || !pindexBestHeader || IsInitialBlockDownload();
 }
 
 ClientModel::~ClientModel()
@@ -189,6 +195,26 @@ double ClientModel::getVerificationProgress() const
     return Checkpoints::GuessVerificationProgress(cacheTip);
 }
 
+static ChainSyncState CurrentChainSyncState(bool initialDownload)
+{
+    AssertLockHeld(cs_main);
+    const auto* tip = chainActive.Tip();
+    if (!tip || !pindexBestHeader || fReindex || fImporting ||
+        tip->nHeight < pindexBestHeader->nHeight) return ChainSyncState::Syncing;
+    // The core IBD flag latches off. A stopped chain can still age out later.
+    if (!Params().IsRegTestNet()) {
+        if (tip->nHeight == 0) return ChainSyncState::Syncing;
+        if (tip->GetBlockTime() < GetTime() - nMaxTipAge) return ChainSyncState::Stale;
+    }
+    return initialDownload ? ChainSyncState::Syncing : ChainSyncState::Synced;
+}
+
+ChainSyncState ClientModel::chainSyncState() const
+{
+    LOCK(cs_main);
+    return CurrentChainSyncState(inInitialBlockDownload());
+}
+
 void ClientModel::updateTimer()
 {
     // Get required lock upfront. This avoids the GUI from getting stuck on
@@ -205,11 +231,23 @@ void ClientModel::updateTimer()
     // Best-effort UI refresh for short/fast initial syncs: NotifyBlockTip can be
     // throttled during initial sync (MODEL_UPDATE_DELAY), which may cause the UI
     // to miss the last tip update when only a few blocks are processed quickly.
+    // A header arriving or a block aging out need not trigger NotifyBlockTip.
+    ChainSyncState state;
+    {
+        TRY_LOCK(cs_main, lock);
+        if (!lock) return;
+        // Import can finish without a new tip notification.
+        if (inInitialBlockDownload() && chainActive.Tip() && pindexBestHeader) {
+            cachedInitialSync = IsInitialBlockDownload();
+        }
+        state = CurrentChainSyncState(inInitialBlockDownload());
+    }
     const int curBlocks = getNumBlocks();
     const bool curInitialSync = cachedInitialSync.load(std::memory_order_relaxed);
     const int lastBlocks = m_last_notified_blocks.load(std::memory_order_relaxed);
     const bool lastInitialSync = m_last_notified_initial_sync.load(std::memory_order_relaxed);
-    if (curBlocks != lastBlocks || curInitialSync != lastInitialSync) {
+    if (curBlocks != lastBlocks || curInitialSync != lastInitialSync || state != lastSyncState) {
+        lastSyncState = state;
         setLastNotifiedState(curBlocks, curInitialSync);
         Q_EMIT numBlocksChanged(curBlocks);
     }

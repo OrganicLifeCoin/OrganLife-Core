@@ -7,6 +7,7 @@
 #define PIVX_QT_DASHBOARDWIDGET_H
 
 #include "chartutils.h"
+#include "clientmodel.h"
 #include "furabstractlistitemdelegate.h"
 #include "furlistrow.h"
 #include "pwidget.h"
@@ -117,7 +118,7 @@ public:
     void setTransactionsOnly(bool transactionsOnly);
 
 public Q_SLOTS:
-    void walletSynced(bool isSync);
+    void setChainSyncState(ChainSyncState state);
     /**
      * Show incoming transaction notification for new transactions.
      * The new items are those between start and end inclusive, under the given parent item.
@@ -160,7 +161,7 @@ private:
     TxViewHolder* txHolder{nullptr};
     TransactionTableModel* txModel{nullptr};
     int nDisplayUnit{-1};
-    bool isSync{false};
+    ChainSyncState syncState{ChainSyncState::Syncing};
     QPixmap preInsertViewportSnapshot;
     bool txInsertAnimationPending{false};
     QPersistentModelIndex animatedTxProxyIndex;
@@ -168,7 +169,7 @@ private:
 
     // V2 stat row
     void updateActionIcons(bool light);
-    void updateSyncLabel(bool synced);
+    void updateSyncLabel();
     QPushButton* sendButton{nullptr};
     QPushButton* receiveButton{nullptr};
     QLabel* statValueAvailable{nullptr};

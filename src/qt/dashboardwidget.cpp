@@ -840,18 +840,23 @@ void DashboardWidget::setTransactionsOnly(bool showTransactionsOnly)
     updateGeometry();
 }
 
-void DashboardWidget::updateSyncLabel(bool synced)
+void DashboardWidget::updateSyncLabel()
 {
-    if (dashboardSyncStatus) {
-        dashboardSyncStatus->setText(dashboardConnectionCount == 0 ? tr("Offline") :
-                                     (synced ? tr("Synced") : tr("Syncing")));
-    }
+    if (!dashboardSyncStatus) return;
+    const bool offline = dashboardConnectionCount == 0;
+    const bool stale = syncState == ChainSyncState::Stale;
+    dashboardSyncStatus->setText(offline ? tr("Offline") :
+                                 stale ? tr("Stale tip") :
+                                 syncState == ChainSyncState::Synced ? tr("Synced") : tr("Syncing"));
+    dashboardSyncBadge->setToolTip(!offline && stale
+        ? tr("The latest known block is old. Check your network selection and peer connections.")
+        : QString());
 }
 
 void DashboardWidget::setNumConnections(int count)
 {
     dashboardConnectionCount = std::max(0, count);
-    updateSyncLabel(isSync);
+    updateSyncLabel();
     if (dashboardConnectionStatus) {
         dashboardConnectionStatus->setText(dashboardConnectionCount == 1
                                                ? tr("1 connection")
@@ -1186,12 +1191,14 @@ void DashboardWidget::updateTransactionViewState(bool hasTransactions, bool hasV
     ui->comboBoxSort->setVisible(hasTransactions);
 }
 
-void DashboardWidget::walletSynced(bool sync)
+void DashboardWidget::setChainSyncState(ChainSyncState state)
 {
-    updateSyncLabel(sync);
-    if (this->isSync != sync) {
-        this->isSync = sync;
-        ui->layoutWarning->setVisible(!this->isSync);
+    const bool wasSynced = syncState == ChainSyncState::Synced;
+    syncState = state;
+    updateSyncLabel();
+    const bool synced = state == ChainSyncState::Synced;
+    if (wasSynced != synced) {
+        ui->layoutWarning->setVisible(!synced);
 #ifdef USE_QTCHARTS
         if (!isVisible()) return;
         tryChartRefresh();

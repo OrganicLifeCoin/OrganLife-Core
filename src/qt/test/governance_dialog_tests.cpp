@@ -35,6 +35,7 @@
 #include "streams.h"
 #include "qtutils.h"
 #include "utilstrencodings.h"
+#include "validation.h"
 #include "votedialog.h"
 
 #include <QCheckBox>
@@ -420,6 +421,69 @@ void GovernanceDialogTests::clientModelConnectionRefreshRules()
     QVERIFY(ClientModel::shouldEmitNumConnectionsChanged(-1, 0));
     QVERIFY(ClientModel::shouldEmitNumConnectionsChanged(0, 3));
     QVERIFY(!ClientModel::shouldEmitNumConnectionsChanged(4, 4));
+}
+
+void GovernanceDialogTests::chainSyncDistinguishesStaleTipFromDownload()
+{
+    using State = ChainSyncState;
+    LOCK(cs_main);
+    CBlockIndex genesis, tip, nextHeader;
+    struct RestoreChain {
+        CChain chain{chainActive};
+        CBlockIndex* header{pindexBestHeader};
+        ~RestoreChain() { chainActive = std::move(chain); pindexBestHeader = header; }
+    } restore;
+    tip.pprev = &genesis;
+    tip.nHeight = 1;
+    tip.nTime = GetTime() - nMaxTipAge - 60;
+    nextHeader.nHeight = 2;
+    nextHeader.pprev = &tip;
+    chainActive.SetTip(&tip);
+    pindexBestHeader = &tip;
+
+    // Reopen a quiet chain. No NotifyBlockTip is sent after the UI starts.
+    ClientModel client(nullptr);
+    QVERIFY(client.inInitialBlockDownload());
+    QCOMPARE(client.chainSyncState(), State::Stale);
+    std::unique_ptr<const NetworkStyle> networkStyle(NetworkStyle::instantiate("main"));
+    QVERIFY(networkStyle);
+    OrganicLifeGUI window(networkStyle.get(), nullptr);
+    auto* bar = window.findChild<TopBar*>();
+    auto* badge = window.findChild<QLabel*>("dashboardSyncStatus");
+    QVERIFY(bar && badge);
+    auto* button = bar->findChild<ExpandableButton*>("pushButtonSync");
+    QVERIFY(button);
+    // Let the first poll record the test environment's zero peers before
+    // simulating a connection. Loading the bar must send the initial state.
+    client.updateTimer();
+    bar->setClientModel(&client);
+    QCOMPARE(badge->text(), QStringLiteral("Offline"));
+    bar->setNumConnections(1);
+    QCOMPARE(badge->text(), QStringLiteral("Stale tip"));
+    QVERIFY(button->getText().contains(QStringLiteral("Last known block 1")));
+    client.setCacheInitialSync(false);
+    QCOMPARE(client.chainSyncState(), State::Stale);
+    int updates = 0;
+    connect(&client, &ClientModel::numBlocksChanged, &client, [&](int) { ++updates; });
+    pindexBestHeader = &nextHeader;
+    client.updateTimer();
+    QCOMPARE(updates, 1);
+    QCOMPARE(client.chainSyncState(), State::Syncing);
+    QCOMPARE(badge->text(), QStringLiteral("Syncing"));
+    tip.nTime = GetTime();
+    QCOMPARE(client.chainSyncState(), State::Syncing);
+    pindexBestHeader = &tip;
+    client.updateTimer();
+    QCOMPARE(client.chainSyncState(), State::Synced);
+    QCOMPARE(badge->text(), QStringLiteral("Synced"));
+    QCOMPARE(updates, 2);
+    tip.nTime -= nMaxTipAge + 60;
+    client.updateTimer();
+    QCOMPARE(client.chainSyncState(), State::Stale);
+    QCOMPARE(updates, 3);
+    QCOMPARE(badge->text(), QStringLiteral("Stale tip"));
+    client.updateTimer();
+    QCOMPARE(updates, 3);
 }
 
 void GovernanceDialogTests::topBarConnectionStyleTracksCurrentCount()
@@ -4902,14 +4966,19 @@ void GovernanceDialogTests::dashboardStatusBadgesExposeRestrainedSemanticStates(
 
     auto* syncStatus = widget.findChild<QLabel*>("dashboardSyncStatus");
     QVERIFY(syncStatus);
-    widget.walletSynced(true);
+    widget.setChainSyncState(ChainSyncState::Synced);
     widget.setNumConnections(1);
     QCOMPARE(syncStatus->text(), QStringLiteral("Synced"));
+    widget.setChainSyncState(ChainSyncState::Stale);
+    QCOMPARE(syncStatus->text(), QStringLiteral("Stale tip"));
     widget.setNumConnections(0);
     QCOMPARE(syncStatus->text(), QStringLiteral("Offline"));
     QCOMPARE(connections->property("statusState").toString(), QStringLiteral("danger"));
     QVERIFY(qobject_cast<QGraphicsDropShadowEffect*>(connections->graphicsEffect()) != nullptr);
     widget.setNumConnections(1);
+    QCOMPARE(syncStatus->text(), QStringLiteral("Stale tip"));
+    widget.setChainSyncState(ChainSyncState::Syncing);
+    QCOMPARE(syncStatus->text(), QStringLiteral("Syncing"));
     QCOMPARE(connections->property("statusState").toString(), QStringLiteral("warning"));
     widget.setNumConnections(5);
     QCOMPARE(connections->property("statusState").toString(), QStringLiteral("warning"));
