@@ -11,6 +11,7 @@
 #include "blocksignature.h"
 #include "consensus/merkle.h"
 #include "kernel.h"
+#include "miner.h"
 #include "masternode-payments.h"
 #include "primitives/block.h"
 #include "pqtransaction.h"
@@ -26,8 +27,6 @@
 
 #include <algorithm>
 #include <boost/test/unit_test.hpp>
-
-bool CheckForCoins(CWallet* pwallet, std::vector<CStakeableOutput>* availableCoins, bool lastResult);
 
 BOOST_AUTO_TEST_SUITE(pos_validations_tests)
 

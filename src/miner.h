@@ -36,6 +36,8 @@ bool RequiresNearTipStakingPeerEvidence(const CChainParams& params);
     std::unique_ptr<CBlockTemplate> CreateNewBlockWithKey(std::unique_ptr<CReserveKey>& reservekey, CWallet* pwallet);
     std::unique_ptr<CBlockTemplate> CreateNewBlockWithScript(const CScript& coinbaseScript, CWallet* pwallet);
 
+    /** Reuse candidates only if the previous scan was for this exact tip. */
+    bool CheckForCoins(CWallet* pwallet, std::vector<CStakeableOutput>* availableCoins, bool sameTip);
     void BitcoinMiner(CWallet* pwallet, bool fProofOfStake);
     void ThreadStakeMinter(CWallet* pwallet);
 

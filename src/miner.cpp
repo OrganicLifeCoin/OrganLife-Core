@@ -152,25 +152,12 @@ bool ProcessBlockFound(const std::shared_ptr<const CBlock>& pblock, CWallet& wal
 
 bool fGenerateBitcoins = false;
 
-bool CheckForCoins(CWallet* pwallet, std::vector<CStakeableOutput>* availableCoins, bool lastResult)
+bool CheckForCoins(CWallet* pwallet, std::vector<CStakeableOutput>* availableCoins, bool sameTip)
 {
-    if (!pwallet || !pwallet->pStakerStatus)
-        return false;
-
-    // control the amount of times the client will check for mintable coins (every block)
-    {
-        WAIT_LOCK(g_best_block_mutex, lock);
-        if (pwallet->pStakerStatus->GetLastTip() && g_best_block == pwallet->pStakerStatus->GetLastHash()) {
-            const bool restartedAfterActiveAttempt =
-                    !lastResult &&
-                    availableCoins != nullptr &&
-                    availableCoins->empty() &&
-                    pwallet->pStakerStatus->GetLastTries() > 0 &&
-                    pwallet->pStakerStatus->IsActive();
-            if (!restartedAfterActiveAttempt)
-                return lastResult;
-        }
-    }
+    if (!pwallet || !availableCoins) return false;
+    // CreateCoinStake can erase every candidate before trying a single kernel.
+    // The last attempt's status says nothing about the remaining candidates.
+    if (sameTip && !availableCoins->empty()) return true;
     return pwallet->StakeableCoins(availableCoins);
 }
 
@@ -347,7 +334,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
 
     // Available UTXO set
     std::vector<CStakeableOutput> availableCoins;
-    bool fStakeableCoins = false;
+    const CBlockIndex* coinsTip = nullptr;
     unsigned int nExtraNonce = 0;
 
     while (fGenerateBitcoins || fProofOfStake) {
@@ -430,32 +417,16 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 continue;
             }
 
-            // update fStakeableCoins
-            fStakeableCoins = CheckForCoins(pwallet, &availableCoins, fStakeableCoins);
-
-            while (true) {
-                pindexPrev = GetChainTip();
-                if (!pindexPrev) {
-                    MilliSleep(nSpacingMillis);
-                    continue;
-                }
-
-                const bool fCanStakeDuringStaleTipIBD = CanStakeDuringStaleTipInitialDownload();
-                const bool fCoreChainReady = !IsInitialBlockDownload() || fCanStakeDuringStaleTipIBD;
-                if (HasSufficientStakingPeers(pindexPrev) &&
-                        fCoreChainReady &&
-                        !pwallet->IsLocked() &&
-                        fStakeableCoins &&
-                        !IsForkRecoveryPauseStaking() &&
-                        CanBuildRequiredMasternodePayment(pindexPrev)) {
-                    break;
-                }
-
+            // Select coins only after sync and wallet notifications have caught up.
+            // Re-evaluate the tip on every retry, including while the wallet is locked.
+            if (!HasSufficientStakingPeers(pindexPrev) ||
+                (IsInitialBlockDownload() && !CanStakeDuringStaleTipInitialDownload()) ||
+                pwallet->IsLocked() || IsForkRecoveryPauseStaking() ||
+                pwallet->GetLastBlockHeightLockWallet() != pindexPrev->nHeight ||
+                !CanBuildRequiredMasternodePayment(pindexPrev)) {
+                coinsTip = nullptr;
                 MilliSleep(5000);
-                // Do another check here to ensure fStakeableCoins is updated
-                if (!fStakeableCoins) {
-                    fStakeableCoins = CheckForCoins(pwallet, &availableCoins, fStakeableCoins);
-                }
+                continue;
             }
 
             if (Params().IsTestnet() || Params().IsRegTestNet()) {
@@ -477,6 +448,13 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 continue;
             }
 
+            if (!CheckForCoins(pwallet, &availableCoins, coinsTip == pindexPrev)) {
+                coinsTip = nullptr;
+                MilliSleep(5000);
+                continue;
+            }
+            coinsTip = pindexPrev;
+            if (GetChainTip() != coinsTip) continue;
             if (!HasSufficientStakingPeers(pindexPrev)) {
                 MilliSleep(5000);
                 continue;
@@ -497,10 +475,9 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                                                         BlockAssembler(Params(), DEFAULT_PRINTPRIORITY).CreateNewBlock(CScript(), pwallet, true, &availableCoins) :
                                                         CreateNewBlockWithKey(pReservekey, pwallet)));
         if (!pblocktemplate) {
-            // PoW: a null template is a persistent condition (e.g. keypool exhausted:
-            // GetReservedKey fails), so sleep to avoid a zero-work retry loop.
-            // PoS: the slot-wait / gate logic above already paces retries.
-            if (!fProofOfStake) MilliSleep(5000);
+            // A failed template may not have recorded a slot (e.g. all
+            // candidates were discarded). Bound retries even in that case.
+            MilliSleep(fProofOfStake ? 500 : 5000);
             continue;
         }
         std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>(pblocktemplate->block);

@@ -5,6 +5,7 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
 #include "wallet/test/wallet_test_fixture.h"
+#include "wallet/test/pos_test_fixture.h"
 
 #include "blockassembler.h"
 #include "budget/budgetmanager.h"
@@ -30,6 +31,32 @@
 
 
 BOOST_FIXTURE_TEST_SUITE(miner_tests, WalletRegTestingSetup)
+
+BOOST_FIXTURE_TEST_CASE(check_for_coins_recovers_after_sync_drains_candidates, TestPoSChainSetup)
+{
+    const auto* tip = WITH_LOCK(cs_main, return chainActive.Tip());
+    BOOST_REQUIRE(tip);
+    {
+        WAIT_LOCK(g_best_block_mutex, lock);
+        g_best_block = tip->GetBlockHash();
+    }
+    std::vector<CStakeableOutput> coins;
+    BOOST_REQUIRE(CheckForCoins(pwalletMain.get(), &coins, false));
+    const auto count = coins.size();
+    BOOST_REQUIRE_GT(count, 0U);
+
+    // CreateCoinStake recorded the tip, then discarded every cached output
+    // before it could try a kernel. The last scan had returned true.
+    pwalletMain->pStakerStatus->SetNull();
+    pwalletMain->pStakerStatus->SetLastTip(tip);
+    coins.clear();
+    BOOST_REQUIRE(CheckForCoins(pwalletMain.get(), &coins, true));
+    BOOST_REQUIRE_EQUAL(coins.size(), count);
+    // A changed tip must also replace a non-empty, stale selection.
+    coins.pop_back();
+    BOOST_CHECK(CheckForCoins(pwalletMain.get(), &coins, false));
+    BOOST_CHECK_EQUAL(coins.size(), count);
+}
 
 BOOST_AUTO_TEST_CASE(StakeWaitMillis_UsesAbsoluteAdjustedDeadline)
 {
