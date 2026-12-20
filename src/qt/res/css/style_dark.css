@@ -6005,7 +6005,6 @@ MasterNodesWidget #collateralTitle {
     font-weight: 600;
 }
 MasterNodesWidget #collateralAmount {
-    min-height: 36px;
     color: #F0F6F1;
     font-size: 28px;
     font-weight: 700;

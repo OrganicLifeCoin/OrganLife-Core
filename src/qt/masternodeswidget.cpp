@@ -125,7 +125,8 @@ MasterNodesWidget::MasterNodesWidget(OrganicLifeGUI *parent) :
     ui->collateralLayout->setContentsMargins(20, 18, 20, 20);
     ui->collateralLayout->setSpacing(8);
     ui->collateralHint->setMaximumWidth(215);
-    ui->collateralCard->setMinimumHeight(144);
+    // Let the amount and wrapped hint determine the minimum for the active font.
+    ui->collateralLayout->setSizeConstraint(QLayout::SetMinimumSize);
     ui->collateralCard->setVisible(false);
     updateIcons(isLightTheme());
 
