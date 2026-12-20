@@ -125,8 +125,7 @@ MasterNodesWidget::MasterNodesWidget(OrganicLifeGUI *parent) :
     ui->collateralLayout->setContentsMargins(20, 18, 20, 20);
     ui->collateralLayout->setSpacing(8);
     ui->collateralHint->setMaximumWidth(215);
-    // Let the amount and wrapped hint determine the minimum for the active font.
-    ui->collateralLayout->setSizeConstraint(QLayout::SetMinimumSize);
+    ui->collateralCard->setMinimumHeight(144);
     ui->collateralCard->setVisible(false);
     updateIcons(isLightTheme());
 
@@ -489,6 +488,9 @@ void MasterNodesWidget::clearWalletModel()
 
 void MasterNodesWidget::showEvent(QShowEvent *event)
 {
+    // The wrapped hint can otherwise compress the amount below its line height.
+    // The theme has applied the actual label font by the time the page is shown.
+    ui->collateralAmount->setMinimumHeight(ui->collateralAmount->fontMetrics().height());
     if (mnModel) mnModel->updateMNList();
     if (!timer) {
         timer = new QTimer(this);
