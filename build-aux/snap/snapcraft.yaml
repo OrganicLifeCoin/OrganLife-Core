@@ -2,7 +2,7 @@
 # Copyright (c) 2019 The PIVX developers
 name: organiclife-core
 base: core18
-version: 1.14.0-dev
+version: 1.41.0-dev
 summary: OrganicLife Core
 description: |
   OrganicLifeCoin node and wallet for post-quantum payments and staking.
