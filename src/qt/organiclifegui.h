@@ -14,6 +14,7 @@
 #include <QPointer>
 #include <QStackedWidget>
 #include <QSystemTrayIcon>
+#include <QTimer>
 #include <QLabel>
 #include <QStringList>
 
@@ -181,6 +182,9 @@ private:
 
     //
     QSystemTrayIcon* trayIcon = nullptr;
+    QTimer trayMonitor;
+    bool hasUsableTray() const;
+    void hideToTray();
     QMenu* trayIconMenu = nullptr;
     Notificator* notificator = nullptr;
 

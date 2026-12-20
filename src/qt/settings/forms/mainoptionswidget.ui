@@ -326,7 +326,10 @@
         <item>
          <widget class="QCheckBox" name="checkBoxMinTaskbar">
           <property name="text">
-           <string>Minimize to the tray instead of the taskbar</string>
+           <string>Minimize to the system tray when available</string>
+          </property>
+          <property name="toolTip">
+           <string>If the system tray is unavailable, the wallet stays in the taskbar.</string>
           </property>
          </widget>
         </item>

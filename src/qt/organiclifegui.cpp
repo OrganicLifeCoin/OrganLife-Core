@@ -264,7 +264,11 @@ void OrganicLifeGUI::createActions(const NetworkStyle* networkStyle)
     quitAction->setMenuRole(QAction::QuitRole);
 
     connect(toggleHideAction, &QAction::triggered, this, &OrganicLifeGUI::toggleHidden);
-    connect(quitAction, &QAction::triggered, qApp, &QApplication::quit);
+    // Explicit Exit must reach requestShutdown() even with minimize-on-close.
+    connect(quitAction, &QAction::triggered, this, [] { QCoreApplication::exit(0); });
+#ifndef Q_OS_MAC
+    addAction(quitAction);
+#endif
 }
 
 /**
@@ -308,6 +312,15 @@ void OrganicLifeGUI::createTrayIcon(const NetworkStyle* networkStyle)
     trayIcon->setToolTip(toolTip);
     trayIcon->setIcon(networkStyle->getAppIcon());
     trayIcon->hide();
+    // A desktop panel may exit or restart while the wallet is hidden.
+    connect(&trayMonitor, &QTimer::timeout, this, [this] {
+        if (!isHidden() || m_isShuttingDown || ShutdownRequested()) {
+            trayMonitor.stop();
+        } else if (!hasUsableTray()) {
+            trayMonitor.stop();
+            showMinimized();
+        }
+    });
 #endif
     notificator = new Notificator(QApplication::applicationName(), trayIcon, this);
 }
@@ -407,6 +420,25 @@ void OrganicLifeGUI::createTrayIconMenu()
 #endif
 }
 
+bool OrganicLifeGUI::hasUsableTray() const
+{
+    // isVisible() only tells us that Qt was asked to show the icon.
+    return trayIcon && trayIcon->isVisible() && !trayIcon->icon().isNull() &&
+           QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+void OrganicLifeGUI::hideToTray()
+{
+#ifndef Q_OS_MAC
+    if (!hasUsableTray()) {
+        if (!isMinimized()) showMinimized();
+        return;
+    }
+    trayMonitor.start(2000);
+#endif
+    hide();
+}
+
 #ifndef Q_OS_MAC
 void OrganicLifeGUI::trayIconActivated(QSystemTrayIcon::ActivationReason reason)
 {
@@ -431,17 +463,15 @@ void OrganicLifeGUI::changeEvent(QEvent* e)
 {
     QMainWindow::changeEvent(e);
 #ifndef Q_OS_MAC // Ignored on Mac
-    if (e->type() == QEvent::WindowStateChange) {
-        if (clientModel && clientModel->getOptionsModel() && clientModel->getOptionsModel()->getMinimizeToTray()) {
-            QWindowStateChangeEvent* wsevt = static_cast<QWindowStateChangeEvent*>(e);
-            if (!(wsevt->oldState() & Qt::WindowMinimized) && isMinimized()) {
-                QTimer::singleShot(0, this, &OrganicLifeGUI::hide);
-                e->ignore();
-            } else if ((wsevt->oldState() & Qt::WindowMinimized) && !isMinimized()) {
-                QTimer::singleShot(0, this, &OrganicLifeGUI::show);
-                e->ignore();
+    if (e->type() == QEvent::WindowStateChange && isMinimized() &&
+        !(static_cast<QWindowStateChangeEvent*>(e)->oldState() & Qt::WindowMinimized)) {
+        // Let the window manager finish minimizing. A quick restore must win.
+        QTimer::singleShot(0, this, [this] {
+            if (isMinimized() && clientModel && clientModel->getOptionsModel() &&
+                clientModel->getOptionsModel()->getMinimizeToTray()) {
+                hideToTray();
             }
-        }
+        });
     }
 #endif
 }
@@ -449,17 +479,15 @@ void OrganicLifeGUI::changeEvent(QEvent* e)
 void OrganicLifeGUI::closeEvent(QCloseEvent* event)
 {
 #ifndef Q_OS_MAC // Ignored on Mac
-    if (clientModel && clientModel->getOptionsModel()) {
-        if (!clientModel->getOptionsModel()->getMinimizeOnClose()) {
-            QApplication::quit();
-        } else {
-            QMainWindow::showMinimized();
-            event->ignore();
-        }
+    if (!m_isShuttingDown && !ShutdownRequested() && clientModel && clientModel->getOptionsModel() &&
+        clientModel->getOptionsModel()->getMinimizeOnClose()) {
+        event->ignore();
+        showMinimized();
+        return;
     }
-#else
-    QMainWindow::closeEvent(event);
+    if (!m_isShuttingDown) QCoreApplication::exit(0);
 #endif
+    QMainWindow::closeEvent(event);
 }
 
 
@@ -560,7 +588,7 @@ void OrganicLifeGUI::showNormalIfMinimized(bool fToggleHidden)
     if (!clientModel)
         return;
     if (!isHidden() && !isMinimized() && !GUIUtil::isObscured(this) && fToggleHidden) {
-        hide();
+        hideToTray();
     } else {
         GUIUtil::bringToFront(this);
     }
