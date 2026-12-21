@@ -33,6 +33,7 @@
 #   --skip-depends           do not run `make -C depends ...`
 #   --skip-build             do not run `configure && make` (package only)
 #   --sign                   codesign all artifacts + notarize + staple (default)
+#   --adhoc                  local ad hoc signatures, no Developer ID or notarization
 #   --sign-only              codesign only (skip notarization)
 #   --notarize               notarize + staple (requires --sign or --sign-only)
 #   --notary-profile NAME    keychain profile name for notarytool (or set NOTARY_PROFILE)
@@ -68,6 +69,7 @@ CLEAN_DEPENDS=false
 CLEAN_BUILD=false
 SKIP_DEPENDS=false
 SKIP_BUILD=false
+ADHOC=false
 DO_SIGN=false
 SIGN_ONLY=false
 DO_NOTARIZE=false
@@ -85,6 +87,7 @@ while [[ $# -gt 0 ]]; do
     --clean-build)   CLEAN_BUILD=true; shift ;;
     --skip-depends)  SKIP_DEPENDS=true; shift ;;
     --skip-build)    SKIP_BUILD=true; shift ;;
+    --adhoc)         ADHOC=true; shift ;;
     --sign)          DO_SIGN=true; shift ;;
     --sign-only)     DO_SIGN=true; SIGN_ONLY=true; shift ;;
     --notarize)      DO_NOTARIZE=true; shift ;;
@@ -99,6 +102,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$ADHOC" == true && ( "$DO_SIGN" == true || "$DO_NOTARIZE" == true ) ]]; then
+  echo "Use --adhoc alone for local signatures." >&2
+  exit 2
+fi
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "ERROR: missing tool: $1" >&2; exit 1; }; }
 
@@ -459,7 +467,12 @@ build_one() {
       --enable-mining-rpc \
       $qt_bindir_flag \
       $CONFIGURE_FLAGS
-    make -j"$JOBS"
+    # Qt 6 in the depends build requires macOS 13. Keep CLI tools on 12.
+    local qt_driver
+    qt_driver="$(sed -n 's/^OBJCXX = //p' src/Makefile)"
+    [[ -n "$qt_driver" ]] || { echo "Missing Qt link driver" >&2; exit 1; }
+    qt_driver="${qt_driver/-mmacosx-version-min=12.0/-mmacosx-version-min=13.0}"
+    make -j"$JOBS" "OBJCXXLD=$qt_driver"
   )
 
   test -x "$build_dir/src/organiclifed"
@@ -631,7 +644,7 @@ ${ICON_PLIST_BLOCK}
   <key>CFBundleVersion</key>
   <string>${BUNDLE_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
-  <string>10.15</string>
+  <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>LSArchitecturePriority</key>
@@ -675,6 +688,19 @@ if [[ "$DO_SIGN" == true ]]; then
   fi
 fi
 
+if [[ "$ADHOC" == true ]]; then
+  need codesign
+  for exe in "$OUT_DIR/$BASE_UNIVERSAL/bin/"*; do
+    codesign --force --sign - --timestamp=none "$exe"
+    codesign --verify --all-architectures --strict "$exe"
+  done
+  for bin in "${BINS_ALL[@]}"; do
+    cp -f "$OUT_DIR/$BASE_UNIVERSAL/bin/$bin" "$OUT_DIR/$BASE_DAEMON/bin/$bin"
+  done
+  codesign --force --sign - --timestamp=none "$APP_BUNDLE"
+  codesign --verify --all-architectures --strict --deep "$APP_BUNDLE"
+fi
+
 echo "[PACK] Creating daemon ZIP..."
 (cd "$OUT_DIR" && zip -qr "$OUT_ZIP_DAEMON" "$BASE_DAEMON")
 
@@ -692,7 +718,10 @@ ln -s /Applications "$MOUNT_DIR/Applications" 2>/dev/null || true
 hdiutil detach "$DEV" >/dev/null
 hdiutil convert "$RW_DMG" -format UDZO -o "$OUT_DMG" >/dev/null
 
-if [[ "$DO_SIGN" == true ]]; then
+if [[ "$ADHOC" == true ]]; then
+  codesign --force --sign - --timestamp=none "$OUT_DMG"
+  codesign --verify --strict "$OUT_DMG"
+elif [[ "$DO_SIGN" == true ]]; then
   echo "[SIGN] Signing dmg with: $SIGN_IDENTITY"
   codesign --force --timestamp --sign "$SIGN_IDENTITY" "$OUT_DMG"
 fi
