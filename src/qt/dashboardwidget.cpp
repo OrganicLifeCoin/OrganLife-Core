@@ -10,6 +10,14 @@
 #include "chartutils.h"
 #include "clientmodel.h"
 #include "guiutil.h"
+#include "init.h"
+#include "miner.h"
+#include "pqanchors.h"
+#include "validation.h"
+#include "wallet/wallet.h"
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include "optionsmodel.h"
 #include "qtutils.h"
 #include "sendconfirmdialog.h"
@@ -504,6 +512,16 @@ DashboardWidget::DashboardWidget(OrganicLifeGUI* parent) :
     syncLayout->addWidget(syncDivider);
     syncLayout->addWidget(dashboardBlockHeight);
     ApplyStatusState(dashboardSyncBadge, QStringLiteral("neutral"));
+    for (auto* badge : {dashboardSyncBadge, dashboardStakingBadge}) {
+        badge->setCursor(Qt::PointingHandCursor);
+        badge->setFocusPolicy(Qt::TabFocus);
+#if QT_CONFIG(accessibility)
+        badge->setAccessibleName(tr("Network and wallet health"));
+#endif
+        badge->installEventFilter(this);
+        for (auto* child : badge->findChildren<QWidget*>()) child->installEventFilter(this);
+    }
+    dashboardStakingBadge->setToolTip(tr("Check staking readiness and wallet recovery"));
     dashboardConnectionBadge->setCursor(Qt::PointingHandCursor);
     dashboardConnectionBadge->setFocusPolicy(Qt::TabFocus);
 #if QT_CONFIG(accessibility)
@@ -809,17 +827,23 @@ bool DashboardWidget::eventFilter(QObject* watched, QEvent* event)
     auto* watchedWidget = qobject_cast<QWidget*>(watched);
     const bool connectionBadgeTarget = watched == dashboardConnectionBadge ||
                                        (dashboardConnectionBadge && watchedWidget && dashboardConnectionBadge->isAncestorOf(watchedWidget));
-    if (connectionBadgeTarget && event) {
+    const bool healthTarget = watchedWidget &&
+        (watched == dashboardSyncBadge || watched == dashboardStakingBadge ||
+         (dashboardSyncBadge && dashboardSyncBadge->isAncestorOf(watchedWidget)) ||
+         (dashboardStakingBadge && dashboardStakingBadge->isAncestorOf(watchedWidget)));
+    if ((connectionBadgeTarget || healthTarget) && event) {
         if (event->type() == QEvent::MouseButtonRelease) {
             const auto* mouseEvent = static_cast<QMouseEvent*>(event);
             if (mouseEvent->button() == Qt::LeftButton) {
-                Q_EMIT networkToolsRequested();
+                if (healthTarget) showWalletHealth();
+                else Q_EMIT networkToolsRequested();
                 return true;
             }
         } else if (event->type() == QEvent::KeyPress) {
             const auto* keyEvent = static_cast<QKeyEvent*>(event);
             if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter || keyEvent->key() == Qt::Key_Space) {
-                Q_EMIT networkToolsRequested();
+                if (healthTarget) showWalletHealth();
+                else Q_EMIT networkToolsRequested();
                 return true;
             }
         }
@@ -850,7 +874,77 @@ void DashboardWidget::updateSyncLabel()
                                  syncState == ChainSyncState::Synced ? tr("Synced") : tr("Syncing"));
     dashboardSyncBadge->setToolTip(!offline && stale
         ? tr("The latest known block is old. Check your network selection and peer connections.")
-        : QString());
+        : tr("Check network and wallet health"));
+}
+
+void DashboardWidget::showWalletHealth()
+{
+    auto* dialog = new QDialog(this);
+    dialog->setObjectName("walletHealthDialog");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(tr("Network and wallet health"));
+    auto* layout = new QFormLayout(dialog);
+    layout->setContentsMargins(24, 20, 24, 20);
+    layout->setSpacing(12);
+    auto row = [&](const QString& name, const QString& value) {
+        auto* label = new QLabel(value, dialog);
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        label->setMinimumWidth(280);
+        layout->addRow(name, label);
+    };
+    row(tr("Snapshot"), QDateTime::currentDateTime().toString(Qt::ISODate));
+    row(tr("Network"), Params().IsRegTestNet() ? tr("Regtest") : Params().IsTestnet() ? tr("Testnet") : tr("Mainnet"));
+    row(tr("Connections"), QString::number(dashboardConnectionCount));
+    row(tr("Chain status"), dashboardSyncStatus->text());
+    int height = -1;
+    int header = -1;
+    int64_t blockTime = 0;
+    pqanchor::Record anchor;
+    bool finalized = false;
+    {
+        LOCK(cs_main);
+        if (const auto* tip = chainActive.Tip()) {
+            height = tip->nHeight;
+            blockTime = tip->GetBlockTime();
+            if (pindexBestHeader) header = pindexBestHeader->nHeight;
+            if (const auto* store = GetPQAnchorStore()) finalized = store->Tip(anchor);
+        }
+    }
+    if (height >= 0) {
+        row(tr("Last block"), tr("%1 on %2").arg(height).arg(
+            QDateTime::fromSecsSinceEpoch(blockTime).toString(Qt::ISODate)));
+        if (header >= 0) row(tr("Best header"), QString::number(header));
+        row(tr("Finalized block"), finalized ? QString::number(anchor.height) : tr("No checkpoint available"));
+    }
+    // Read the selected wallet only while creating the snapshot. No background
+    // scans, RPC credentials or references to a wallet that could be unloaded.
+    CWallet* wallet = walletModel ? walletModel->getWallet() : nullptr;
+    const auto state = GetStakingState(wallet);
+    QString reason = tr("Waiting for the next staking attempt. Check eligible outputs with getstakingstatus.");
+    if (state == "active") reason = tr("Active. A staking attempt was recorded recently.");
+    else if (state == "no_wallet") reason = tr("No wallet loaded.");
+    else if (state == "disabled") reason = tr("Staking is disabled in the node settings.");
+    else if (state == "proof_of_work") reason = tr("Proof of work is still active. Staking begins at block %1.")
+        .arg(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_POS].nActivationHeight);
+    else if (state == "locked") reason = tr("Wallet locked. Unlock for staking only to keep payments locked.");
+    else if (state == "fork_recovery") reason = tr("Paused during fork recovery.");
+    else if (state == "waiting_for_peers") reason = tr("Waiting for peers near the same chain tip. Required peers: %1.")
+        .arg(GetMinimumStakingPeerEvidence(Params()));
+    else if (state == "syncing") reason = tr("Waiting for the blockchain to sync.");
+    else if (state == "wallet_syncing") reason = tr("Waiting for the wallet to process the latest block.");
+    else if (state == "payment_data") reason = tr("Waiting for masternode payment data.");
+    row(tr("Staking"), reason);
+    if (wallet) {
+        row(tr("Recovery"), wallet->HasPQHD() ?
+            tr("The phrase covers derived keys. Keep a full backup for earlier random keys and labels.") :
+            tr("Random keys require a full wallet backup. A new phrase only covers future keys."));
+        row(tr("Backup"), tr("Verify a full backup in a separate wallet. Keep operator signing journals separate."));
+    }
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    layout->addRow(buttons);
+    dialog->open();
 }
 
 void DashboardWidget::setNumConnections(int count)

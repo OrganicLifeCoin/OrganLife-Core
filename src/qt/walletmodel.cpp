@@ -6,6 +6,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "walletmodel.h"
+#include "miner.h"
 
 #include "budget/budgetproposal.h"
 #include "interfaces/handler.h"
@@ -45,28 +46,6 @@ static std::string toHexStr(const T& obj)
     CDataStream ss(SER_DISK, CLIENT_VERSION);
     ss << obj;
     return HexStr(ss);
-}
-
-static bool HasUsableStakingPeerConnection()
-{
-    if (!g_connman)
-        return false;
-
-    std::vector<CNodeStats> vstats;
-    g_connman->GetNodeStats(vstats);
-    for (const CNodeStats& stats : vstats) {
-        if (stats.m_masternode_connection || stats.m_masternode_probe_connection)
-            continue;
-        if (stats.nVersion > 0)
-            return true;
-    }
-    return false;
-}
-
-static bool HasRequiredStakingPaymentData()
-{
-    CBlockIndex* pindexPrev = WITH_LOCK(cs_main, return chainActive.Tip(););
-    return CanBuildRequiredMasternodePayment(pindexPrev);
 }
 
 WalletModel::WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* parent) : QObject(parent), wallet(wallet), walletWrapper(*wallet),
@@ -140,7 +119,7 @@ bool WalletModel::isV6Enforced() const
 
 bool WalletModel::isStakingStatusActive() const
 {
-    return wallet && wallet->pStakerStatus && HasUsableStakingPeerConnection() && HasRequiredStakingPaymentData() && !wallet->IsLocked() && wallet->pStakerStatus->IsActive();
+    return GetStakingState(wallet) == "active";
 }
 
 bool WalletModel::isHDEnabled() const

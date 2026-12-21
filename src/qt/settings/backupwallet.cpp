@@ -123,7 +123,7 @@ void SettingsBackupWallet::loadWalletModel()
     const bool hd = active && walletModel->getWallet()->HasPQHD();
     pqBackupStatus->setVisible(active);
     pqBackupStatus->setText(hd ?
-        tr("Deterministic keys enabled. Keep wallet backups for older keys and labels.") :
+        tr("The phrase restores derived keys. Keep a full backup for older random keys and labels. Operator signing journals must be kept separately.") :
         tr("Existing random keys need a wallet backup. A new recovery phrase only covers future keys. "
            "Encrypt your wallet before creating or restoring a phrase."));
     for (auto* button : {createPhrase, restorePhrase}) {
@@ -147,7 +147,7 @@ void SettingsBackupWallet::setupPhrase(bool restore)
         return;
     }
     if (!ask(tr("Recovery phrase"), restore ?
-        tr("Install the phrase from a private file and scan confirmed history? Existing keys will be retained.") :
+        tr("Restore from a private file and scan confirmed history? Existing keys will be retained. Choose a search gap larger than any run of unused addresses. The phrase does not restore earlier random keys, labels or signing journals.") :
         tr("Write 24 words to a new plaintext file? Anyone with this file can spend your funds. "
            "Use private offline storage. Keep a separate backup for existing keys.")) ||
         !selected || selected != walletModel) return;

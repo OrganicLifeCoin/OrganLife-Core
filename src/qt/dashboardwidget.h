@@ -170,6 +170,7 @@ private:
     // V2 stat row
     void updateActionIcons(bool light);
     void updateSyncLabel();
+    void showWalletHealth();
     QPushButton* sendButton{nullptr};
     QPushButton* receiveButton{nullptr};
     QLabel* statValueAvailable{nullptr};

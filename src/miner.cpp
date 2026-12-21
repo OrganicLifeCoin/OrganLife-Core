@@ -265,7 +265,7 @@ bool CanStakeDuringStaleTip(const int localHeight,
            peersAhead == 0;
 }
 
-static bool HasSufficientStakingPeers(const CBlockIndex* pindexPrev)
+static bool HasSufficientStakingPeers(const CBlockIndex* pindexPrev, bool logFailure = true)
 {
     if (!Params().MiningRequiresPeers())
         return true;
@@ -310,7 +310,7 @@ static bool HasSufficientStakingPeers(const CBlockIndex* pindexPrev)
     const bool canStake = usablePeers >= minPeerEvidence &&
                           (!requireNearTip || nearTipPeers >= minPeerEvidence) &&
                           peersAhead == 0;
-    if (!canStake) {
+    if (!canStake && logFailure) {
         static int64_t nLastLog = 0;
         if (GetTime() - nLastLog > 30) {
             LogPrintf("Staking paused: need %d usable peer(s)%s, have usable=%d nearTip=%d peersAhead=%d height=%d\n",
@@ -319,6 +319,30 @@ static bool HasSufficientStakingPeers(const CBlockIndex* pindexPrev)
         }
     }
     return canStake;
+}
+
+std::string GetStakingState(CWallet* wallet)
+{
+    if (!wallet) return "no_wallet";
+    if (!gArgs.GetBoolArg("-staking", !Params().IsRegTestNet() && DEFAULT_STAKING)) return "disabled";
+    const CBlockIndex* tip;
+    {
+        LOCK(cs_main);
+        tip = chainActive.Tip();
+        if (!tip || !pindexBestHeader || fReindex || fImporting) return "syncing";
+        if (!Params().GetConsensus().NetworkUpgradeActive(tip->nHeight + 1, Consensus::UPGRADE_POS))
+            return "proof_of_work";
+    }
+    if (wallet->IsLocked()) return "locked";
+    if (IsForkRecoveryPauseStaking()) return "fork_recovery";
+    if (!HasSufficientStakingPeers(tip, false)) return "waiting_for_peers";
+    if (IsInitialBlockDownload() && !CanStakeDuringStaleTipInitialDownload()) return "syncing";
+    if (!CanBuildRequiredMasternodePayment(tip)) return "payment_data";
+    LOCK2(cs_main, &wallet->cs_wallet);
+    if (chainActive.Tip() != tip || wallet->GetLastBlockHeightLockWallet() != tip->nHeight)
+        return "wallet_syncing";
+    if (wallet->IsLocked()) return "locked";
+    return wallet->pStakerStatus && wallet->pStakerStatus->IsActive() ? "active" : "waiting";
 }
 
 void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)

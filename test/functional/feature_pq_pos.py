@@ -108,7 +108,10 @@ class PQPoSTest(PivxTestFramework):
             self.mine(mining_address)
         self.mine(mining_address, 22)
         assert_equal(miner.getblockcount(), 129)
-        assert miner.getstakingstatus()["stakeablecoins"] > 0
+        status = miner.getstakingstatus()
+        assert status["stakeablecoins"] > 0
+        assert_equal(status["staking_state"], "disabled")
+        assert not status["staking_status"]
 
         miner.walletlock()
         miner.walletpassphrase("pq-pos-passphrase", 0, True)

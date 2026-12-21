@@ -10,6 +10,7 @@
 #include "primitives/block.h"
 
 #include <stdint.h>
+#include <string>
 #include <vector>
 
 class CBlock;
@@ -30,6 +31,9 @@ int GetMinimumStakingPeerEvidence(const CChainParams& params);
 bool RequiresNearTipStakingPeerEvidence(const CChainParams& params);
 
 #ifdef ENABLE_WALLET
+    /** Stable diagnostic codes for the current tip. Call without wallet or chain locks. */
+    std::string GetStakingState(CWallet* wallet);
+
     /** Run the miner threads */
     void GenerateBitcoins(bool fGenerate, CWallet* pwallet, int nThreads);
     /** Generate a new PoW block, without valid proof-of-work */

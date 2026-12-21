@@ -6,6 +6,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "wallet/rpcwallet.h"
+#include "miner.h"
+#include "masternode-payments.h"
 
 #include "addressbook.h"
 #include "amount.h"
@@ -64,11 +66,6 @@ static bool HasUsableStakingPeerConnection()
             return true;
     }
     return false;
-}
-
-static bool HasRequiredStakingPaymentData()
-{
-    return true;
 }
 
 CWallet* GetWalletForJSONRPCRequest(const JSONRPCRequest& request)
@@ -5067,6 +5064,7 @@ UniValue getstakingstatus(const JSONRPCRequest& request)
             "\nResult:\n"
             "{\n"
             "  \"staking_status\": true|false,      (boolean) whether the wallet is staking or not\n"
+            "  \"staking_state\": state,           (string) active, waiting or the current reason staking is paused\n"
             "  \"staking_enabled\": true|false,     (boolean) whether staking is enabled/disabled in organiclifecoin.conf\n"
             "  \"haveconnections\": true|false,     (boolean) whether network connections are present\n"
             "  \"mnsync\": true|false,              (boolean) whether required masternode payment data is available\n"
@@ -5089,12 +5087,14 @@ UniValue getstakingstatus(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_IN_WARMUP, "Try again after active chain is loaded");
 
     const bool fHaveConnections = HasUsableStakingPeerConnection();
-    const bool fPaymentDataReady = HasRequiredStakingPaymentData();
+    const std::string state = GetStakingState(pwallet);
+    const bool fPaymentDataReady = CanBuildRequiredMasternodePayment(WITH_LOCK(cs_main, return chainActive.Tip();));
     {
         LOCK2(cs_main, &pwallet->cs_wallet);
         UniValue obj(UniValue::VOBJ);
-        const bool fStakingEnabled = gArgs.GetBoolArg("-staking", DEFAULT_STAKING);
-        obj.pushKV("staking_status", fStakingEnabled && fHaveConnections && fPaymentDataReady && !pwallet->IsLocked() && pwallet->pStakerStatus->IsActive());
+        const bool fStakingEnabled = gArgs.GetBoolArg("-staking", !Params().IsRegTestNet() && DEFAULT_STAKING);
+        obj.pushKV("staking_status", state == "active");
+        obj.pushKV("staking_state", state);
         obj.pushKV("staking_enabled", fStakingEnabled);
         constexpr bool fColdStaking = false;
         obj.pushKV("haveconnections", fHaveConnections);

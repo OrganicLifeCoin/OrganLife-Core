@@ -39,6 +39,7 @@
 #include "votedialog.h"
 
 #include <QCheckBox>
+#include <QDialog>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
@@ -4951,6 +4952,22 @@ void GovernanceDialogTests::dashboardStatusBadgesExposeRestrainedSemanticStates(
     QVERIFY(staking != nullptr);
     QVERIFY(stakingIcon != nullptr);
     if (!connections || !staking || !stakingIcon) return;
+
+    QTest::keyClick(staking, Qt::Key_Return);
+    auto* health = widget.findChild<QDialog*>("walletHealthDialog");
+    QVERIFY(health && health->isVisible());
+    QStringList values;
+    for (auto* label : health->findChildren<QLabel*>()) values << label->text();
+    QVERIFY(values.contains(QStringLiteral("No wallet loaded.")));
+    QVERIFY(values.contains(QStringLiteral("Mainnet")));
+    health->reject();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    auto* syncBadge = widget.findChild<QWidget*>("dashboardSyncBadge");
+    QVERIFY(syncBadge);
+    QTest::mouseClick(syncBadge, Qt::LeftButton);
+    auto* syncHealth = widget.findChild<QDialog*>("walletHealthDialog");
+    QVERIFY(syncHealth && syncHealth->isVisible());
+    syncHealth->reject();
 
     widget.setStakingStatusActive(false);
     QCOMPARE(staking->property("statusState").toString(), QStringLiteral("inactive"));
