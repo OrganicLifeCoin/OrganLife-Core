@@ -15,17 +15,18 @@ class PQMainnetTest(PivxTestFramework):
         self.setup_clean_chain = True
         self.chain = "main"
         self.num_nodes = 1
-        self.extra_args = [["-connect=0", "-dnsseed=0", "-discover=0", "-staking=0",
+        self.extra_args = [["-connect=0", "-dnsseed=0", "-discover=0", "-staking=1",
                             "-createwalletbackups=0"]]
 
     def run_test(self):
         node = self.nodes[0]
         genesis = "0000091cf3aeeed50f65d6e640a35029d7b541b4e42950232385b13e88a12fdb"
         assert_equal(node.getblockchaininfo()["chain"], "main")
+        assert_equal(node.getstakingstatus()["staking_state"], "proof_of_work")
         assert 0 <= node.getblockchaininfo()["verificationprogress"] <= 1
         assert_equal(node.getblockcount(), 0)
         assert_equal(node.getbestblockhash(), genesis)
-        assert_equal(node.getnetworkinfo()["version"], 1410000)
+        assert_equal(node.getnetworkinfo()["version"], 1420000)
         assert_raises_rpc_error(-32601, "Method not found", node.walletshieldedexperiment, "newreceiver")
         node.encryptwallet("isolated-mainnet-test")
         node.walletpassphrase("isolated-mainnet-test", 600)

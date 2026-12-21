@@ -48,7 +48,7 @@ A successful test suite is not cryptographic certification.
 
 ## Mainnet parameters
 
-| Parameter | v1.41.0 mainnet configuration |
+| Parameter | v1.42.0 mainnet configuration |
 | --- | --- |
 | Ticker | `OLC` |
 | Genesis launch time | `2026-09-16 14:00:00 UTC` |
@@ -79,6 +79,14 @@ Block intervals are targets, not fixed schedules.
 The Qt wallet uses the normal Dashboard, Send, Receive, and transaction-history screens.
 PQ payments do not require a separate wallet screen.
 The wallet also provides coin control and shows immature rewards.
+
+Select the sync or staking badge on the Dashboard to open **Network and wallet health**.
+The snapshot shows the network, peer count, block time, best header, finality
+checkpoint, staking readiness and recovery guidance for the selected wallet.
+Reopen it for a fresh reading. Select the connection badge to inspect peers.
+The `getstakingstatus` RPC includes a `staking_state` code and the current
+`stakeablecoins` count. An enabled staker may still be waiting for peers,
+an unlocked wallet, wallet synchronization or the next eligible slot.
 
 By default each receive and change key has an independent ML-DSA-44 seed.
 Fully unlocked encrypted wallets on POSIX can opt into [24-word PQ recovery](doc/pq-only.md#deterministic-pq-recovery).
