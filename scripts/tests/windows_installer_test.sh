@@ -24,4 +24,9 @@ if grep -Fq 'echo error: could not build $@' "$root/Makefile.am"; then
     echo 'Installer compiler failure must fail the build' >&2
     exit 1
 fi
+grep -Fq 'IfFileExists "$INSTDIR\@BITCOIN_GUI_NAME@@EXEEXT@" conflict' "$installer"
+grep -Fq 'ReadRegStr $R0 HKCU "Software\Classes\@PACKAGE_TARNAME@\shell\open\command" ""' "$installer"
+grep -Fq 'IfFileExists "$INSTDIR\daemon\@BITCOIN_TX_NAME@@EXEEXT@" conflict' "$installer"
+grep -Fq '${AndIf} $3 == "$INSTDIR\@BITCOIN_GUI_NAME@@EXEEXT@"' "$installer"
+grep -Fq '$SMSTARTUP\@PACKAGE_NAME@ (testnet).lnk' "$installer"
 echo 'Windows installer safety checks passed'

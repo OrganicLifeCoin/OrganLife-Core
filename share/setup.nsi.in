@@ -31,6 +31,7 @@ SetCompressor zlib
 !include MUI2.nsh
 !include x64.nsh
 !include WinVer.nsh
+!include Win\COM.nsh
 
 # Variables
 Var StartMenuGroup
@@ -67,6 +68,19 @@ ShowUninstDetails show
 
 # Installer sections
 Section -Main SEC0000
+    # Only the registered installation can be upgraded in place.
+    ReadRegStr $R0 HKCU "${REGKEY}" Path
+    StrCmp $R0 $INSTDIR install_here
+    IfFileExists "$INSTDIR\@BITCOIN_GUI_NAME@@EXEEXT@" conflict
+    IfFileExists "$INSTDIR\daemon\@BITCOIN_DAEMON_NAME@@EXEEXT@" conflict
+    IfFileExists "$INSTDIR\daemon\@BITCOIN_CLI_NAME@@EXEEXT@" conflict
+    IfFileExists "$INSTDIR\daemon\@BITCOIN_TX_NAME@@EXEEXT@" conflict
+    IfFileExists "$INSTDIR\uninstall.exe" conflict install_here
+conflict:
+    MessageBox MB_OK|MB_ICONSTOP "This folder already contains another installation. Select a separate directory." /SD IDOK
+    SetErrorLevel 1603
+    Abort
+install_here:
     SetOutPath $INSTDIR
     SetOverwrite on
     File @abs_top_srcdir@/release/@BITCOIN_GUI_NAME@@EXEEXT@
@@ -117,6 +131,29 @@ done${UNSECTION_ID}:
     Pop $R0
 !macroend
 
+# A portable wallet can replace the login shortcut. Keep it if the target
+# differs or Windows cannot read the link.
+!macro DeleteOwnedStartupShortcut SHORTCUT
+    ${If} ${FileExists} "${SHORTCUT}"
+        !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+        ${If} $0 P<> 0
+            ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+            ${If} $1 P<> 0
+                ${IPersistFile::Load} $1 '("${SHORTCUT}",0).r2'
+                ${If} $2 = 0
+                    ${IShellLink::GetPath} $0 '(.r3,${NSIS_MAX_STRLEN},0,4).r2'
+                    ${If} $2 = 0
+                    ${AndIf} $3 == "$INSTDIR\@BITCOIN_GUI_NAME@@EXEEXT@"
+                        Delete /REBOOTOK "${SHORTCUT}"
+                    ${EndIf}
+                ${EndIf}
+                ${IUnknown::Release} $1 ""
+            ${EndIf}
+            ${IUnknown::Release} $0 ""
+        ${EndIf}
+    ${EndIf}
+!macroend
+
 # Uninstaller sections
 Section /o -un.Main UNSEC0000
     Delete /REBOOTOK $INSTDIR\@BITCOIN_GUI_NAME@@EXEEXT@
@@ -134,12 +171,16 @@ Section -un.post UNSEC0001
     Delete /REBOOTOK "$SMPROGRAMS\$StartMenuGroup\Uninstall $(^Name).lnk"
     Delete /REBOOTOK "$SMPROGRAMS\$StartMenuGroup\$(^Name).lnk"
     Delete /REBOOTOK "$SMPROGRAMS\$StartMenuGroup\OrganicLifeCoin (testnet, 64-bit).lnk"
-    Delete /REBOOTOK "$SMSTARTUP\OrganicLifeCoin.lnk"
+    !insertmacro DeleteOwnedStartupShortcut "$SMSTARTUP\@PACKAGE_NAME@.lnk"
+    !insertmacro DeleteOwnedStartupShortcut "$SMSTARTUP\@PACKAGE_NAME@ (testnet).lnk"
+    !insertmacro DeleteOwnedStartupShortcut "$SMSTARTUP\@PACKAGE_NAME@ (regtest).lnk"
     Delete /REBOOTOK $INSTDIR\uninstall.exe
     DeleteRegValue HKCU "${REGKEY}" StartMenuGroup
     DeleteRegValue HKCU "${REGKEY}" Path
     DeleteRegKey /IfEmpty HKCU "${REGKEY}\Components"
     DeleteRegKey /IfEmpty HKCU "${REGKEY}"
+    ReadRegStr $R0 HKCU "Software\Classes\@PACKAGE_TARNAME@\shell\open\command" ""
+    StrCmp $R0 '"$INSTDIR\@BITCOIN_GUI_NAME@@EXEEXT@" "%1"' 0 +2
     DeleteRegKey HKCU "Software\Classes\@PACKAGE_TARNAME@"
     RmDir /REBOOTOK $SMPROGRAMS\$StartMenuGroup
     RmDir /REBOOTOK $INSTDIR
