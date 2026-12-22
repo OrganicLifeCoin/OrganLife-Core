@@ -137,6 +137,12 @@ BOOST_AUTO_TEST_CASE(pq_hardening_boundaries)
     BOOST_CHECK(main->PQHardeningActive(0));
     BOOST_CHECK(!test->PQHardeningActive(239999));
     BOOST_CHECK(test->PQHardeningActive(240000));
+    BOOST_CHECK(test->PQHardeningActive(240001));
+    for (const int height : {10080, 10081, 10082}) {
+        BOOST_CHECK_EQUAL(main->GetConsensus().NetworkUpgradeActive(height, Consensus::UPGRADE_POS), height >= 10081);
+        BOOST_CHECK_EQUAL(main->GetConsensus().NetworkUpgradeActive(height, Consensus::UPGRADE_POS_V2), height >= 10081);
+    }
+    BOOST_CHECK_EQUAL(GetBlockValue(1), 264444444 * COIN + 18 * CENT);
     BOOST_CHECK(!reg->PQHardeningActive(2 * reg->GetConsensus().nBudgetCycleBlocks - 1));
     BOOST_CHECK(reg->PQHardeningActive(2 * reg->GetConsensus().nBudgetCycleBlocks));
 }

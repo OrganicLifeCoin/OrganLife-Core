@@ -310,7 +310,36 @@ BASE_SCRIPTS = [
     'feature_pq_shielded_lifecycle.py',
     'feature_pq_shielded_wallet.py',  # Optional node with native wallet proving.
 ]
-ALL_SCRIPTS = EXTENDED_SCRIPTS + TIERTWO_SCRIPTS + SAPLING_SCRIPTS + LEGACY_SCRIPTS + BASE_SCRIPTS
+# Runnable compatibility cases stay in the historical inventory so --all
+# continues to run each scenario exactly once.
+COMPAT_SCRIPTS = [
+    'feature_abortnode.py',
+    'feature_asmap.py',
+    'feature_blocksdir.py',
+    'feature_config_args.py',
+    'feature_filelock.py',
+    'feature_logging.py',
+    'feature_proxy.py',
+    'feature_reindex.py',
+    'feature_shutdown.py',
+    'feature_uacomment.py',
+    'interface_bitcoin_cli.py',
+    'interface_http.py',
+    'p2p_addr_relay.py',
+    'p2p_addrv2_relay.py',
+    'p2p_disconnect_ban.py',
+    'p2p_leak.py',
+    'p2p_mempool.py',
+    'p2p_time_offset.py',
+    'p2p_timeouts.py',
+    'rpc_blockchain.py',
+    'rpc_named_arguments.py',
+    'rpc_net.py',
+    'rpc_users.py',
+]
+REHEARSAL_SCRIPTS = ['feature_pq_launch.py']
+
+ALL_SCRIPTS = REHEARSAL_SCRIPTS + EXTENDED_SCRIPTS + TIERTWO_SCRIPTS + SAPLING_SCRIPTS + LEGACY_SCRIPTS + BASE_SCRIPTS
 
 NON_SCRIPTS = [
     # Optional experimental build and an explicitly supplied standalone prover.
@@ -332,6 +361,7 @@ def main():
     parser.add_argument('--combinedlogslen', '-c', type=int, default=0, help='print a combined log (of length n lines) from all test nodes and test framework to the console on failure.')
     parser.add_argument('--coverage', action='store_true', help='generate a basic coverage report for the RPC interface')
     parser.add_argument('--exclude', '-x', help='specify a comma-separated-list of scripts to exclude.')
+    parser.add_argument('--compat', action='store_true', help='run maintained compatibility cases separately')
     parser.add_argument('--extended', action='store_true', help='run the extended test suite in addition to the basic tests')
     parser.add_argument('--force', '-f', action='store_true', help='run tests even on platforms where they are disabled by default (e.g. windows).')
     parser.add_argument('--help', '-h', '-?', action='store_true', help='print help text and exit')
@@ -403,6 +433,8 @@ def main():
                     print("{}WARNING!{} Test '{}' not found in full test list.".format(BOLD[1], BOLD[0], t))
         else:
             test_list = []
+            if args.compat:
+                test_list += COMPAT_SCRIPTS
             if args.tiertwo:
                 test_list += TIERTWO_SCRIPTS
             if args.sapling:

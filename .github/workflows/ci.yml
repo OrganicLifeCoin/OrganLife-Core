@@ -80,3 +80,9 @@ jobs:
           cargo test --locked --release --manifest-path contrib/pq-shielded-prototype/Cargo.toml --lib grinding_nonce_is_mandatory_and_bound
           cargo test --locked --release --manifest-path contrib/pq-shielded-prototype/Cargo.toml --lib fixed_profile_rejects_downgrades
           python3 test/functional/test_runner.py -j2
+
+      - name: Maintained historical compatibility tests
+        if: always() && !cancelled() && hashFiles('src/organiclifed') != ''
+        run: python3 test/functional/test_runner.py --compat -j2
+      - name: Launch rehearsal with interchangeable peers
+        run: python3 test/functional/test_runner.py feature_pq_launch.py

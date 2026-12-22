@@ -31,11 +31,18 @@ class RecoveryDrill(PivxTestFramework):
         original.generatetoaddress(120, addresses[-1])
         self.sync_blocks()
         operator = original.createpqoperator(str(folder / "operator.dat"))["publickey"]
+        # Exercise the change branch before either recovery. Keep the final
+        # receive address used so discovery traverses the unused gap.
+        outgoing = original.sendpqtoaddress(old, 1)
+        original.generatetoaddress(1, addresses[-1])
+        self.sync_blocks()
         backup = folder / "full.dat"
         original.backupwallet(str(backup))
         expected = original.getbalance()
         result = recovered.setuppqhd("restore", str(words), 4)
         assert_equal(result["receive"], len(addresses))
+        assert_equal(result["change"], 1)
+        assert_equal(recovered.gettransaction(outgoing["txid"])["confirmations"], 1)
         assert old not in recovered.listpqaddresses()["addresses"]
         assert recovered.getbalance() < expected
         payment = recovered.sendpqtoaddress(old, 1)

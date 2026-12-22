@@ -19,8 +19,10 @@ class ReindexTest(PivxTestFramework):
         self.num_nodes = 1
 
     def reindex(self, justchainstate=False):
-        self.nodes[0].generate(3)
+        self.nodes[0].generatetoaddress(3, self.nodes[0].getnewpqaddress()['address'])
         blockcount = self.nodes[0].getblockcount()
+        tip = self.nodes[0].getbestblockhash()
+        utxo = self.nodes[0].gettxoutsetinfo()["hash_serialized_2"]
         self.log.info("Stopping node...")
         self.stop_nodes()
         extra_args = [["-reindex-chainstate" if justchainstate else "-reindex", "-checkblockindex=1"]]
@@ -28,6 +30,8 @@ class ReindexTest(PivxTestFramework):
             "chainstate" if justchainstate else "blocks", blockcount))
         self.start_nodes(extra_args)
         assert_equal(self.nodes[0].getblockcount(), blockcount)  # start_node is blocking on reindex
+        assert_equal(self.nodes[0].getbestblockhash(), tip)
+        assert_equal(self.nodes[0].gettxoutsetinfo()["hash_serialized_2"], utxo)
         self.log.info("Success")
 
     def run_test(self):

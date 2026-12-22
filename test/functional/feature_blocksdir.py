@@ -29,7 +29,7 @@ class BlocksdirTest(PivxTestFramework):
         self.log.info("Starting with existing blocksdir ...")
         self.start_node(0, ["-blocksdir=" + blocksdir_path])
         self.log.info("mining blocks..")
-        self.nodes[0].generate(10)
+        self.nodes[0].generatetoaddress(10, self.nodes[0].getnewpqaddress()['address'])
         assert os.path.isfile(os.path.join(self.options.tmpdir, "blocksdir", "regtest", "blocks", "blk00000.dat"))
         assert os.path.isdir(os.path.join(self.options.tmpdir, "node0", "regtest", "blocks", "index"))
 

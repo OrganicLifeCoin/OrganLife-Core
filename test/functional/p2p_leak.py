@@ -97,6 +97,7 @@ class P2PVersionStore(P2PInterface):
 
 class P2PLeakTest(PivxTestFramework):
     def set_test_params(self):
+        self.setup_clean_chain = True
         self.num_nodes = 1
         self.extra_args = [['-banscore='+str(banscore)]]
 
@@ -120,7 +121,7 @@ class P2PLeakTest(PivxTestFramework):
         wait_until(lambda: no_verack_idlenode.version_received, timeout=10, lock=mininode_lock)
 
         # Mine a block and make sure that it's not sent to the connected nodes
-        self.nodes[0].generate(1)
+        self.nodes[0].generatetoaddress(1, self.nodes[0].getnewpqaddress()["address"])
 
         #Give the node enough time to possibly leak out a message
         time.sleep(5)
@@ -143,7 +144,7 @@ class P2PLeakTest(PivxTestFramework):
         assert_greater_than_or_equal(time.time() + 3600, ver.nTime)
         assert_equal(ver.addrFrom.port, 0)
         assert_equal(ver.addrFrom.ip, '0.0.0.0')
-        assert_equal(ver.nStartingHeight, 201)
+        assert_equal(ver.nStartingHeight, self.nodes[0].getblockcount())
         assert_equal(ver.nRelay, 1)
 
         self.log.info('Check that old nodes are disconnected')
