@@ -174,10 +174,11 @@ build_windows() {
   fi
   "$REPO_ROOT/scripts/build-depends-windows.sh" --jobs "$BUILD_JOBS" "${windows_args[@]}"
 
-  local d="$REPO_ROOT/src/organiclifed.exe"
-  local c="$REPO_ROOT/src/organiclife-cli.exe"
-  local t="$REPO_ROOT/src/organiclife-tx.exe"
-  local q="$REPO_ROOT/src/qt/organiclife-qt.exe"
+  # Package the exact stripped inputs consumed by makensis.
+  local d="$REPO_ROOT/release/organiclifed.exe"
+  local c="$REPO_ROOT/release/organiclife-cli.exe"
+  local t="$REPO_ROOT/release/organiclife-tx.exe"
+  local q="$REPO_ROOT/release/organiclife-qt.exe"
 
   assert_file_arch "$d" "PE32\+.*x86-64"
   assert_file_arch "$c" "PE32\+.*x86-64"

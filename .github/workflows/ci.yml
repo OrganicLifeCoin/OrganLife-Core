@@ -22,6 +22,10 @@ jobs:
             qt6-base-dev qt6-tools-dev qt6-tools-dev-tools qt6-svg-dev qt6-charts-dev qt6-image-formats-plugins \
             python3-zmq python3-setuptools
           rustup toolchain install "$(cat rust-toolchain)" --profile minimal
+      - name: Check Windows packaging
+        run: |
+          bash scripts/tests/packaging_version_test.sh
+          bash scripts/tests/windows_installer_test.sh
       - name: Check portable ML-DSA and PQ node dependencies
         run: |
           cmake -S src/test/mldsa -B "$RUNNER_TEMP/mldsa"

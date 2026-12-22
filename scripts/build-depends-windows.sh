@@ -384,25 +384,25 @@ build_installer() {
 }
 
 # Package the binaries
-package_binaries() {
+package_binaries() (
     log_step "Packaging binaries..."
-    
-    VERSION="$(get_client_package_version "$REPO_ROOT/configure.ac")"
+    local VERSION PACKAGE_DIR staging exe
+    VERSION="$(get_client_package_version "$REPO_ROOT/configure.ac")" || return 1
     PACKAGE_DIR="OrganicLifeCoin-windows-$VERSION"
-    
-    mkdir -p "$PACKAGE_DIR"
 
-    # Copy Windows executables
-    cp src/organiclifed.exe "$PACKAGE_DIR/" 2>/dev/null || true
-    cp src/organiclife-cli.exe "$PACKAGE_DIR/" 2>/dev/null || true
-    cp src/organiclife-tx.exe "$PACKAGE_DIR/" 2>/dev/null || true
-    cp src/qt/organiclife-qt.exe "$PACKAGE_DIR/" 2>/dev/null || true
-
-    # Create archive
-    zip -r "$PACKAGE_DIR.zip" "$PACKAGE_DIR"
-    
+    # Package only this build's stripped installer inputs, even on a rebuild.
+    staging=$(mktemp -d ./.windows-zip.XXXXXXXX) || return 1
+    trap 'rm -rf "$staging"' EXIT
+    local paths=()
+    mkdir -p "$PACKAGE_DIR" || return 1
+    for exe in organiclifed.exe organiclife-cli.exe organiclife-tx.exe organiclife-qt.exe; do
+        cp "release/$exe" "$PACKAGE_DIR/" || return 1
+        paths+=("$PACKAGE_DIR/$exe")
+    done
+    zip -q "$staging/package.zip" "${paths[@]}" || return 1
+    mv -f "$staging/package.zip" "$PACKAGE_DIR.zip" || return 1
     log_info "Binaries packaged: $PACKAGE_DIR.zip"
-}
+)
 
 # Print summary
 print_summary() {
