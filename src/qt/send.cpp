@@ -30,6 +30,7 @@
 #include "sendchangeaddressdialog.h"
 #include "sendconfirmdialog.h"
 
+#include <QDir>
 #include <QVBoxLayout>
 #ifdef ENABLE_PQ_SHIELDED_EXPERIMENT
 #include <QTimer>
@@ -1000,7 +1001,9 @@ bool SendWidget::sendFinalStep()
     if (Params().SupportsPQ()) {
             if (!PQWalletUI::backupSnapshot(walletModel, pqBackupDirectory)) {
                 showSendBlockingError(this,
-                    tr("The requested wallet backup could not be saved. The payment was not sent."));
+                    tr("Could not save the wallet backup in %1. The payment was not sent. "
+                       "Check the folder permissions and free space, or choose another backup folder in Settings.")
+                        .arg(QDir::toNativeSeparators(pqBackupDirectory)));
                 dialog->deleteLater();
                 return false;
             }

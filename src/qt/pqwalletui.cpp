@@ -49,6 +49,9 @@ bool PQWalletUI::backupSnapshot(WalletModel* model, QString& directory)
 {
     if (!model || !Params().SupportsPQ()) return false;
     if (directory.isEmpty()) return true;
+    // A saved backup folder can disappear between selection and confirmation.
+    // Recreate it at write time, keeping a failed backup fatal to the payment.
+    if (!QDir::isAbsolutePath(directory) || !QDir().mkpath(directory)) return false;
     const QString prefix = "olc-pq-" + QString::fromStdString(Params().NetworkIDString()) +
         "-" + backupSettingsKey(model).section('/', -1) + "-";
     const QDir folder(directory);

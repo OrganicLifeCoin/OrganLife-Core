@@ -1404,8 +1404,7 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         OptionsModel options;
         WalletModel model(&wallet, &options);
         model.init();
-        const QString backupPath = directory.path() + "/backups";
-        QVERIFY(QDir().mkdir(backupPath));
+        const QString backupPath = directory.path() + "/missing/backups";
 
         CCoinsView view;
         CBlockIndex genesis(Params().GenesisBlock()), tip(Params().GenesisBlock());
@@ -1811,7 +1810,10 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         send.beginPQPreparation();
         WalletModelTransaction failedBackup({recipient});
         QCOMPARE(model.prepareTransaction(&failedBackup).status, WalletModel::OK);
-        QString invalidBackupPath = directory.path() + "/missing/subdirectory";
+        QFile blocker(directory.filePath("not-a-directory"));
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        QString invalidBackupPath = blocker.fileName() + "/backups";
         QVERIFY(!PQWalletUI::backupSnapshot(&model, invalidBackupPath));
         QVERIFY(send.cleanupNewPQKeys());
         QCOMPARE(wallet.GetPQAddresses().size(), size_t(1));
@@ -1822,7 +1824,9 @@ void PQWidgetTests::standardSendUsesPQBackupAndHistory()
         WalletModelTransaction payment({recipient});
         QCOMPARE(model.prepareTransaction(&payment).status, WalletModel::OK);
         QString validBackupPath = backupPath;
+        QVERIFY(!QDir(validBackupPath).exists());
         QVERIFY(PQWalletUI::backupSnapshot(&model, validBackupPath));
+        QVERIFY(QDir(validBackupPath).exists());
         send.pqPreparationTracked = false;
         send.pqPreparationWallet.clear();
         send.pqAddressesBeforePrepare.clear();
