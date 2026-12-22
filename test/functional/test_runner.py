@@ -535,7 +535,10 @@ def run_tests(test_list, src_dir, build_dir, exeext, tmpdir, jobs=1, enable_cove
                 return
             print("- Creating cache in progress...")
             sys.stdout.flush()
-            threading.Timer(pingTime, pingTravis).start()
+            # A pending progress ping must not hold up an already finished suite.
+            timer = threading.Timer(pingTime, pingTravis)
+            timer.daemon = True
+            timer.start()
 
         if keep_cache == "rewrite":
             pingTravis()
