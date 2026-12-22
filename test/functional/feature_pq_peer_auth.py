@@ -2,6 +2,7 @@
 # Copyright (c) 2026 The OrganicLife Coin developers
 # Distributed under the MIT software license, see the accompanying file COPYING.
 """Live PQ peer identity uses registered operator keys, never legacy MN authority."""
+import logging
 from pathlib import Path
 import time
 
@@ -24,12 +25,45 @@ class PQAuth(PQHello):
     command = b"pqauth"
 
 
+class ClosedBeforeVersion(ConnectionError):
+    """The node dropped the socket before sending any handshake data."""
+
+
 class Peer(P2PInterface):
+    @classmethod
+    def connect_to(cls, node, *, mocktime=None):
+        for attempt in range(3):
+            peer = cls()
+            if mocktime is not None:
+                peer.mocktime = mocktime
+            try:
+                return node.add_p2p_connection(peer)
+            except ClosedBeforeVersion:
+                if attempt == 2:
+                    raise
+                logging.getLogger("TestFramework").info("Peer closed before version, reconnecting")
+                time.sleep(0.25)
+
     def peer_connect(self, *args, **kwargs):
         connect = super().peer_connect(*args, **kwargs)
         self.magic_bytes = bytes.fromhex("9bcf211d")
         self.on_connection_send_msg.nVersion = 70929
-        return connect
+        self.closed = False
+
+        def start():
+            connect()
+            # AcceptConnection may drop an inbound socket while cs_main is
+            # busy. Detect a close even if it preceded the first polling tick.
+            self.wait_until(lambda: self.closed or bool(self.last_message), check_connected=False)
+            if self.closed and not self.last_message:
+                raise ClosedBeforeVersion("connection closed before version")
+            assert self.is_connected, "disconnected during handshake"
+
+        return start
+
+    def on_close(self):
+        self.closed = True
+
     def on_pqhello(self, message): pass
     def on_pqauth(self, message): pass
 
@@ -97,13 +131,13 @@ class PQPeerAuthTest(PivxTestFramework):
         hello = b"\x01" + b"\x23" * 32 + tip
         for malformed in [b"", hello[:-1], hello + b"\x00", b"\x02" + hello[1:],
                           b"\x01" + b"\x00" * 32 + tip]:
-            peer = controller.add_p2p_connection(Peer())
+            peer = Peer.connect_to(controller)
             peer.send_message(PQHello(malformed))
             peer.wait_for_disconnect()
-        peer = controller.add_p2p_connection(Peer())
+        peer = Peer.connect_to(controller)
         peer.send_message(PQAuth(b"\x00" * 2453))
         peer.wait_for_disconnect()
-        peer = controller.add_p2p_connection(Peer())
+        peer = Peer.connect_to(controller)
         peer.send_message(PQHello(hello))
         peer.sync_with_ping()
         assert_equal(len(peer.last_message["pqhello"].payload), 65)
@@ -111,22 +145,22 @@ class PQPeerAuthTest(PivxTestFramework):
         peer.wait_for_disconnect()
         # A real operator signature captured on one connection cannot authenticate
         # a different connection/direction (replay and reflection protection).
-        source = self.nodes[1].add_p2p_connection(Peer())
+        source = Peer.connect_to(self.nodes[1])
         source.send_message(PQHello(hello))
         source.wait_until(lambda: "pqauth" in source.last_message)
         proof = source.last_message["pqauth"].payload
         assert_equal(len(proof), 2453)
         assert_equal(proof[:33], b"\x01" + bytes.fromhex(registrations[0])[::-1])
-        replay = controller.add_p2p_connection(Peer())
+        replay = Peer.connect_to(controller)
         replay.send_message(PQHello(hello))
         replay.sync_with_ping()
         replay.send_message(PQAuth(proof))
         replay.wait_for_disconnect()
         # Wrong-tip and silent peers retain ordinary traffic without identity.
-        different = controller.add_p2p_connection(Peer())
+        different = Peer.connect_to(controller)
         different.send_message(PQHello(b"\x01" + b"\x24" * 32 + b"\x25" * 32))
         different.sync_with_ping()
-        silent = controller.add_p2p_connection(Peer())
+        silent = Peer.connect_to(controller)
         silent.send_message(PQHello(hello))
         silent.sync_with_ping()
         time.sleep(31)  # Real monotonic deadline, deliberately unaffected by mocktime.
@@ -143,7 +177,7 @@ class PQPeerAuthTest(PivxTestFramework):
         self.sync_blocks()
         wait_until(lambda: registrations[0] not in identities(controller), timeout=15)
         wait_until(lambda: registrations[0] not in identities(self.nodes[2]), timeout=15)
-        stale = self.nodes[1].add_p2p_connection(Peer())
+        stale = Peer.connect_to(self.nodes[1])
         fresh_tip = bytes.fromhex(controller.getbestblockhash())[::-1]
         stale.send_message(PQHello(b"\x01" + b"\x26" * 32 + fresh_tip))
         stale.sync_with_ping()

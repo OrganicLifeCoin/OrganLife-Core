@@ -32,31 +32,13 @@ class PQFrame:
         self.payload = stream.read()
 
 
-class ClosedBeforeVersion(ConnectionError):
-    """The node dropped the socket before sending any handshake data."""
-
-
 class Peer(AuthPeer):
     def peer_connect(self, *args, **kwargs):
         connect = super().peer_connect(*args, **kwargs)
         self.magic_bytes = bytes.fromhex("9bcf211d")
         self.on_connection_send_msg.nVersion = 70929
         self.on_connection_send_msg.nTime = self.mocktime
-        self.closed = False
-
-        def start():
-            connect()
-            # AcceptConnection may drop an inbound socket while cs_main is
-            # busy. Detect a close even if it preceded the first polling tick.
-            self.wait_until(lambda: self.closed or bool(self.last_message), check_connected=False)
-            if self.closed and not self.last_message:
-                raise ClosedBeforeVersion("connection closed before version")
-            assert self.is_connected, "disconnected during handshake"
-
-        return start
-
-    def on_close(self):
-        self.closed = True
+        return connect
 
     def on_pqframe(self, message): pass
     def on_pqprop(self, message): pass
@@ -361,24 +343,12 @@ class PQFinalityTest(PivxTestFramework):
             self.wait_anchor(self.nodes[n], anchor["anchor_height"], timeout=45)
             assert_equal(self.finality(self.nodes[n])["anchor_hash"], anchor["anchor_hash"])
 
-    def connect_test_peer(self):
-        for attempt in range(3):
-            peer = Peer()
-            peer.mocktime = self.mocktime
-            try:
-                return self.controller.add_p2p_connection(peer)
-            except ClosedBeforeVersion:
-                if attempt == 2:
-                    raise
-                self.log.info("Peer closed before version, reconnecting")
-                time.sleep(0.25)
-
     def test_malformed_messages(self):
         for command, payload in [(b"pqprop", b"\x00"),
                                  (b"pqprop", b"\x01" + b"\x00" * 55),
                                  (b"pqvote", b"\x01" + b"\x00" * 100),
                                  (b"pqcmt", b"\x02" + b"\x00" * 200)]:
-            peer = self.connect_test_peer()
+            peer = Peer.connect_to(self.controller, mocktime=self.mocktime)
             frame = PQFrame(payload)
             frame.command = command
             peer.send_message(frame)
