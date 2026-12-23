@@ -1095,14 +1095,27 @@ int64_t Manager::Process()
         }
     }
 
-    // A peer can miss the original announcement while disconnected or while
-    // catching up its chain. Reannounce only the next unpublished certificate,
-    // recovered from disk, until a carrier advances the mirror. Never re-sign.
+    // A late block producer may have missed the whole unpublished window.
+    // Retry one carrier's worth in height order, as individual v1 messages.
+    // Only replay stored certificates. Never re-sign or skip a missing height.
     if (validated && now >= nextCommitmentRelay) {
         nextCommitmentRelay = now + 15000;
         pqquorum::Certificate pending;
-        if (PendingCertificate(pending))
+        if (PendingCertificate(pending)) {
             RelayToPeers(NetMsgType::PQCMT, pqquorum::Encode(pending));
+            const auto* store = GetPQAnchorStore();
+            if (store && Params().PQHardeningActive(chainActive.Height() + 1)) {
+                size_t signatures = pending.signatures.size();
+                for (size_t i = 1; i < pqquorum::MAX_BUNDLE; ++i) {
+                    const uint32_t previous = pending.statement.height;
+                    if (previous == UINT32_MAX || !store->ReadCertificate(previous + 1, pending) ||
+                        pending.statement.height != previous + 1) break;
+                    signatures += pending.signatures.size();
+                    if (signatures > pqquorum::MAX_BUNDLE_SIGNATURES) break;
+                    RelayToPeers(NetMsgType::PQCMT, pqquorum::Encode(pending));
+                }
+            }
+        }
     }
 
     if (!active) {

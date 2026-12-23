@@ -184,6 +184,15 @@ class PQFinalitySmokeTest(PivxTestFramework):
             def finalized(height):
                 return all(self.nodes[i].getpqfinalityinfo()["anchor_height"] >= height for i in self.online)
             wait_until(lambda: finalized(initial + 8), timeout=180)
+            # A late peer missed the original broadcasts. Before any new
+            # block is mined it must be able to assemble a full carrier,
+            # even if it is connected to only one up-to-date peer.
+            self.start_node(4, self.extra_args[4] + ["-mocktime=%d" % self.mocktime])
+            self.connect_nodes(4, 1)
+            self.sync_blocks([controller, self.nodes[4]])
+            wait_until(lambda: self.nodes[4].getpqfinalityinfo()["anchor_height"] >= initial + 4,
+                       timeout=60)
+            self.stop_node(4)
             for delta in [11, 12, 13, 14]:
                 self.mine()
                 wait_until(lambda: finalized(initial + delta), timeout=120)
