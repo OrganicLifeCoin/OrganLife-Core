@@ -479,16 +479,25 @@ void CConnman::DumpBanlist()
 {
     SweepBanned(); // clean unused entries (if bantime has expired)
 
-    if (!BannedSetIsDirty())
-        return;
+    // The scheduler and message handler both write the same banlist.dat.
+    // Serialize the entire snapshot/write sequence, but let RPCs update the
+    // live set while disk I/O is in progress.
+    static Mutex cs_dump_banlist;
+    LOCK(cs_dump_banlist);
+    banmap_t banmap;
+    {
+        LOCK(cs_setBanned);
+        if (!setBannedIsDirty) return;
+        banmap = setBanned;
+        // A later mutation must stay dirty even if this write succeeds.
+        setBannedIsDirty = false;
+    }
 
     int64_t nStart = GetTimeMillis();
-
     CBanDB bandb;
-    banmap_t banmap;
-    GetBanned(banmap);
-    if (bandb.Write(banmap)) {
-        SetBannedSetDirty(false);
+    if (!bandb.Write(banmap)) {
+        SetBannedSetDirty();
+        return;
     }
 
     LogPrint(BCLog::NET, "Flushed %d banned node ips/subnets to banlist.dat  %dms\n",
@@ -654,12 +663,6 @@ void CConnman::SweepBanned()
     if(notifyUI) {
         uiInterface.BannedListChanged();
     }
-}
-
-bool CConnman::BannedSetIsDirty()
-{
-    LOCK(cs_setBanned);
-    return setBannedIsDirty;
 }
 
 void CConnman::SetBannedSetDirty(bool dirty)

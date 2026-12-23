@@ -59,7 +59,9 @@ class DisconnectBanTest(PivxTestFramework):
         self.nodes[1].setban("127.0.0.0/32", "add")
         self.nodes[1].setban("127.0.0.0/24", "add")
         # Set the mocktime so we can control when bans expire
-        old_time = int(time.time())
+        # Restart drops mocktime. Keep wall time before expiry so a stale
+        # on-disk snapshot cannot pass by expiring the same ban a second time.
+        old_time = int(time.time()) + 600
         self.nodes[1].setmocktime(old_time)
         self.nodes[1].setban("192.168.0.1", "add", 1)  # ban for 1 seconds
         self.nodes[1].setban("2001:4d48:ac57:400:cacf:e9ff:fe1d:9c63/19", "add", 1000)  # ban for 1000 seconds
@@ -67,12 +69,14 @@ class DisconnectBanTest(PivxTestFramework):
         assert_equal("192.168.0.1/32", listBeforeShutdown[2]['address'])
         # Move time forward by 3 seconds so the third ban has expired
         self.nodes[1].setmocktime(old_time + 3)
-        assert_equal(len(self.nodes[1].listbanned()), 3)
+        expected = [entry for entry in listBeforeShutdown if entry["address"] != "192.168.0.1/32"]
+        assert_equal(self.nodes[1].listbanned(), expected)
 
         self.stop_node(1)
         self.start_node(1)
 
         listAfterShutdown = self.nodes[1].listbanned()
+        assert_equal(listAfterShutdown, expected)
         assert_equal("127.0.0.0/24", listAfterShutdown[0]['address'])
         assert_equal("127.0.0.0/32", listAfterShutdown[1]['address'])
         assert_equal("/19" in listAfterShutdown[2]['address'], True)
