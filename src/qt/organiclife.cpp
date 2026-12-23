@@ -27,6 +27,7 @@
 #include "rpc/server.h"
 #include "shutdown.h"
 #include "splash.h"
+#include "util/defaultconfig.h"
 #include "util/system.h"
 #include "random.h"
 #include "utilstrencodings.h"
@@ -851,40 +852,7 @@ int main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
     try {
-        // First run: create a default config (mainnet by default).
-        // If the user later edits the file or passes -testnet/-regtest on the CLI, those will still take precedence.
-        const fs::path conf_path = GetConfigFile(gArgs.GetArg("-conf", PIVX_CONF_FILENAME));
-        if (!fs::exists(conf_path)) {
-            try {
-                fs::create_directories(conf_path.parent_path());
-            } catch (const fs::filesystem_error&) {
-                // We'll still attempt to write; if that fails, ReadConfigFile will behave as usual.
-            }
-            std::ofstream conf_stream(conf_path.string(), std::ios::out | std::ios::binary);
-            if (conf_stream.is_open()) {
-                // Generate a random rpcpassword
-                unsigned char rand_bytes[32];
-                GetRandBytes(rand_bytes, sizeof(rand_bytes));
-                std::string rpcpassword = HexStr(Span<const uint8_t>(rand_bytes, 32));
-
-                conf_stream <<
-                    "# OrganicLife configuration\n"
-                    "# Mainnet by default. Add testnet=1 to use the test chain.\n"
-                    "\n"
-                    "# RPC credentials (rpcpassword was randomly generated):\n"
-                    "rpcuser=organicliferpc\n"
-                    "rpcpassword=" << rpcpassword << "\n"
-                    "rpcallowip=127.0.0.1\n"
-                    "\n"
-                    "# Enable staking by default.\n"
-                    "staking=1\n"
-                    "\n"
-                    "# Listen for connections:\n"
-                    "listen=1\n"
-                    "server=1\n"
-                    "\n";
-            }
-        }
+        CreateDefaultConfig(GetConfigFile(gArgs.GetArg("-conf", PIVX_CONF_FILENAME)), false);
         gArgs.ReadConfigFile(gArgs.GetArg("-conf", PIVX_CONF_FILENAME));
     } catch (const std::exception& e) {
         QMessageBox::critical(nullptr, PACKAGE_NAME,

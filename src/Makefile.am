@@ -348,6 +348,7 @@ BITCOIN_CORE_H = \
   unordered_lru_cache.h \
   util/asmap.h \
   util/blockstatecatcher.h \
+  util/defaultconfig.h \
   util/system.h \
   util/macros.h \
   util/string.h \

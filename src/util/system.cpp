@@ -10,6 +10,7 @@
 #include "config/pivx-config.h"
 #endif
 
+#include "util/defaultconfig.h"
 #include "util/system.h"
 
 #include "chainparamsbase.h"
@@ -918,6 +919,44 @@ void ArgsManager::ReadConfigStream(std::istream& stream)
     }
 }
 
+void CreateDefaultConfig(const fs::path& path, bool background)
+{
+    fs::path temporary;
+    try {
+        if (fs::exists(path)) return;
+        TryCreateDirectories(path.parent_path());
+        unsigned char random[32];
+        GetRandBytes(random, sizeof(random));
+        temporary = path.parent_path() / fs::unique_path(".config-%%%%%%%%%%%%%%%%.tmp");
+        fsbridge::ofstream out(temporary, std::ios::binary);
+#ifndef WIN32
+        if (out.good()) fs::permissions(temporary, fs::owner_read | fs::owner_write);
+#endif
+        out << "# Mainnet by default. Add testnet=1 to use the test chain.\n"
+            << "rpcuser=organicliferpc\n"
+            << "rpcpassword=" << HexStr(Span<const uint8_t>(random, sizeof(random))) << "\n"
+            << "rpcallowip=127.0.0.1\n";
+        if (background) out << "daemon=1\n";
+        out << "staking=1\nlisten=1\nserver=1\n";
+        out.close();
+        if (out.good()) {
+            // The CLI, Qt and daemon may start together. Publish only if the
+            // destination is still absent. All contenders read the winner.
+#ifdef WIN32
+            MoveFileW(temporary.wstring().c_str(), path.wstring().c_str());
+#else
+            fs::create_hard_link(temporary, path);
+#endif
+        }
+    } catch (const fs::filesystem_error&) {
+        // Another process may have won, or the directory may be read-only.
+    }
+    if (!temporary.empty()) {
+        boost::system::error_code ignored;
+        fs::remove(temporary, ignored);
+    }
+}
+
 void ArgsManager::ReadConfigFile(const std::string& confPath)
 {
     {
@@ -927,42 +966,7 @@ void ArgsManager::ReadConfigFile(const std::string& confPath)
 
     const fs::path config_path = GetConfigFile(confPath);
 
-    if (confPath == PIVX_CONF_FILENAME && !fs::exists(config_path)) {
-        try {
-            TryCreateDirectories(config_path.parent_path());
-            fsbridge::ofstream out(config_path);
-            if (out.good()) {
-                unsigned char rand_bytes[32];
-                GetRandBytes(rand_bytes, sizeof(rand_bytes));
-                std::string rpcpassword = HexStr(Span<const uint8_t>(rand_bytes, 32));
-
-                    out <<
-                        "# Auto-generated " << PIVX_CONF_FILENAME << "\n"
-                        "# Created because no config file was found.\n"
-                        "#\n"
-                        "# Default to the mainnet. Set testnet=1 to use the test chain.\n"
-                        "\n"
-                        "# RPC credentials (rpcpassword was randomly generated):\n"
-                        "rpcuser=organicliferpc\n"
-                        "rpcpassword=" << rpcpassword << "\n"
-                        "rpcallowip=127.0.0.1\n"
-                        "\n"
-                        "# Run as a background daemon:\n"
-                        "daemon=1\n"
-                        "\n"
-                        "# Enable staking by default.\n"
-                        "staking=1\n"
-                        "\n"
-                        "# Listen for connections:\n"
-                        "listen=1\n"
-                        "server=1\n";
-                    out.flush();
-                }
-            } catch (const std::exception&) {
-            // If we cannot create the config file (permissions, read-only FS),
-            // proceed without a config file.
-        }
-    }
+    if (confPath == PIVX_CONF_FILENAME) CreateDefaultConfig(config_path, true);
 
     fsbridge::ifstream stream(config_path, std::ios::binary);
 

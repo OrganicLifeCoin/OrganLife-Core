@@ -4,6 +4,7 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "util/defaultconfig.h"
 #include "util/system.h"
 
 #include "clientversion.h"
@@ -18,6 +19,7 @@
 
 #include <stdint.h>
 #include <fstream>
+#include <thread>
 #include <vector>
 #ifdef WIN32
 #include <atomic>
@@ -259,6 +261,33 @@ BOOST_AUTO_TEST_CASE(util_CommandLineArgs_are_separate_from_config)
         BOOST_CHECK(testArgs.HasRejectedCommandLineSecret());
         BOOST_CHECK(testArgs.GetOverrideArgs().empty());
     }
+}
+
+BOOST_AUTO_TEST_CASE(util_FirstRunConfigIsCompleteAndNeverReplaced)
+{
+    const auto folder = fs::temp_directory_path() / fs::unique_path();
+    const auto path = folder / "first.conf";
+    const auto read = [&]() {
+        fsbridge::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    CreateDefaultConfig(path, false);
+    const auto first = read();
+    BOOST_REQUIRE(first.find("rpcpassword=") != std::string::npos);
+    BOOST_CHECK(first.find("daemon=1") == std::string::npos);
+    CreateDefaultConfig(path, true);
+    BOOST_CHECK(read() == first);
+    fs::remove(path);
+    std::vector<std::thread> writers;
+    for (int i = 0; i < 8; ++i) writers.emplace_back([&] { CreateDefaultConfig(path, true); });
+    for (auto& writer : writers) writer.join();
+    const auto finalConfig = read();
+    BOOST_REQUIRE(finalConfig.find("rpcpassword=") != std::string::npos);
+    BOOST_CHECK(finalConfig.find("daemon=1") != std::string::npos);
+    BOOST_CHECK(finalConfig.find("server=1") != std::string::npos);
+    fs::remove(path);
+    BOOST_CHECK(fs::is_empty(folder));
+    fs::remove(folder);
 }
 
 BOOST_AUTO_TEST_CASE(util_ConfigFile_preserves_exact_line_endings)
