@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+// On-disk format since priority statistics were removed. OLC restarted the
+// application version sequence without changing this format.
+static constexpr int FEE_ESTIMATES_VERSION = 4029900;
+
 class CAutoFile;
 class CFeeRate;
 class CTxMemPoolEntry;

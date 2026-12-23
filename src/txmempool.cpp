@@ -1779,7 +1779,7 @@ bool CTxMemPool::WriteFeeEstimates(CAutoFile& fileout) const
 {
     try {
         LOCK(cs);
-        fileout << 4029900;         // version required to read: 4.2.99
+        fileout << FEE_ESTIMATES_VERSION;
         fileout << CLIENT_VERSION;  // version that wrote the file
         minerPolicyEstimator->Write(fileout);
     } catch (const std::exception&) {
@@ -1794,11 +1794,13 @@ bool CTxMemPool::ReadFeeEstimates(CAutoFile& filein)
     try {
         int nVersionRequired, nVersionThatWrote;
         filein >> nVersionRequired >> nVersionThatWrote;
-        if (nVersionRequired > CLIENT_VERSION)
+        if (nVersionRequired > FEE_ESTIMATES_VERSION)
             return error("CTxMemPool::ReadFeeEstimates() : up-version (%d) fee estimate file\n", nVersionRequired);
 
         LOCK(cs);
-        minerPolicyEstimator->Read(filein, nVersionThatWrote);
+        // OLC 1.x already writes the fee-only format. An older required
+        // version can still describe a legacy file with priority statistics.
+        minerPolicyEstimator->Read(filein, std::max(nVersionRequired, nVersionThatWrote));
     } catch (const std::exception&) {
         LogPrintf("CTxMemPool::ReadFeeEstimates() : unable to read policy estimator data (non-fatal)\n");
         return false;

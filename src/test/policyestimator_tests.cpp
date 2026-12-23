@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "policy/feerate.h"
+#include "streams.h"
+#include <cstdio>
 #include "policy/fees.h"
 #include "txmempool.h"
 #include "uint256.h"
@@ -13,6 +15,22 @@
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(policyestimator_tests, TestingSetup)
+
+BOOST_AUTO_TEST_CASE(RejectUnsupportedFeeEstimates)
+{
+    CTxMemPool pool(CFeeRate(1000));
+    for (const int version : {FEE_ESTIMATES_VERSION, FEE_ESTIMATES_VERSION + 1}) {
+        CAutoFile cache(std::tmpfile(), SER_DISK, PROTOCOL_VERSION);
+        BOOST_REQUIRE(!cache.IsNull());
+        cache << version << 1140000;
+        if (version > FEE_ESTIMATES_VERSION) {
+            CBlockPolicyEstimator estimator(CFeeRate(1000));
+            estimator.Write(cache);
+        }
+        std::rewind(cache.Get());
+        BOOST_CHECK(!pool.ReadFeeEstimates(cache));
+    }
+}
 
 BOOST_AUTO_TEST_CASE(BlockPolicyEstimates)
 {
@@ -106,6 +124,17 @@ BOOST_AUTO_TEST_CASE(BlockPolicyEstimates)
         int mult = 11-i;
         BOOST_CHECK(origFeeEst[i-1] < mult*baseRate.GetFeePerK() + deltaFee);
         BOOST_CHECK(origFeeEst[i-1] > mult*baseRate.GetFeePerK() - deltaFee);
+    }
+
+    // Round-trip nonzero estimates with the actual OLC writer version.
+    CAutoFile cache(std::tmpfile(), SER_DISK, PROTOCOL_VERSION);
+    BOOST_REQUIRE(!cache.IsNull());
+    BOOST_REQUIRE(mpool.WriteFeeEstimates(cache));
+    std::rewind(cache.Get());
+    CTxMemPool restored(CFeeRate(1000));
+    BOOST_REQUIRE(restored.ReadFeeEstimates(cache));
+    for (int i = 1; i < 10; ++i) {
+        BOOST_CHECK_EQUAL(restored.estimateFee(i).GetFeePerK(), origFeeEst[i-1]);
     }
 
     // Mine 50 more blocks with no transactions happening, estimates shouldn't change
